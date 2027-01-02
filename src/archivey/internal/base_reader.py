@@ -167,7 +167,7 @@ from archivey.internal.arg_checks import (
     check_path_not_empty,
     describe_value,
 )
-from archivey.internal.cpus import usable_cpus
+from archivey.internal.cpus import decode_thread_count
 from archivey.internal.diagnostic_contexts import (
     DigestContext,
     EmptyArchiveContext,
@@ -1889,9 +1889,7 @@ class BaseArchiveReader(ArchiveReader):
         """
         config = self._config
         source = self._source
-        threads = config.decode_threads
-        if threads == "auto":
-            threads = usable_cpus()
+        threads = decode_thread_count(config.decode_threads)
         if (
             threads < 2
             or config.process_isolation is ProcessIsolation.NATIVE_DECODERS
@@ -2310,7 +2308,12 @@ class BaseArchiveReader(ArchiveReader):
     # --- Measurement counters and source read hints -----------------------------------
 
     def _track_decompressed(
-        self, stream: BinaryIO, *, draw_budget: bool = True, listing: bool = True
+        self,
+        stream: BinaryIO,
+        *,
+        draw_budget: bool = True,
+        listing: bool = True,
+        shared: bool = False,
     ) -> BinaryIO:
         """Wrap ``stream`` to count decoded/output bytes when measurement is on, and to
         draw them from the reader's nest account (``_nest``).
@@ -2326,6 +2329,9 @@ class BaseArchiveReader(ArchiveReader):
         ``listing=False`` draws the nest account only, for an inner archive's member
         data (``ReaderContext.open_nested``), whose decode stages charge the listing
         already (``ListingDecodeCount``'s parent).
+        ``shared=True`` is for a stream that serves the caller and later listing work
+        in turn (a 7z extraction pass that reads link targets): what it decodes inside
+        a :meth:`_listing_work` block counts toward the listing's cap.
         """
         counter = self._decompressed_counter
         if counter is not None:
@@ -2335,7 +2341,8 @@ class BaseArchiveReader(ArchiveReader):
             # counts toward the listing's cap too.
             count = self._listing_decode if listing else None
             stream = self._budget_drawn(
-                stream, stage=count is not None and count.room() is not None
+                stream,
+                stage=count is not None and (shared or count.room() is not None),
             )
         return stream
 
@@ -3769,7 +3776,7 @@ class BaseArchiveReader(ArchiveReader):
             self._listing_tracker.assert_within_limits()
         return materialized
 
-    def _list_before_extraction(self) -> None:
+    def _list_before_extraction(self, *, chooses: bool) -> None:
         """List the archive before an extraction, if this reader lists first.
 
         Called by the extraction coordinator before its pass. On a random-access reader
@@ -3789,6 +3796,11 @@ class BaseArchiveReader(ArchiveReader):
         ``ResourceLimitError`` is raised at the member that crosses a cap, before it is
         written, as ``members()`` raises it. The members before it are written, as a
         streaming pass writes them (DR-5).
+
+        ``chooses``: the call has a ``members=`` selection, so the pass may end before
+        the last member, or a ``filter=``, which sees each member as listed. Without
+        either, an override may leave to the pass what the pass reads anyway (7z: link
+        targets).
         """
         if not self._streaming and (
             self._walk_done or not self._pass_reads_through_walk()

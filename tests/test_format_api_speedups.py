@@ -31,7 +31,6 @@ from archivey.config import ProcessIsolation
 from archivey.exceptions import PluginError
 from archivey.formats import (
     CodecCall,
-    Magic,
     ReaderContext,
     ReaderSource,
     register_codec,
@@ -488,7 +487,7 @@ class _LzwCodecDecompressor:
 
 
 class _DotZHandler(ToyHandler):
-    magic = (Magic(0, b"\x1f\x9d"),)
+    magic = ()  # archivey has ``.Z``'s own; the tests name the format
     checks_content = False
 
     def decompressor(self, call: CodecCall) -> _LzwCodecDecompressor:  # type: ignore[override]

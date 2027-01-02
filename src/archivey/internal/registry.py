@@ -682,6 +682,20 @@ class BackendRegistry:
         entries.extend(self._plugin_magic())
         return entries
 
+    def check_new_signatures(
+        self, who: str, signatures: Iterable[tuple[int, bytes]]
+    ) -> None:
+        """Refuse an ``(offset, bytes)`` signature of ``who`` (a handler, or an
+        installed package) that another format or codec has."""
+        taken = {(sig.offset, sig.magic): sig.format for sig in self.magic_entries()}
+        for offset, data in signatures:
+            owner = taken.get((offset, data))
+            if owner is not None:
+                raise ArchiveyUsageError(
+                    f"{who}: its signature 0x{data.hex()} at offset {offset} is "
+                    f"{owner.display_name}'s"
+                )
+
     def _is_plugin_codec(self, codec: StreamCodec) -> bool:
         name = codec.stream_format
         return is_plugin_name(name) and name not in self._hinted_codecs

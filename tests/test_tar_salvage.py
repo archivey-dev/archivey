@@ -46,13 +46,19 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.formats import ForwardStream
-from archivey.internal.backends.tar import parser as tar_parser
+from archivey.internal.backends.tar import (
+    parser as tar_parser,
+    search as tar_search,
+    window as tar_window,
+)
+from archivey.internal.backends.tar.fields import BLOCKSIZE
 from archivey.internal.backends.tar.parser import (
-    BLOCKSIZE,
     TarEnd,
     TarEndKind,
     TarEntry,
     TarWalker,
+)
+from archivey.internal.backends.tar.search import (
     passes_header_search,
     tar_header_search,
 )
@@ -1306,12 +1312,12 @@ class _Restarts:
 def test_the_window_seeks_to_a_restart_point_and_otherwise_reads_through(
     indexed: bool,
 ) -> None:
-    """``_Window.skip_to``: when a restart point lies ahead, the window seeks the
+    """``Window.skip_to``: when a restart point lies ahead, the window seeks the
     codec forward and reads nothing it passes; otherwise it reads through, keeps
     the hold asked for, and learns where the stream ends when that comes first, so
     a size past the end counts nothing past it."""
     inner = _SeekCounting(bytes(range(256)) * 4096)  # 1 MiB
-    window = tar_parser._Window(
+    window = tar_window.Window(
         inner,  # type: ignore[arg-type]
         0,
         head=b"",
@@ -1382,7 +1388,7 @@ def test_dense_headers_cost_the_decoded_length_on_a_gzip_tar() -> None:
 def test_dense_headers_copy_little_through_the_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A walk over a stream of unknown length, which reads through ``_Window``: each
+    """A walk over a stream of unknown length, which reads through ``Window``: each
     look ahead used to copy the whole span from where the walk stands, and each replay
     copied the held bytes again. The bytes the walk's window hands out are now the tar
     once, plus per found member one search window and a few blocks.
@@ -1391,22 +1397,22 @@ def test_dense_headers_copy_little_through_the_window(
     ``self._window().peek(self._stream_pos, pos + count - self._stream_pos)``
     sliced at ``pos - self._stream_pos``."""
     copied = 0
-    peek, read = tar_parser._Window.peek, tar_parser._Window.read
+    peek, read = tar_window.Window.peek, tar_window.Window.read
 
-    def counted_peek(self: tar_parser._Window, offset: int, count: int) -> bytes:
+    def counted_peek(self: tar_window.Window, offset: int, count: int) -> bytes:
         nonlocal copied
         out = peek(self, offset, count)
         copied += len(out)
         return out
 
-    def counted_read(self: tar_parser._Window, size: int = -1) -> bytes:
+    def counted_read(self: tar_window.Window, size: int = -1) -> bytes:
         nonlocal copied
         out = read(self, size)
         copied += len(out)
         return out
 
-    monkeypatch.setattr(tar_parser._Window, "peek", counted_peek)
-    monkeypatch.setattr(tar_parser._Window, "read", counted_read)
+    monkeypatch.setattr(tar_window.Window, "peek", counted_peek)
+    monkeypatch.setattr(tar_window.Window, "read", counted_read)
     count = 100
     data = _dense(count)
     assert len(_walk(data)) == count + 1
@@ -2394,7 +2400,7 @@ def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
     the listing just before that member, as a start of the listing without a limit,
     then raises (review K9, K11 on #1889). No archive built for the review reaches
     this refusal before pass 1 or the gap search refuses, so the test injects it."""
-    from archivey.internal.backends.tar.reader import TarReader
+    from archivey.internal.backends.tar.salvage import TarSalvage
 
     data = _two_gaps({"uname": "zz"})
     if codec == "gzip":
@@ -2412,8 +2418,8 @@ def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
 
     unlimited = names()[0]
 
-    original_rewalk = TarReader._rewalk
-    original_check = TarReader._check_found
+    original_rewalk = TarSalvage._rewalk
+    original_check = TarSalvage._check_found
     state = {"depth": 0, "decided": 0, "refused": None}
 
     def rewalk(self: Any, *args: Any, **kwargs: Any) -> Any:
@@ -2423,19 +2429,19 @@ def test_a_limit_refusal_in_a_rewalk_ends_the_listing_before_the_refused_member(
         finally:
             state["depth"] -= 1
 
-    def check_found(self: Any, walker: Any, entry: Any, salvage: Any) -> Any:
+    def check_found(self: Any, entry: Any) -> Any:
         if state["depth"]:
             state["decided"] += 1
             if state["decided"] == refused_at:
                 state["refused"] = entry.name.decode()
                 raise own_refusal(
                     ResourceLimitError("injected listing limit"),
-                    self._nest.refusal_stamp,
+                    self._reader._nest.refusal_stamp,
                 )
-        return original_check(self, walker, entry, salvage)
+        return original_check(self, entry)
 
-    monkeypatch.setattr(TarReader, "_rewalk", rewalk)
-    monkeypatch.setattr(TarReader, "_check_found", check_found)
+    monkeypatch.setattr(TarSalvage, "_rewalk", rewalk)
+    monkeypatch.setattr(TarSalvage, "_check_found", check_found)
     limited, error = names()
     assert isinstance(error, ResourceLimitError)
     assert state["refused"] is not None
@@ -2475,7 +2481,7 @@ def test_a_dropped_found_offset_ends_the_listing_before_the_member_it_confirmed(
     for the review drops such an offset before a member's check, so the test
     injects the drop just before the second pass checks that member."""
     from archivey.internal.backends.tar.parser import TarWalker
-    from archivey.internal.backends.tar.reader import TarReader
+    from archivey.internal.backends.tar.salvage import TarSalvage
 
     data = _gap_member_past_the_gap()
     if codec == "gzip":
@@ -2483,38 +2489,37 @@ def test_a_dropped_found_offset_ends_the_listing_before_the_member_it_confirmed(
     limits = ListingLimits(max_metadata_bytes=64 * 2**20)
     unlimited = _limited_listing(data, limits)[0]
 
-    original_second = TarReader._second_pass
-    original_check = TarReader._check_found
+    original_second = TarSalvage._second_pass
+    original_check = TarSalvage._check_found
     original_confirms = TarWalker.salvage_confirms
     state: dict[str, Any] = {"walk": None, "checking": None, "dropped_for": None}
 
-    def second_pass(self: Any, walker: Any, salvage: Any, held: Any) -> Any:
-        state["walk"] = (self, salvage, held)
+    def second_pass(self: Any) -> Any:
+        state["walk"] = self
         try:
-            return original_second(self, walker, salvage, held)
+            return original_second(self)
         finally:
             state["walk"] = None
 
-    def check_found(self: Any, walker: Any, entry: Any, salvage: Any) -> Any:
+    def check_found(self: Any, entry: Any) -> Any:
         state["checking"] = entry.name.decode()
-        return original_check(self, walker, entry, salvage)
+        return original_check(self, entry)
 
     def salvage_confirms(walker: Any, *args: Any, **kwargs: Any) -> Any:
         looked = original_confirms(walker, *args, **kwargs)
-        walk = state["walk"]
-        if looked is None and walk is not None and state["dropped_for"] is None:
-            reader, salvage, held = walk
+        salvage = state["walk"]
+        if looked is None and salvage is not None and state["dropped_for"] is None:
             pos = walker.position
-            if pos in salvage.noted:
+            if pos in salvage._noted:
                 # Past its gap, the member's data ends at an offset the first
                 # pass's search found: drop it as making room would.
                 state["dropped_for"] = state["checking"]
-                while pos in salvage.known:
-                    assert reader._drop_furthest(salvage, held, pos - 1) is not None
+                while pos in salvage._known:
+                    assert salvage._drop_furthest(pos - 1) is not None
         return looked
 
-    monkeypatch.setattr(TarReader, "_second_pass", second_pass)
-    monkeypatch.setattr(TarReader, "_check_found", check_found)
+    monkeypatch.setattr(TarSalvage, "_second_pass", second_pass)
+    monkeypatch.setattr(TarSalvage, "_check_found", check_found)
     monkeypatch.setattr(TarWalker, "salvage_confirms", salvage_confirms)
     limited, error = _limited_listing(data, limits)
     assert state["dropped_for"] is not None
@@ -2613,33 +2618,22 @@ def test_a_rewalk_whose_reached_chain_drops_the_held_tail_lists_a_prefix(
     the limit's error (review C16 on #1889: the re-walk kept its old count of held
     entries and indexed past the list, an ``IndexError``). The drop is made here as
     ``_make_room`` makes it, since no archive built for the review reaches it."""
-    from archivey.internal.backends.tar.reader import TarReader
+    from archivey.internal.backends.tar.salvage import TarSalvage
 
     data = _generated_tar(35, kind="mixed")
     if codec == "gzip":
         data = gzip.compress(data, 1)
     unlimited = _limited_listing(data, ListingLimits())[0]
 
-    original_rewalk = TarReader._rewalk
-    original_reread = TarReader._reread_reached_chain
-    walks: list[tuple[Any, Any]] = []
+    original_reread = TarSalvage._reread_reached_chain
     dropped: list[int] = []
 
-    def rewalk(self: Any, walker: Any, salvage: Any, held: Any, *args: Any) -> Any:
-        walks.append((salvage, held))
-        try:
-            return original_rewalk(self, walker, salvage, held, *args)
-        finally:
-            walks.pop()
-
-    def reread(self: Any, walker: Any, offset: int) -> bool:
-        salvage, held = walks[-1]
-        while self._drop_furthest(salvage, held, offset) is not None:
+    def reread(self: Any, offset: int) -> bool:
+        while self._drop_furthest(offset) is not None:
             dropped.append(offset)
-        return original_reread(self, walker, offset)
+        return original_reread(self, offset)
 
-    monkeypatch.setattr(TarReader, "_rewalk", rewalk)
-    monkeypatch.setattr(TarReader, "_reread_reached_chain", reread)
+    monkeypatch.setattr(TarSalvage, "_reread_reached_chain", reread)
     config = ArchiveyConfig(
         listing_limits=ListingLimits(max_metadata_bytes=1 << 20),
         decoder_limits=DecoderLimits(max_ratio=None),
@@ -2664,7 +2658,7 @@ def test_a_refusal_at_a_reached_chain_past_the_held_entries_keeps_the_confirmed(
     A1 on #1889: the cutoff fell back to the gap's start and dropped every member
     the re-walk had confirmed). The refusal is made here at that read, since no
     archive built for the review reaches it."""
-    from archivey.internal.backends.tar.reader import TarReader
+    from archivey.internal.backends.tar.salvage import TarSalvage
     from archivey.internal.callback_scope import own_refusal
 
     # The global header in the gap changes every member after it, so the re-walk
@@ -2672,20 +2666,11 @@ def test_a_refusal_at_a_reached_chain_past_the_held_entries_keeps_the_confirmed(
     data = _gap_then_members({"uname": "mid"}, compress=codec == "gzip")
     unlimited = _limited_listing(data, ListingLimits())[0]
 
-    original_rewalk = TarReader._rewalk
-    original_reread = TarReader._reread_reached_chain
-    held_lists: list[Any] = []
+    original_reread = TarSalvage._reread_reached_chain
     confirmed: list[str] = []
 
-    def rewalk(self: Any, walker: Any, salvage: Any, held: Any, *args: Any) -> Any:
-        held_lists.append(held)
-        try:
-            return original_rewalk(self, walker, salvage, held, *args)
-        finally:
-            held_lists.pop()
-
-    def reread(self: Any, walker: Any, offset: int) -> bool:
-        held = held_lists[-1]
+    def reread(self: Any, offset: int) -> bool:
+        held = self._held
         if not confirmed and held and held[-1].found.offset < offset:
             confirmed.extend(
                 item.entry.name.decode()
@@ -2693,12 +2678,12 @@ def test_a_refusal_at_a_reached_chain_past_the_held_entries_keeps_the_confirmed(
                 if item.entry.data_end <= offset
             )
             raise own_refusal(
-                ResourceLimitError("the test's refusal"), self._nest.refusal_stamp
+                ResourceLimitError("the test's refusal"),
+                self._reader._nest.refusal_stamp,
             )
-        return original_reread(self, walker, offset)
+        return original_reread(self, offset)
 
-    monkeypatch.setattr(TarReader, "_rewalk", rewalk)
-    monkeypatch.setattr(TarReader, "_reread_reached_chain", reread)
+    monkeypatch.setattr(TarSalvage, "_reread_reached_chain", reread)
     config = ArchiveyConfig(
         listing_limits=ListingLimits(max_metadata_bytes=1 << 20),
         decoder_limits=DecoderLimits(max_ratio=None),
@@ -3507,7 +3492,7 @@ def test_a_found_global_header_whose_chain_makes_no_member_changes_nothing() -> 
 def test_held_text_weighs_what_its_member_keeps(raw: bytes) -> None:
     """A held entry's text is charged what the decoded text weighs in the listing
     limits, not four bytes per byte; bytes that are not UTF-8 keep the upper bound."""
-    from archivey.internal.backends.tar.reader import _text_weight
+    from archivey.internal.backends.tar.salvage import _text_weight
     from archivey.internal.listing_limits import str_retained_bytes
 
     weight = _text_weight(raw)
@@ -4405,14 +4390,14 @@ class _ReadCounting(io.BytesIO):
 def test_a_window_skip_keeps_the_held_bytes_its_hold_covers(
     held: int, ahead: int
 ) -> None:
-    """``_Window.skip_to`` keeps the last ``keep`` bytes before where it stops,
+    """``Window.skip_to`` keeps the last ``keep`` bytes before where it stops,
     held ones included: a skip a little past the held bytes, or past the stream's
     end, gives back none of what it already held (review A1 on #1774: it dropped
     them, so the second pass lost members inside the hold and the first pass
     searched again over bytes it had)."""
     data = bytes(range(256)) * 4096  # 1 MiB
     inner = _SeekCounting(data)
-    window = tar_parser._Window(
+    window = tar_window.Window(
         inner,  # type: ignore[arg-type]
         0,
         head=b"",
@@ -4454,7 +4439,7 @@ def test_a_plain_files_window_keeps_only_bounded_slices_it_still_holds() -> None
     header's, is not kept, and a slice the window has moved past is dropped (review
     C5 on #1889). Each kept slice holds only what it read."""
     data = random.Random(1).randbytes(16 << 20)
-    span = tar_parser._FileSpan(io.BytesIO(data), 0, len(data))
+    span = tar_window._FileSpan(io.BytesIO(data), 0, len(data))
     assert span[0 : 8 << 20] == data[: 8 << 20]
     assert span[100 : WINDOW_SIZE + 100] == data[100 : WINDOW_SIZE + 100]
     assert span[3 << 20 : (3 << 20) + 4096] == data[3 << 20 : (3 << 20) + 4096]
@@ -4475,7 +4460,7 @@ def test_the_rewalks_after_many_gaps_look_at_each_held_member_a_bounded_number_o
     looking at every held member before them: over many gaps the walk looks at
     each held member a bounded number of times, not once per gap (review C6 on
     #1889)."""
-    from archivey.internal.backends.tar import reader as tar_reader
+    from archivey.internal.backends.tar import salvage as tar_salvage
 
     rng = random.Random(11)
     gaps, per_gap = 24, 40
@@ -4489,7 +4474,7 @@ def test_the_rewalks_after_many_gaps_look_at_each_held_member_a_bounded_number_o
     data += bytes(2 * BLOCKSIZE)
 
     looks = 0
-    original = tar_reader._Held
+    original = tar_salvage._Held
 
     class Counting(original):  # type: ignore[valid-type,misc]
         def __getattribute__(self, name: str) -> object:
@@ -4498,7 +4483,7 @@ def test_the_rewalks_after_many_gaps_look_at_each_held_member_a_bounded_number_o
                 looks += 1
             return super().__getattribute__(name)
 
-    monkeypatch.setattr(tar_reader, "_Held", Counting)
+    monkeypatch.setattr(tar_salvage, "_Held", Counting)
     with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         names = [m.name for m in reader.members_report().members]
     held = sum(name.startswith("u") for name in names)
@@ -4575,7 +4560,7 @@ def test_the_header_search_finds_the_first_header_either_scan_finds(seed: int) -
     with a base-256 checksum, which only the ustar scan finds), text and random
     blocks. Fails with the ustar scan disabled (``_ustar_at`` returning ``None``;
     review K2 on #1893)."""
-    from archivey.internal.backends.tar.parser import (
+    from archivey.internal.backends.tar.search import (
         passes_header_search,
         tar_header_search,
     )
@@ -4624,19 +4609,19 @@ def test_a_header_near_the_search_start_scans_one_stretch(
     and read-count tests passed with a whole-window stretch)."""
     scanned: list[int] = []
     for name in ("_ustar_at", "_checksum_text_at"):
-        scan = getattr(tar_parser, name)
+        scan = getattr(tar_search, name)
 
         def counted(window: bytes, start: int, last: int, scan: Any = scan) -> Any:
             scanned.append(last - start + BLOCKSIZE)
             return scan(window, start, last)
 
-        monkeypatch.setattr(tar_parser, name, counted)
+        monkeypatch.setattr(tar_search, name, counted)
     header = _header("near", 7)[:BLOCKSIZE]
     if kind == "v7":
         header = _as_v7(header)
     rng = random.Random(5)
     window = rng.randbytes(3 * BLOCKSIZE) + header + rng.randbytes(WINDOW_SIZE)
-    find = tar_parser.tar_header_search().find_header
+    find = tar_search.tar_header_search().find_header
     assert find(window, 0, len(window)) == 3 * BLOCKSIZE
     # Both scans over one 64-block stretch at most, whatever the window holds past it.
     assert scanned

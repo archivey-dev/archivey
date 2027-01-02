@@ -58,14 +58,12 @@ sets it to ``RAISE`` (``DiagnosticPolicy.STRICT`` does so for all of them).
 
 from __future__ import annotations
 
-import bisect
 import io
 import math
 import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never
@@ -82,36 +80,31 @@ from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
     ReadError,
-    ResourceLimitError,
     TruncatedError,
 )
+from archivey.internal.backends.tar.fields import BLOCKSIZE
 from archivey.internal.backends.tar.parser import (
-    BLOCKSIZE,
-    MAX_OFFSET,
     SPARSE_ENTRY_BYTES,
     Ambiguity,
     Budget,
-    GlobalRecords,
     LinkData,
     NameSource,
     PaxValue,
-    SearchSpace,
     TarEnd,
     TarEndKind,
     TarEntry,
     TarSpan,
     TarWalker,
     shown_value,
-    tar_header_search,
     validate_sparse_map,
 )
 from archivey.internal.backends.tar.plain import STORED_COMPRESSION, plain_member
+from archivey.internal.backends.tar.salvage import TarSalvage
 from archivey.internal.base_reader import (
     STREAMS_WITH_CHECKSUM,
     BaseArchiveReader,
     pass_has_data,
 )
-from archivey.internal.callback_scope import is_own_refusal
 from archivey.internal.diagnostic_contexts import (
     ArchiveEofContext,
     DigestContext,
@@ -121,12 +114,10 @@ from archivey.internal.diagnostic_contexts import (
     MemberHeaderDamageContext,
     MemberHeaderRecordContext,
     ReaderDisagreementContext,
-    SalvageScanContext,
     UnknownMemberTypeContext,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.link_target_data import link_target_length
-from archivey.internal.listing_limits import TEXT_ENTRY_BYTES, metadata_limit_error
 from archivey.internal.logs import (
     backends as backends_logger,
     integrity as integrity_logger,
@@ -143,7 +134,6 @@ from archivey.internal.reader_state import OverlapTripwire, refuse_reentered_rea
 from archivey.internal.salvage import (
     ARCHIVE_LAYER,
     emit_salvage_unavailable,
-    noting_search_limit,
 )
 from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.source import ArchiveSource
@@ -156,7 +146,7 @@ from archivey.internal.streams.callers_source import (
     from_source_callback,
 )
 from archivey.internal.streams.checked_spans import find_checked_spans
-from archivey.internal.streams.codecs.segmented import SEGMENT_SPAN, SegmentedStream
+from archivey.internal.streams.codecs.segmented import SegmentedStream
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.resume import (
@@ -243,9 +233,9 @@ _FILE_TYPES = frozenset((b"0", b"\x00", b"7", b"S"))
 # further past what the listing needs, so listing costs and source reads would differ
 # by Python version.
 _WALK_BUFFER = 8 * 1024
-# What a salvage walk keeps per found header offset it holds for the second pass
-# (``_TarReader._note_found``): about what CPython keeps for an int in a set.
-_FOUND_OFFSET_BYTES = 64
+# What became of the members after a header that ended the walk, when nothing searched
+# past it (``_emit_eof_marker``'s ``past_damage``).
+_NOT_LISTED = "so the members after it are not listed."
 # How many of the other fields one MEMBER_HEADER_AMBIGUOUS report names; it counts
 # the rest. A PAX header can hold a shape for thousands of keys.
 _AMBIGUOUS_FIELDS_NAMED = 3
@@ -642,7 +632,7 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
 
     def jumps(self, target: int) -> bool:
         """Whether a seek to ``target`` would jump a restart point past where the
-        stream stands (``tar.parser.RestartPoints``)."""
+        stream stands (``tar.window.RestartPoints``)."""
         return target > self._inner.tell() and self._resume_ahead(target) is not None
 
     def _resume_ahead(self, target: int) -> int | None:
@@ -690,217 +680,9 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
 
     def remembers(self, target: int) -> bool:
         """Whether a salvage walk's segment search read the bytes at ``target`` ahead
-        (``tar.parser.RestartPoints``)."""
+        (``tar.window.RestartPoints``)."""
         inner = self._inner
         return isinstance(inner, SegmentedStream) and inner.remembers(target)
-
-
-def _text_weight(raw: bytes) -> int:
-    """At least what the text decoded from ``raw`` weighs in the listing limits
-    (``str_retained_bytes``). Valid UTF-8 is what the member keeps (a valid UTF-8
-    name wins over ``encoding=``), so it weighs exactly that. Other bytes may
-    decode to one character each, so they weigh the upper bound, four per byte."""
-    if raw.isascii():
-        return len(raw)
-    try:
-        return 4 * len(raw.decode("utf-8"))
-    except UnicodeDecodeError:
-        return 4 * len(raw)
-
-
-def _held_weight(entry: TarEntry) -> int:
-    """At least the metadata the member typed from ``entry`` keeps
-    (:func:`member_metadata_bytes`, and the sparse map ``_register_member`` adds):
-    its name twice (the name and ``raw_name``), its link target, owner names, PAX
-    records (``extra["tar.pax_headers"]``) and special file type, and its sparse
-    map."""
-    total = len(entry.name) + _text_weight(entry.name) + len(entry.typeflag)
-    special = special_file_type_from_tar_typeflag(entry.typeflag)
-    if special is not None:
-        total += len(special)
-    uname = entry.uname if entry.uname_pax is None else entry.uname_pax.value
-    gname = entry.gname if entry.gname_pax is None else entry.gname_pax.value
-    for raw in (entry.linkname, uname, gname):
-        if raw:
-            total += _text_weight(raw)
-    for key, value in entry.pax.items():
-        total += TEXT_ENTRY_BYTES + _text_weight(key) + _text_weight(value.value)
-    if entry.sparse is not None:
-        total += len(entry.sparse) * SPARSE_ENTRY_BYTES
-    return total
-
-
-@dataclass(frozen=True)
-class _WalkState:
-    """What a found chain may change for the rest of the walk, at one point of it:
-    the PAX global records. It is kept from before a found chain until its member is
-    confirmed (``_SalvageWalk.provisional``), and from the start of each gap for the
-    second pass (``_Gap.state``)."""
-
-    records: GlobalRecords
-
-
-@dataclass(frozen=True)
-class _Gap:
-    """A range of a found member's data the first salvage pass read past without
-    searching it (``_SalvageWalk.gaps``), and the state a search from its start
-    uses (:meth:`_SalvageWalk.search_state`), which the second pass puts back
-    before it searches there. The re-walk after the gap before it may end with
-    other PAX global records (``TarReader._rewalk``)."""
-
-    start: int
-    stop: int
-    state: _WalkState
-
-
-@dataclass
-class _SalvageWalk:
-    """One walk's salvage mode (``ArchiveyConfig(salvage=...)``): where the default
-    walk ended, and what the searches past it have found.
-
-    ``default_end`` is the end the walk would stop on without salvage, with the last
-    member and the member count at that point: the pass ends in its error once the
-    searches are done (Q3). ``found_at`` is where the chain of the entry about to be
-    listed starts, when a search found it. Only a random-access walk salvages.
-
-    A found chain is provisional until its member is confirmed: what it changes for
-    the rest of the walk (``_WalkState``) is kept as it stood before the search
-    found it, put back when the next search starts (:meth:`search_starts`), and
-    dropped when the member is confirmed (:meth:`confirm`). Every way a found member
-    ends up unconfirmed (its chain makes no member, or the block after its data does not
-    confirm it) leads to a next search, so that one point puts the state back on every
-    path. A gap the first pass leaves is such a search, deferred: it keeps the state
-    that search starts from (:meth:`search_state`), and the second pass starts from it
-    (:meth:`enter_gap`).
-
-    The two-pass rule (design.md, "Notes from the TAR PR"): on a plain file or a
-    codec stream the first pass reads the layer forward once, and
-    ``gaps`` holds, in order, the ranges of found members' data it read past without
-    searching them, which the second pass searches. ``known`` is where the chain of each
-    member the first pass listed past the default end starts, and every header its
-    searches found past its first gap, a chain that made no member included
-    (``_note_found``); ``clean_end`` is where a step found the clean end, and
-    ``clean_span`` where it can start in the zeros the first pass read to
-    the stream's end: the second pass confirms from them a member whose data ends past
-    the range it searches. ``gap`` is that range while the second pass runs.
-    """
-
-    default_end: TarEnd | None = None
-    default_last: ArchiveMember | None = None
-    default_count: int = 0
-    found_at: int | None = None
-    provisional: _WalkState | None = None
-    limit_reached: bool = False
-    gaps: list[_Gap] = field(default_factory=list)
-    known: set[int] = field(default_factory=set)
-    clean_end: int | None = None
-    clean_span: tuple[int, int] | None = None
-    gap: tuple[int, int] | None = None
-    # While the re-walk decides held entries again (``_TarReader._rewalk``): the
-    # offsets in ``known``, sorted, where its look through a member's claim stops.
-    stops: list[int] | None = None
-    # ``known`` sorted, made once per walk: nothing adds to ``known`` after the
-    # first pass (``_note_found`` returns inside a gap, and the re-walk does not
-    # search), so every re-walk shares it.
-    sorted_known: list[int] | None = None
-    # The listing limit's refusal of a held entry (``_TarReader._hold_found``),
-    # raised once the members before ``cutoff``, in archive order, are listed.
-    refused: ResourceLimitError | None = None
-    cutoff: int | None = None
-    # The offsets ``_note_found`` charged, in order: what ``_drop_furthest`` can drop.
-    noted: list[int] = field(default_factory=list)
-    # The first offset it dropped from ``known``: a member whose data ends there or
-    # past it can no longer be confirmed as in a listing without the limit.
-    forgot_from: int | None = None
-    # The default walk's own error, when codec damage ended it (a damaged bzip2
-    # block): the pass ends in it once the later segments are walked.
-    default_error: ArchiveyError | None = None
-    # ``max_search_bytes`` stopped the search for the next segment in the codec's
-    # input: its stop is no offset of the decoded stream, and every member listed
-    # lies before it.
-    codec_limit: bool = False
-    # Where the walk expected its next header when codec damage ended a segment
-    # (``_salvage_step``): past the lost bytes, in a segment whose decoded start is
-    # known, the walk goes on there (``_TarReader._segment_jump``).
-    expected: int | None = None
-    # The header the walk went on at after a gap, without a search, while the chain
-    # it starts is walked: its members are flagged ``"stream_segment"``.
-    jumped: int | None = None
-
-    def search_starts(self, walker: TarWalker) -> None:
-        """Before a search: the found chain before it, if not confirmed, changed
-        nothing that outlives it. Its member was not confirmed, so the PAX global
-        records go back to where they stood before it."""
-        before, self.provisional = self.provisional, None
-        if before is not None:
-            walker.restore_global_records(before.records)
-        self.jumped = None
-
-    def chain_found(self, walker: TarWalker) -> None:
-        """A search found a chain: what it changes is provisional from here."""
-        self.provisional = self._state(walker)
-
-    def _state(self, walker: TarWalker) -> _WalkState:
-        return _WalkState(walker.global_records())
-
-    def search_state(self, walker: TarWalker) -> _WalkState:
-        """The state a search from here starts from: the one before the pending
-        found chain, whose member is not confirmed, or the walk's own."""
-        if self.provisional is not None:
-            return self.provisional
-        return self._state(walker)
-
-    def enter_gap(
-        self, walker: TarWalker, state: _WalkState, records: GlobalRecords | None
-    ) -> None:
-        """Before the second pass searches a gap: the state at its start, with
-        ``records`` in place of its records when the re-walk after the gap before
-        ended with others."""
-        walker.restore_global_records(state.records if records is None else records)
-        self.provisional = None
-
-    def confirm(self) -> None:
-        """The found member is confirmed: what its chain changed stands."""
-        self.provisional = None
-
-    def begin(self, end: TarEnd, last: ArchiveMember | None, count: int) -> None:
-        """Keep the default walk's end, the first time the walk ends on damage."""
-        if self.default_end is None:
-            self.default_end = end
-            self.default_last = last
-            self.default_count = count
-
-
-@dataclass(frozen=True)
-class _Found:
-    """What :meth:`TarReader._check_found` decided for a member listed past the
-    default walk's end, for its ``MEMBER_FOUND_BY_SCAN`` record: where its chain
-    starts, whether a search found it, what confirms it, and where the next search
-    starts (``None``: the normal walk goes on)."""
-
-    offset: int
-    confirmed: bool
-    unchecked: tuple[str, ...]
-    how: str
-    search_from: int | None
-    searched: bool
-    method: Literal["header_search", "stream_segment"] = "header_search"
-
-
-@dataclass(frozen=True)
-class _Held:
-    """An entry a salvage pass holds until the second pass is done, with what
-    :meth:`TarReader._check_found` decided for it. ``records`` are the PAX global
-    records the first pass parsed its chain with, for the re-walk after a gap
-    (:meth:`TarReader._rewalk`); ``None`` for an entry the second pass found."""
-
-    entry: TarEntry
-    found: _Found
-    records: GlobalRecords | None
-
-
-def _held_offset(item: _Held) -> int:
-    return item.found.offset
 
 
 class TarReader(BaseArchiveReader):
@@ -1014,12 +796,10 @@ class TarReader(BaseArchiveReader):
                 )
         # Salvage over a damaged compressed stream's segments (design §5 of
         # ``openspec/changes/archive/2026-12-23-salvage-stream-segments``): the segment
-        # search and the streams it mounts (``internal.salvage_segments``), the decoded
-        # stream's segments in one offset space, and per later segment the phase of its
-        # 512-byte blocks once a header there proves it.
+        # search and the streams it mounts (``internal.salvage_segments``), and the
+        # decoded stream's segments in one offset space.
         self._salvage_segments: SalvageSegments | None = None
         self._segments: SegmentedStream | None = None
-        self._phases: dict[int, int] = {}
         try:
             self._stream = self._open_byte_stream(
                 source, format, streaming, member_streams=member_streams
@@ -1027,7 +807,7 @@ class TarReader(BaseArchiveReader):
             # The first member's headers are parsed at open, so a file that is not a
             # tar fails here (DR-15b).
             self._walker = self._new_walker()
-            salvage = _SalvageWalk()
+            salvage = self._new_salvage(self._walker)
             # Part of the first listing pass: what it decodes counts toward the cap.
             with self._listing_work():
                 first = self._first_entry(self._walker, salvage)
@@ -1035,7 +815,7 @@ class TarReader(BaseArchiveReader):
             # The walk that hands out ``first`` is the open-time one; a random-access
             # walk started over after a discarded failure builds its own.
             self._open_walk: (
-                tuple[TarWalker, TarEntry | TarEnd, _SalvageWalk] | None
+                tuple[TarWalker, TarEntry | TarEnd, TarSalvage | None] | None
             ) = (self._walker, first, salvage)
         except ArchiveyError as exc:
             # Release before re-raising: the exception traceback keeps this frame alive
@@ -1168,7 +948,7 @@ class TarReader(BaseArchiveReader):
         # A salvage walk reads through a window from its first search on, a plain
         # file's as a codec stream's: both follow the two-pass rule
         # (TarWalker.salvage_search).
-        walker = TarWalker(
+        return TarWalker(
             view,
             seekable=True,
             end=end,
@@ -1179,9 +959,10 @@ class TarReader(BaseArchiveReader):
                 self._config.formats._codec_for(self._format.stream),
             ),
         )
-        if self._segments is not None:
-            walker.spaces = self._space_of
-        return walker
+
+    def _new_salvage(self, walker: TarWalker) -> TarSalvage | None:
+        """The salvage state of ``walker``'s walk, or ``None`` without salvage mode."""
+        return TarSalvage(self, walker) if self._salvage_mode.enabled else None
 
     def _ahead_limit(self) -> float:
         """How far the walk's buffer may read the codec stream ahead of the walk: not
@@ -1227,35 +1008,10 @@ class TarReader(BaseArchiveReader):
         return entry
 
     def _first_entry(
-        self, walker: TarWalker, salvage: _SalvageWalk
+        self, walker: TarWalker, salvage: TarSalvage | None
     ) -> TarEntry | TarEnd:
-        """The walk's first entry. In salvage mode a first header that does not
-        parse is damage at the archive's start, such as a lost start (design
-        decision 9): the search runs from there at once, so a file in which it finds
-        no header fails at open as it does without salvage."""
-        try:
-            first = self._step(walker)
-        except CorruptionError as exc:
-            # A damaged first unit of the codec (design §10): segment 1 holds no
-            # header, and the walk goes on in the next segment.
-            if from_source_callback(exc) or not self._codec_damage(exc, salvage):
-                raise
-            salvage.begin(TarEnd(TarEndKind.REJECTED, 0, reason=str(exc)), None, 0)
-            salvage.default_error = exc
-            found = self._salvage_next(walker, 0, salvage)
-            if found is None:
-                raise
-            return found
-        if (
-            self._salvage_mode.enabled
-            and isinstance(first, TarEnd)
-            and first.kind is TarEndKind.REJECTED
-        ):
-            salvage.begin(first, None, 0)
-            found = self._salvage_next(walker, first.offset, salvage)
-            if found is not None:
-                return found
-        return first
+        """The walk's first entry (:meth:`TarSalvage.first_entry` in salvage mode)."""
+        return self._step(walker) if salvage is None else salvage.first_entry()
 
     def _check_first(self, first: TarEntry | TarEnd) -> None:
         """Refuse a file whose first block is not a member header or a zero block."""
@@ -1282,8 +1038,8 @@ class TarReader(BaseArchiveReader):
         the total never exceeds it (only a link target read on request is weighed
         without enforcing, and a TAR link's target is in its header). During the
         second salvage pass what the first pass keeps past the header being parsed
-        is dropped to make room for it before its bytes are read (``_make_room``),
-        so the total stays within the cap there too.
+        is dropped to make room for it before its bytes are read
+        (``TarSalvage._make_room``), so the total stays within the cap there too.
         """
         cap = self._config.listing_limits.max_metadata_bytes
         if cap is None:
@@ -1431,7 +1187,6 @@ class TarReader(BaseArchiveReader):
             self._open_walk = None
         else:
             walker = self._new_walker()
-            salvage = _SalvageWalk()
             # Only a listing walk started over after a discarded failure gets here
             # (the base's ``_abandon_walk``): it searches and records again from zero,
             # and the base replays each position's records, so each is kept once. A
@@ -1439,7 +1194,9 @@ class TarReader(BaseArchiveReader):
             # (``_independent_data``) and walks nothing, so no walk for data needs a
             # quiet state of its own.
             self._salvage_mode.restart()
-            self._forget_segments()
+            if self._salvage_segments is not None:
+                self._salvage_segments.forget()
+            salvage = self._new_salvage(walker)
             with self._translated_errors():
                 first = self._first_entry(walker, salvage)
         # A pass reads the data of the member the walk is at through this walker.
@@ -1447,133 +1204,36 @@ class TarReader(BaseArchiveReader):
         index = 0
         last_member: ArchiveMember | None = None
         # A salvage walk and one over a GNU ``tar -M`` set look at each header chain.
-        takes_plain = not self._salvage_mode.enabled and self._stitched_tar is None
-        # The members the first salvage pass lists after its first gap, held until
-        # the second pass has searched the gaps, so the listing keeps archive order.
-        held: list[_Held] = []
-        # ``None`` once the salvage searches have found nothing more.
-        entry: TarEntry | TarEnd | None = first
-        if salvage.default_end is not None and isinstance(first, TarEnd):
-            entry = None
-        while entry is not None:
-            # A ResourceLimitError in the first pass while it holds members (a
-            # listing limit on a held member or a found header's offset, or a
-            # decoder's archive-wide ratio refusal) keeps the members before it in
-            # archive order.
-            try:
-                if isinstance(entry, TarEntry):
-                    self._expect_member_at(entry.data_end)
-                    search_from = None
-                    if salvage.default_end is not None:
-                        # Past the default walk's end every member is an added one.
-                        salvage.known.add(entry.header_offset)
-                        defer = bool(salvage.gaps)
-                        found = self._check_found(walker, entry, salvage)
-                        search_from = found.search_from
-                        if defer:
-                            if not self._hold_found(entry, found, salvage, held):
-                                # The listing limit: the second pass may still list
-                                # members before this one, in the gaps.
-                                entry = None
-                                break
-                            held.append(_Held(entry, found, walker.chain_records))
-                        else:
-                            last_member = self._to_member(entry, index)
-                            self._emit_found(last_member, index, found)
-                            yield last_member
-                            index += 1
-                    else:
-                        last_member = self._to_member(entry, index)
-                        yield last_member
-                        index += 1
-                    if search_from is not None:
-                        entry = self._salvage_next(walker, search_from, salvage)
-                    elif self._segments is None and salvage.default_end is None:
-                        # Where _salvage_step only re-raises (no codec segments, the
-                        # default walk still on): the step without it, once per member.
-                        if takes_plain:
-                            for run in self._plain_runs(walker, index):
-                                last_member = run[-1]
-                                index += len(run)
-                                yield run
-                        with self._translated_errors():
-                            entry = self._step(walker)
-                    else:
-                        entry = self._salvage_step(walker, salvage)
-                    # The step decoded through the member's data: its blocks may cover
-                    # it.
-                    self._refresh_checked_levels()
-                    continue
-                start = self._salvage_start(walker, entry, salvage)
-                if start is None:
-                    break
-                salvage.begin(entry, last_member, index)
-                entry = self._salvage_next(walker, start, salvage)
-            except ResourceLimitError as exc:
-                # Only a refusal of archivey's own limits is recovered from: one out of
-                # a callback, a logging handler or the caller's source leaves the read
-                # here. It is recovered from while a gap before it is still to search,
-                # whether or not a member is held yet.
-                if not (held or salvage.gaps) or not is_own_refusal(
-                    exc, self._nest.refusal_stamp
-                ):
-                    raise
-                self._first_pass_refused(exc, salvage, held)
-                break
-        if salvage.gaps and not salvage.limit_reached:
-            # Where the first pass's read reached the stream's end inside a search,
-            # no step saw the clean end: the zeros it read there say where it is.
-            salvage.clean_span = walker.clean_end_span()
-            # What the first pass keeps past a header the second pass parses gives
-            # way to it, furthest first, before the header's bytes are read: the
-            # members first in archive order win.
-            walker.make_room = lambda nbytes, at: self._make_room(
-                salvage, held, nbytes, at
-            )
-            try:
-                held += self._second_pass(walker, salvage, held)
-            finally:
-                walker.make_room = None
-            held.sort(key=lambda item: item.found.offset)
-        limit_at = self._limit_at(salvage)
-        if salvage.cutoff is not None:
-            limit_at = (
-                salvage.cutoff if limit_at is None else min(salvage.cutoff, limit_at)
-            )
-        if limit_at is not None:
-            # The search stopped there for max_search_bytes, which lists nothing
-            # after it, or the listing limit holds nothing more from there: a
-            # member the first pass found past it is dropped.
-            for item in held:
-                if item.found.offset >= limit_at:
-                    self._listing_tracker.release(item.entry)
-            held = [item for item in held if item.found.offset < limit_at]
-        for item in held:
-            self._listing_tracker.release(item.entry)
-            member = self._to_member(item.entry, index)
-            self._emit_found(member, index, item.found)
-            yield member
+        takes_plain = salvage is None and self._stitched_tar is None
+        entry = first
+        if salvage is not None and salvage.begun:
+            # Damage at the archive's start, with what the search past it found.
+            yield from salvage.walk(first if isinstance(first, TarEntry) else None)
+        while isinstance(entry, TarEntry):
+            self._expect_member_at(entry.data_end)
+            last_member = self._to_member(entry, index)
+            yield last_member
             index += 1
-        if salvage.refused is not None:
-            raise salvage.refused
-        self._refresh_checked_levels()
-        if self._salvage_mode.enabled:
+            if takes_plain:
+                for run in self._plain_runs(walker, index):
+                    last_member = run[-1]
+                    index += len(run)
+                    yield run
+            try:
+                with self._translated_errors():
+                    entry = self._step(walker)
+            except CorruptionError as exc:
+                end = None if salvage is None else salvage.damaged_step(exc)
+                if end is None:
+                    raise
+                entry = end
+            # The step decoded through the member's data: its blocks may cover it.
+            self._refresh_checked_levels()
+        if salvage is not None:
+            if entry.kind is TarEndKind.REJECTED:
+                yield from salvage.walk(salvage.begin(entry, last_member, index))
             self._salvage_mode.finish()
-        if salvage.default_error is not None:
-            # Codec damage ended the default walk: the pass ends in its error (Q3).
-            raise noting_search_limit(self._salvage_mode, salvage.default_error)
-        if salvage.default_end is not None:
-            # The pass ends in the default walk's error (Q3), whatever the searches
-            # found after it.
-            self._verify_tar_eof(
-                walker,
-                salvage.default_end,
-                last_member=salvage.default_last,
-                member_count=salvage.default_count,
-                salvage=salvage,
-            )
-            raise AssertionError("a salvaged TAR walk ended without its error")
-        assert isinstance(entry, TarEnd)
+        self._refresh_checked_levels()
         self._verify_tar_eof(walker, entry, last_member=last_member, member_count=index)
         self._raise_members_the_codec_checked()
 
@@ -1628,153 +1288,6 @@ class TarReader(BaseArchiveReader):
             return ARCHIVE_LAYER
         return self._format.stream.name.lower()
 
-    def _salvage_step(
-        self, walker: TarWalker, salvage: _SalvageWalk
-    ) -> TarEntry | TarEnd:
-        """The walk's next entry. Past the default walk's end (a salvage walk after
-        a found member), damage inside a chain ends the chain as a header that does
-        not parse ends it, so the search runs on from there; before it, every error
-        is the default's own."""
-        try:
-            with self._translated_errors():
-                return self._step(walker)
-        except CorruptionError as exc:
-            if from_source_callback(exc):
-                raise
-            if self._codec_damage(exc, salvage):
-                # Codec damage ends the segment: the search from here meets it
-                # again and moves to the next segment (``_salvage_next``), where
-                # the walk may go on at this header (``_segment_jump``). The first
-                # one is the default walk's own end.
-                if salvage.default_end is None:
-                    salvage.default_error = exc
-                salvage.expected = walker.position
-                return TarEnd(TarEndKind.REJECTED, walker.position, reason=str(exc))
-            if salvage.default_end is None:
-                raise
-            return TarEnd(TarEndKind.REJECTED, walker.position, reason=str(exc))
-
-    def _salvage_start(
-        self, walker: TarWalker, end: TarEnd, salvage: _SalvageWalk
-    ) -> int | None:
-        """Where a search starts after the walk ended on ``end``, or ``None`` when
-        the walk is over.
-
-        A header that does not parse starts one at its block (design decision 6). A
-        zero block does only past the default walk's end, and only when it is no
-        clean end: a nested tar's end marker, with the outer archive's members
-        after it. The default walk's own clean end, and any end of the stream, start
-        none.
-        """
-        if not self._salvage_mode.enabled or salvage.limit_reached:
-            return None
-        if end.kind is TarEndKind.REJECTED:
-            return end.offset
-        if end.kind is not TarEndKind.ZERO_BLOCK or salvage.default_end is None:
-            return None
-        try:
-            with self._translated_errors(), self._walk_guard():
-                clean = walker.zeros_to_end(end.offset + BLOCKSIZE)
-        except CorruptionError as exc:
-            if from_source_callback(exc):
-                raise
-            # Codec damage after the zero block: the search from it moves on to
-            # the next segment.
-            return end.offset if self._codec_damage(exc, salvage) else None
-        if clean:
-            salvage.clean_end = end.offset
-            return None
-        return end.offset
-
-    def _salvage_next(
-        self,
-        walker: TarWalker,
-        start: int,
-        salvage: _SalvageWalk,
-        *,
-        end: int | None = None,
-    ) -> TarEntry | None:
-        """Search from ``start`` and parse what the search finds, as the walk parses
-        any header. Return the first found member's entry, with
-        ``salvage.found_at`` set to where its chain starts, or ``None`` when the
-        search finds no more.
-
-        A found header whose chain does not make a member (it does not parse, or
-        names data past the end) is passed over: the search goes on at the block
-        after it, or at the next byte where the search runs at every byte. Each
-        search first puts back what the found chain before it changed
-        (:meth:`_SalvageWalk.search_starts`). Damage to a codec stream around the
-        tar ends the search, as it ends the default walk, except where the stream
-        has segments (salvage step 6): in the first pass the search then goes on
-        in the next segment, from its first byte (:meth:`_next_segment`).
-        """
-        # The header the walk expected when codec damage ended its segment, if this
-        # search starts there: the next segment may go on at it.
-        expected = salvage.expected if salvage.expected == start else None
-        salvage.expected = None
-        while True:
-            salvage.search_starts(walker)
-            if end is not None and start >= end:
-                return None
-            self._forget_phase(walker, start)
-            try:
-                with self._translated_errors(), self._walk_guard():
-                    result = walker.salvage_search(
-                        self._salvage_mode,
-                        start,
-                        layer=self._salvage_layer,
-                        end=end,
-                    )
-            except CorruptionError as exc:
-                if from_source_callback(exc):
-                    raise
-                if not self._codec_damage(exc, salvage):
-                    return None
-                origin = self._next_segment(exc, salvage, expected)
-                if origin is None:
-                    return None
-                jumped = self._segment_jump(walker, expected, origin, salvage, end)
-                expected = None
-                if jumped is not None:
-                    return jumped
-                start = origin
-                continue
-            if result.found is None:
-                damage = walker.take_search_damage()
-                if (
-                    damage is not None
-                    and not result.limit_reached
-                    and self._codec_damage(damage, salvage)
-                ):
-                    # The segment ends on damage after the bytes searched.
-                    origin = self._next_segment(damage, salvage, expected)
-                    if origin is not None:
-                        jumped = self._segment_jump(
-                            walker, expected, origin, salvage, end
-                        )
-                        expected = None
-                        if jumped is not None:
-                            return jumped
-                        start = origin
-                        continue
-                salvage.limit_reached = salvage.limit_reached or result.limit_reached
-                return None
-            found = result.found
-            self._note_found(found, salvage)
-            salvage.chain_found(walker)
-            try:
-                with self._translated_errors():
-                    entry = self._step(walker)
-            except CorruptionError as exc:
-                if from_source_callback(exc):
-                    raise
-                entry = None
-            if isinstance(entry, TarEntry):
-                self._realign(walker, found)
-                salvage.found_at = found
-                return entry
-            start = found + walker.search_step(found)
-
     # Salvage over stream segments (salvage step 6) ---------------------------------
 
     def _segmented(
@@ -1796,143 +1309,6 @@ class TarReader(BaseArchiveReader):
             self._watch_checked_spans(segmented.checked_spans)
         return segmented
 
-    def _space_of(self, offset: int) -> SearchSpace:
-        """The search space of ``offset`` (``TarWalker.spaces``): segment 1 is the
-        decoded stream's own offsets. A later segment whose decoded start ``S`` is known
-        (the xz index or the damaged block's stored sizes give it, design §4) counts in
-        those offsets too: its space's origin is the segment's origin less ``S``, and
-        its phase is the archive's own, proven (design §5). Any other later segment
-        counts from its origin, and its phase is that of the header that started the
-        chain the walk is on."""
-        segments = self._segments
-        assert segments is not None
-        number = segments.segment_at(offset)
-        origin = segments.origin(number)
-        if number == 1:
-            return SearchSpace(end=origin + SEGMENT_SPAN)
-        segment = segments.segment(number)
-        assert segment is not None
-        if segment.decoded_start is not None:
-            return SearchSpace(
-                origin - segment.decoded_start,
-                number,
-                0,
-                known=True,
-                end=origin + SEGMENT_SPAN,
-            )
-        return SearchSpace(
-            origin,
-            number,
-            self._phases.get(number),
-            known=False,
-            end=origin + SEGMENT_SPAN,
-        )
-
-    def _forget_segments(self) -> None:
-        """Before a walk started over: unmount the later segments the last walk
-        found, with their phases (:meth:`SalvageSegments.forget`, which says what
-        the walk pays again)."""
-        if self._salvage_segments is None:
-            return
-        self._salvage_segments.forget()
-        self._phases.clear()
-
-    def _codec_damage(self, exc: BaseException, salvage: _SalvageWalk) -> bool:
-        """Whether ``exc`` is codec damage that ends a segment, to walk on from in the
-        next one: in salvage mode's first pass over a segmented stream. The second
-        pass searches only gaps inside segments, which codec damage ends as it ends a
-        search on main."""
-        segments = self._segments
-        return (
-            segments is not None
-            and salvage.gap is None
-            and segments.failed(exc) is not None
-        )
-
-    def _next_segment(
-        self, exc: BaseException, salvage: _SalvageWalk, expected: int | None
-    ) -> int | None:
-        """The origin of the segment after the one whose codec damage raised ``exc``,
-        found by the codec's segment search and mounted on the walk's stream
-        (:meth:`SalvageSegments.next_origin`); ``None`` when no unit passes before
-        the input ends, or a limit stopped the search. Unless the segment's decoded
-        start is known, its phase is not proven: the next search in it runs at every
-        byte offset. The header the walk expected at ``expected`` can make a start that
-        was only hinted known (:meth:`SalvageSegments.confirm_hint`)."""
-        found = self._salvage_segments
-        assert found is not None
-        origin = found.next_origin(exc)
-        if origin is None and found.codec_limit:
-            salvage.limit_reached = True
-            salvage.codec_limit = True
-        if origin is not None and expected is not None:
-            found.confirm_hint(
-                expected, origin, tar_header_search(), self._salvage_mode
-            )
-        return origin
-
-    def _realign(self, walker: TarWalker, found: int) -> None:
-        """A header found where the walk's phase is not proven made a member: the
-        chain it starts is walked at its phase (design §5, "a header found by an
-        unaligned search"), until the walk falls back to a search
-        (:meth:`_forget_phase`)."""
-        space = walker.space(found)
-        if space.segment is not None and space.phase is None:
-            self._phases[space.segment] = (found - space.origin) % BLOCKSIZE
-
-    def _segment_jump(
-        self,
-        walker: TarWalker,
-        expected: int | None,
-        origin: int,
-        salvage: _SalvageWalk,
-        end: int | None,
-    ) -> TarEntry | None:
-        """The entry at the header the walk expected after codec damage
-        (``expected``), read in the segment just mounted at ``origin``, when both
-        that header's segment and this one count in the decoded stream's offsets and
-        the header lies past the lost bytes (design §5, first row): the walk goes on
-        there as the normal walk, without a search. ``None`` when it does not apply,
-        or the header there makes no member: the search then runs from the
-        segment's first byte, which covers the bytes before it. ``end`` bounds it as
-        it bounds the search the jump stands in for."""
-        if expected is None:
-            return None
-        before = walker.space(expected)
-        space = walker.space(origin)
-        if not (before.known and space.known):
-            return None
-        target = space.origin + (expected - before.origin)
-        if target < origin or (space.end is not None and target >= space.end):
-            return None
-        if end is not None and target >= end:
-            return None
-        walker.resume_at(target)
-        salvage.chain_found(walker)
-        try:
-            with self._translated_errors():
-                entry = self._step(walker)
-        except CorruptionError as exc:
-            if from_source_callback(exc):
-                raise
-            entry = None
-        if not isinstance(entry, TarEntry):
-            salvage.search_starts(walker)
-            return None
-        self._note_found(target, salvage)
-        salvage.found_at = target
-        salvage.jumped = target
-        return entry
-
-    def _forget_phase(self, walker: TarWalker, start: int) -> None:
-        """A search from ``start`` in a later segment runs at every byte offset
-        again: the phase a found header proved holds only for its own chain. A tar
-        stored in a member at an offset that is not a multiple of 512 makes a chain
-        at its own phase, and the outer tar's headers after it are at another."""
-        space = walker.space(start)
-        if space.segment is not None:
-            self._phases.pop(space.segment, None)
-
     def _in_later_segment(self, member: ArchiveMember) -> bool:
         """Whether ``member``'s data lies in a segment after the first."""
         span = member._raw
@@ -1941,693 +1317,6 @@ class TarReader(BaseArchiveReader):
             and isinstance(span, TarSpan)
             and self._segments.segment_at(span.data_offset) > 1
         )
-
-    def _search_position(self, at: int) -> int:
-        """The search position of the space ``at`` is in, in the walk's offsets."""
-        space = self._walker.space(at)
-        return space.origin + self._salvage_mode.position(
-            self._salvage_layer, None, space.segment
-        )
-
-    def _limit_at(self, salvage: _SalvageWalk) -> int | None:
-        """Where ``max_search_bytes`` stopped a search, in the walk's offsets: nothing
-        found at or past it is listed. ``None`` when it stopped none, or stopped the
-        search for the next segment in the codec's input, past every member found."""
-        state = self._salvage_mode
-        if not state.enabled or state.limit_at is None or salvage.codec_limit:
-            return None
-        segment = state.limit_segment
-        if segment is None:
-            return state.limit_at
-        assert self._segments is not None
-        space = self._space_of(self._segments.origin(segment))
-        return space.origin + state.limit_at
-
-    def _note_found(self, found: int, salvage: _SalvageWalk) -> None:
-        """Keep the offset of a block the search found for the second pass.
-
-        Such a block confirms a member whose data ends there, whether or not its chain
-        makes a member, and the second pass answers from these past its gap. Only the
-        first pass of a walk that has left a gap keeps them: the second pass asks only
-        about positions past a gap's end. Each one is charged to ``max_metadata_bytes``
-        (``_FOUND_OFFSET_BYTES``), so a flood of headers that make no member cannot grow
-        memory the listing limits do not see."""
-        if not salvage.gaps or salvage.gap is not None or found in salvage.known:
-            return
-        self._listing_tracker.charge_walk(
-            _FOUND_OFFSET_BYTES, "offsets of headers the salvage search found"
-        )
-        salvage.known.add(found)
-        bisect.insort(salvage.noted, found)
-
-    def _check_found(
-        self, walker: TarWalker, entry: TarEntry, salvage: _SalvageWalk
-    ) -> _Found:
-        """Decide what confirms a member listed past the default walk's end, and
-        where the next search starts (:class:`_Found`); :meth:`_emit_found` records
-        it once the member has its place in the listing.
-
-        Every such member is flagged (the add-only rule): one a search found, and one
-        the normal walk reached after a confirmed found member. For a member a search
-        found, the next search starts at the block after its header when nothing
-        confirms it (design decision 6); ``None`` lets the normal walk go on. A
-        member the normal walk reached is followed by the walk when the block at its
-        claimed end confirms it. Otherwise it is searched inside, as a found member
-        that nothing confirms: its size points past the archive's end, or the block
-        at its claimed end is not a header.
-
-        By the two-pass rule (design.md, "Notes from the TAR PR"), the first pass looks
-        at the block after a found member's data by moving forward to it, whatever its
-        size (a codec decodes, a plain file seeks to the hold before it). When that
-        block does not confirm it, the search goes on from the first byte the walk's
-        window still keeps, at most 4 MiB before the block, and the data before that is
-        a gap for the second pass. The second pass does not decode past the gap it
-        searches to look: a member whose data ends past the gap is confirmed when the
-        first pass listed a member there or found the clean end there.
-        """
-        searched = salvage.found_at is not None
-        found = salvage.found_at if searched else entry.header_offset
-        assert found is not None
-        salvage.found_at = None
-        gap = salvage.gap
-        try:
-            with self._translated_errors(), self._walk_guard():
-                looked = walker.salvage_confirms(
-                    far_to=None if gap is None else gap[1],
-                    keep=None if gap is None else entry.header.offset + BLOCKSIZE,
-                    stops=salvage.stops,
-                    budget=self._salvage_mode,
-                    layer=self._salvage_layer,
-                )
-        except CorruptionError as exc:
-            if from_source_callback(exc):
-                raise
-            looked = False
-        far = walker.looked_far
-        # The second pass, past its gap and the hold: what the first pass listed
-        # there answers. A member the walk reached that it does not confirm is
-        # searched inside, since the walk cannot go on past the gap.
-        known = looked is None
-        if known:
-            pos = walker.position
-            span = salvage.clean_span
-            looked = (
-                pos in salvage.known
-                or pos == salvage.clean_end
-                or (span is not None and span[0] <= pos <= span[1])
-            )
-            forgot = salvage.forgot_from
-            if not looked and forgot is not None and pos >= forgot:
-                # A found offset there was dropped to make room (_drop_furthest):
-                # without the limit it may have confirmed this member, so the listing
-                # ends before it, in the limit's error.
-                assert salvage.refused is not None
-                raise salvage.refused
-        confirmed = bool(looked)
-        provisional = salvage.provisional
-        # Whether a g header in the found chain changed the global records.
-        global_in_chain = (
-            searched
-            and provisional is not None
-            and walker.global_records().records is not provisional.records.records
-        )
-        if confirmed and searched:
-            salvage.confirm()
-        # Otherwise the chain stays provisional: an unconfirmed member's next search
-        # puts back what it changed.
-        #
-        # A member the walk reached whose size points past the archive's end, or
-        # whose claimed end holds a block that is not a header: the walk cannot go
-        # on from there, so the search goes inside its data, as for a found member
-        # that nothing confirms (recall-first). A member inside the claim is then
-        # listed, not lost behind it.
-        reached = not searched and not confirmed
-        beyond = reached and (known or walker.points_past_end())
-        search_from: int | None = None
-        unread = 0
-        if not confirmed:
-            # After the member's own header: its data is searched, and the chain
-            # before it is not found again.
-            after_header = entry.header.offset + BLOCKSIZE
-            search_from = after_header
-            if far:
-                search_from = walker.search_floor(search_from)
-                unread = search_from - after_header
-                if gap is None and unread:
-                    # A search deferred to the second pass: it starts from what a
-                    # search from here would, without this chain if unconfirmed.
-                    salvage.gaps.append(
-                        _Gap(after_header, search_from, salvage.search_state(walker))
-                    )
-        # Reached at the header the walk expected past a stream's lost bytes, at a
-        # decoded offset the stream's structure gives, or by the walk on from that
-        # member: its position is checked.
-        at_jump = searched and salvage.jumped == found
-        walked = salvage.jumped is not None
-        unchecked: tuple[str, ...] = () if walked else ("position",)
-        if searched and entry.header.offset == found and walker.found_name_full:
-            unchecked += ("name",)
-        if at_jump:
-            how = (
-                "the walk went on at the header it expected after the bytes the "
-                "compressed stream lost, at the decoded offset the compressed "
-                "stream's structure gives (its index or the damaged block's stored "
-                "sizes)"
-                + (
-                    ", and the header after its data passes the same checks"
-                    if confirmed
-                    else "; nothing after its data confirms its size, so the search "
-                    "goes on inside its data"
-                )
-            )
-        elif reached:
-            how = (
-                "the walk reached it from a member the search found, and its size "
-                + (
-                    "points past the end of the archive"
-                    if beyond
-                    else "ends where no header passes the same checks"
-                )
-                + ", so the search goes on inside its data"
-            )
-        elif not searched:
-            how = (
-                "the walk reached it from a member it went on to past the bytes the "
-                "compressed stream lost"
-                if salvage.jumped is not None
-                else "the walk reached it from a member the search found"
-            ) + (
-                ", and the header after its data passes the same checks"
-                if confirmed
-                else ""
-            )
-        elif confirmed:
-            how = (
-                "the header after its data passes the same checks, so its size is "
-                "confirmed"
-            )
-        elif unread and gap is None:
-            how = (
-                "nothing after its data confirms its size, so the search goes on "
-                "inside the last of its data that the walk still holds, and a "
-                "second pass over the stream searches the rest"
-            )
-        elif unread:
-            how = (
-                "nothing after its data confirms its size, so the search goes on "
-                "inside the last of its data that the walk still holds"
-            )
-        else:
-            how = (
-                "nothing after its data confirms its size, so the search goes on "
-                "inside its data"
-            )
-        if searched and not confirmed and global_in_chain:
-            how += (
-                "; a global PAX header in its chain applies to it alone, "
-                "because nothing confirms it"
-            )
-        return _Found(
-            found,
-            confirmed,
-            unchecked,
-            how,
-            search_from,
-            searched,
-            "stream_segment" if walked else "header_search",
-        )
-
-    def _emit_found(self, member: ArchiveMember, index: int, found: _Found) -> None:
-        """Record ``MEMBER_FOUND_BY_SCAN`` for ``member``, listed at ``index``."""
-        # A repeat reader (an inner tar built again to reach member data) finds the
-        # members the listing's reader found and flagged (``SalvageRequest.repeat``).
-        if self._salvage_mode.repeat:
-            return
-        space = self._walker.space(found.offset)
-        offset = found.offset - space.origin
-        where = f"at offset {offset}"
-        if space.segment is not None and space.known:
-            where += (
-                f" of the {self._salvage_layer} stream, in its segment "
-                f"{space.segment} (the compressed stream's structure, its index or "
-                "the damaged block's stored sizes, gives the size of the bytes lost "
-                "before it)"
-            )
-        elif space.segment is not None:
-            where += (
-                f" of segment {space.segment} of the {self._salvage_layer} stream "
-                "(counted from the segment's first byte: the size of the bytes lost "
-                "before it is not known)"
-            )
-        self._diagnostics_collector.emit(
-            code=DiagnosticCode.MEMBER_FOUND_BY_SCAN,
-            message=(
-                f"TAR member {quoted(member.name)} was "
-                + (
-                    "reached by salvage's walk"
-                    if found.method == "stream_segment"
-                    else "found by salvage's header search"
-                )
-                + f" {where}, past damage: {found.how}."
-                + (
-                    " Nothing says it belongs at this level of the archive (it may "
-                    "be a member of an archive stored inside another member)."
-                    if "position" in found.unchecked
-                    else ""
-                )
-            ),
-            context=SalvageScanContext(
-                archive_name=self._archive_name,
-                member_name=member.name,
-                member_id=index,
-                format=ArchiveFormat.TAR.display_name,
-                method=found.method,
-                offset=offset,
-                confirmed=found.confirmed,
-                unchecked=found.unchecked,
-                segment=space.segment,
-                decoded_offset_known=space.known,
-            ),
-            member=member,
-            logger=backends_logger,
-        )
-
-    def _hold_entry(self, entry: TarEntry) -> None:
-        """Charge an entry a salvage pass holds until the second pass is done to the
-        listing limits, as one member and at least the metadata its member will keep
-        (:func:`_held_weight`), so the walk's header budget counts it. Registration
-        takes the charge off and counts the member itself."""
-        self._listing_tracker.hold(
-            entry,
-            _held_weight(entry),
-            "held for the second salvage pass",
-            name=entry.name.decode("utf-8", "replace"),
-        )
-
-    @staticmethod
-    def _pass_refused(
-        exc: ResourceLimitError, salvage: _SalvageWalk, stood: int
-    ) -> None:
-        """End a salvage pass at a ``ResourceLimitError`` that no hold made room
-        for: keep the first refusal for the listing to raise, and list nothing from
-        ``stood``, where the refusing pass stood (``_SalvageWalk.cutoff``)."""
-        if salvage.refused is None:
-            salvage.refused = exc
-        salvage.cutoff = stood if salvage.cutoff is None else min(salvage.cutoff, stood)
-
-    def _first_pass_refused(
-        self, exc: ResourceLimitError, salvage: _SalvageWalk, held: list[_Held]
-    ) -> None:
-        """End the first pass at a ``ResourceLimitError`` while it holds members
-        or has left a gap: a listing limit (a held member, a found header's offset,
-        which can come before any member is held), or a decoder's archive-wide ratio
-        refusal. The second pass still searches the gaps before it, and the listing
-        lists what it can hold up to where the first pass's search had reached, then
-        raises ``exc`` (:meth:`_hold_found`). After a decoder refusal the second pass
-        stays bounded: it decodes only offsets the ratio guard already judged, and a
-        read past the refused offset raises again. No ``revisiting`` block is open, so
-        the position is the first pass's own."""
-        stood = self._search_position(self._walker.position)
-        if held:
-            stood = max(stood, held[-1].found.offset + 1)
-        self._pass_refused(exc, salvage, stood)
-
-    def _hold_found(
-        self,
-        entry: TarEntry,
-        found: _Found,
-        salvage: _SalvageWalk,
-        held: list[_Held],
-    ) -> bool:
-        """Hold ``entry`` (:meth:`_hold_entry`), found at ``found.offset``, for the
-        listing after the second pass. Where the listing limits refuse it, the members
-        first in archive order win, as in a one-pass listing: the entry of ``held``, the
-        first pass's, furthest in the archive past this one is dropped to make room, and
-        nothing from its offset on is listed (``_SalvageWalk.cutoff``). ``False`` when
-        nothing held lies past this entry, or it lies past the cutoff: it is not listed,
-        and the walk searches no further. The listing raises the first refusal once the
-        members before the cutoff are listed (``_SalvageWalk.refused``)."""
-        offset = found.offset
-        while salvage.cutoff is None or offset < salvage.cutoff:
-            try:
-                self._hold_entry(entry)
-            except ResourceLimitError as exc:
-                if not is_own_refusal(exc, self._nest.refusal_stamp):
-                    raise
-                if salvage.refused is None:
-                    salvage.refused = exc
-                if self._drop_furthest(salvage, held, offset) is None:
-                    break
-                continue
-            return True
-        salvage.cutoff = (
-            offset if salvage.cutoff is None else min(salvage.cutoff, offset)
-        )
-        return False
-
-    def _drop_furthest(
-        self, salvage: _SalvageWalk, held: list[_Held], past: int
-    ) -> int | None:
-        """Drop what the first pass keeps for the listing furthest in the archive
-        past offset ``past``, to make room for what lies before it: the members first in
-        archive order win, as in a one-pass listing. That is the last held entry, or the
-        last offset of a header its search found (``_note_found``), whichever lies
-        further. Nothing from its offset on is listed (``_SalvageWalk.cutoff``), and the
-        listing ends in the limit's error. Returns the bytes freed, or ``None`` when
-        nothing lies past ``past``."""
-        held_at = held[-1].found.offset if held else -1
-        noted_at = salvage.noted[-1] if salvage.noted else -1
-        at = max(held_at, noted_at)
-        if at <= past:
-            return None
-        tracker = self._listing_tracker
-        before = tracker.metadata_bytes
-        if held_at == at:
-            tracker.release(held.pop().entry)
-        else:
-            salvage.noted.pop()
-            tracker.release_walk(_FOUND_OFFSET_BYTES)
-            salvage.known.discard(at)
-            salvage.sorted_known = None
-            salvage.forgot_from = (
-                at if salvage.forgot_from is None else min(salvage.forgot_from, at)
-            )
-        salvage.cutoff = at if salvage.cutoff is None else min(salvage.cutoff, at)
-        if salvage.refused is None:
-            cap = self._config.listing_limits.max_metadata_bytes
-            assert cap is not None
-            salvage.refused = metadata_limit_error(
-                cap,
-                f"what salvage held from offset {at} on gave way to earlier data",
-                owner=self._nest.refusal_stamp,
-            )
-        return before - tracker.metadata_bytes
-
-    def _make_room(
-        self, salvage: _SalvageWalk, held: list[_Held], nbytes: int, at: int
-    ) -> int:
-        """Free at least ``nbytes`` of what the listing retains for a header the
-        second pass parses at offset ``at`` (:data:`MakeRoom`), dropping what the
-        first pass keeps past it, furthest first (:meth:`_drop_furthest`). Returns
-        the bytes freed, fewer when nothing more lies past ``at``: the header's
-        parse is then refused, and nothing from it on is listed."""
-        freed = 0
-        while freed < nbytes:
-            dropped = self._drop_furthest(salvage, held, at)
-            if dropped is None:
-                break
-            freed += dropped
-        return freed
-
-    def _second_pass(
-        self, walker: TarWalker, salvage: _SalvageWalk, held: list[_Held]
-    ) -> list[_Held]:
-        """The second salvage pass of a random-access walk: search the gaps the first pass
-        recorded (``_SalvageWalk.gaps``), in order, and return what it lists there.
-        After each gap, the entries the first pass held after it (``held``) are
-        decided again when the gap held a PAX global header, or when a member found
-        there ends where the one pass goes on (:meth:`_rewalk`).
-
-        The walk goes back to the first gap once, which on a codec stream decodes
-        again from a restart point, and reads forward from there: each search is bounded
-        by its gap's end, and a member found in a gap is followed by the normal walk
-        while that walk stays in the gap. So the layer decodes at most twice,
-        whatever the member count. A search the second pass would need behind where
-        it stands searches the window it keeps instead (``_check_found``); there is
-        no third pass."""
-        out: list[_Held] = []
-        layer = self._salvage_layer
-        reached = 0
-        # The records in force at the first pass's end, for the walk after this one.
-        final = walker.global_records()
-        # The records the re-walk after the last gap ended with, at this gap's start.
-        rewalked: GlobalRecords | None = None
-        gaps = salvage.gaps
-        for number, gap in enumerate(gaps):
-            at_start, rewalked = rewalked, None
-            gap_stop = gap.stop
-            if salvage.cutoff is not None and gap.start >= salvage.cutoff:
-                # The listing limit lists nothing from here (_hold_found).
-                break
-            if gap_stop <= reached:
-                continue
-            if gap.start >= reached:
-                # A global header the first pass read after this gap does not
-                # apply to what the search finds in it. A walk that ran on into the
-                # gap from the one before has the state in force already.
-                salvage.enter_gap(walker, gap.state, at_start)
-            start = max(gap.start, reached)
-            salvage.gap = (start, gap_stop)
-            confirmed_end: int | None = None
-            space = walker.space(start)
-            try:
-                with self._salvage_mode.revisiting(
-                    layer,
-                    start - space.origin,
-                    gap_stop - space.origin,
-                    segment=space.segment,
-                ):
-                    # A refusal no hold made room for (a header bigger than the
-                    # cap, say) ends the pass where it stood, read here before
-                    # revisiting puts the first pass's position back.
-                    try:
-                        entry = self._salvage_next(walker, start, salvage, end=gap_stop)
-                        while entry is not None:
-                            found = self._check_found(walker, entry, salvage)
-                            if not self._hold_found(entry, found, salvage, held):
-                                break
-                            out.append(_Held(entry, found, None))
-                            confirmed_end = None
-                            if found.search_from is None:
-                                confirmed_end = walker.position
-                            if found.search_from is not None:
-                                entry = self._salvage_next(
-                                    walker, found.search_from, salvage, end=gap_stop
-                                )
-                                continue
-                            reached = max(reached, walker.position)
-                            if walker.position >= gap_stop:
-                                break
-                            step = self._salvage_step(walker, salvage)
-                            if isinstance(step, TarEntry):
-                                entry = step
-                                continue
-                            after = self._salvage_start(walker, step, salvage)
-                            if after is None:
-                                break
-                            entry = self._salvage_next(
-                                walker, after, salvage, end=gap_stop
-                            )
-                    except ResourceLimitError as exc:
-                        if not is_own_refusal(exc, self._nest.refusal_stamp):
-                            raise
-                        stood = max(
-                            self._search_position(start),
-                            out[-1].found.offset + 1 if out else start,
-                        )
-                        self._pass_refused(exc, salvage, stood)
-            finally:
-                salvage.gap = None
-            if (
-                salvage.limit_reached
-                or salvage.refused is not None
-                and (salvage.cutoff is not None and salvage.cutoff <= gap_stop)
-            ):
-                break
-            in_force = walker.global_records()
-            following = gaps[number + 1].start if number + 1 < len(gaps) else None
-            # A member the second pass confirmed whose data ends past the gap: the
-            # one-pass walk goes on there.
-            reached_at = (
-                confirmed_end
-                if confirmed_end is not None and confirmed_end >= gap_stop
-                else None
-            )
-            rewalked = self._rewalk(
-                walker, salvage, held, gap_stop, following, reached_at
-            )
-            walker.restore_global_records(in_force)
-        walker.restore_global_records(final)
-        return out
-
-    def _rewalk(
-        self,
-        walker: TarWalker,
-        salvage: _SalvageWalk,
-        held: list[_Held],
-        start: int,
-        stop: int | None,
-        reached_at: int | None,
-    ) -> GlobalRecords | None:
-        """Decide again the entries the first pass held from ``start``, a gap's end,
-        to ``stop``, the next gap's start, as the one-pass walk decides them, now
-        that the second pass has searched the gap; replace them in ``held``, and
-        return the PAX global records in force at the next gap's start, or ``None``
-        when that gap's own (``_Gap.state``) stay right.
-
-        Two things the first pass could not know change how the one-pass walk
-        reads a held entry. A global header inside the gap reached only the second
-        pass, so the held entries were parsed with older records (design.md, "the
-        two-pass rule"). And a member the second pass confirmed ends where the one
-        pass goes on (``reached_at``): the held entries before that end are inside
-        its data and dropped, and the entry there is reached, not found by a
-        search, so its chain is no longer provisional. Each entry decided again can
-        change the next one the same way: its records, and whether it is confirmed
-        and so reaches the next.
-
-        Each entry is decided by :meth:`_check_found`, with its chain provisional
-        when it was found (``_SalvageWalk.chain_found``), as in the first pass. The
-        re-walk stops where the walk's state equals the first pass's (the same
-        records, and the entry reached or found as there), and the first pass's
-        entries stand from there. It reads forward from where the second pass
-        stands, never back past what the window keeps, so the layer still decodes
-        at most twice. A confirmed end past the next gap's start, a chain that no
-        longer makes a member, or one behind what the walk's window keeps stops the
-        re-walk; the first pass's entries from there keep its decisions. A chain the
-        first pass passed over as noise, and a header it read as data inside a
-        member that is now confirmed, are not looked at again, and no new gap is
-        recorded.
-        """
-        # ``held`` is in archive order: a bisection finds where the gap's held
-        # entries start and end, so the re-walks look at each entry a bounded
-        # number of times, not once per gap.
-        index = bisect.bisect_left(held, start, key=_held_offset)
-        end = len(held)
-        if stop is not None:
-            end = bisect.bisect_left(held, stop, lo=index, key=_held_offset)
-        # Where the last confirmed member's data ends, while the walk goes on there.
-        confirmed_end = reached_at
-        changed = False
-        try:
-            while True:
-                # Any parse below can drop held entries past it to make room for its
-                # headers (_make_room), so the bound is read again before each step.
-                end = min(end, len(held))
-                if index >= end and confirmed_end is None:
-                    break
-                if confirmed_end is not None:
-                    if stop is not None and confirmed_end > stop:
-                        return None
-                    # The held entries inside a confirmed member's data: the one pass
-                    # never reads them as headers.
-                    inside = next(
-                        (
-                            i
-                            for i in range(index, end)
-                            if held[i].found.offset >= confirmed_end
-                        ),
-                        end,
-                    )
-                    for item in held[index:inside]:
-                        self._listing_tracker.release(item.entry)
-                    del held[index:inside]
-                    end -= inside - index
-                    if index == end or held[index].found.offset != confirmed_end:
-                        # No held entry where the one pass goes on: the first pass
-                        # passed a chain there over as noise, or read no header there.
-                        # The one pass reaches it: a global header in it applies.
-                        if not self._reread_reached_chain(walker, confirmed_end):
-                            return None
-                        changed = True
-                        confirmed_end = None
-                        continue
-                old = held[index]
-                offset = old.found.offset
-                reached = confirmed_end == offset
-                records = walker.global_records()
-                if old.records == records and reached != old.found.searched:
-                    # The state the first pass read this entry in: its decisions
-                    # stand from here.
-                    return None
-                if not walker.reread_at(offset):
-                    return None
-                if not reached:
-                    salvage.found_at = offset
-                    salvage.chain_found(walker)
-                # Pass 1 already recorded each damaged header this chain follows.
-                followed = len(walker.followed)
-                try:
-                    with self._translated_errors():
-                        entry = self._step(walker)
-                except CorruptionError as exc:
-                    if from_source_callback(exc):
-                        raise
-                    entry = None
-                del walker.followed[followed:]
-                if (
-                    not isinstance(entry, TarEntry)
-                    or entry.data_offset != old.entry.data_offset
-                ):
-                    salvage.found_at = None
-                    salvage.search_starts(walker)
-                    return None
-                salvage.gap = (start, MAX_OFFSET if stop is None else stop)
-                # Outside every gap: the look past the member's claim stops only where
-                # the first pass found a header.
-                if salvage.sorted_known is None:
-                    salvage.sorted_known = sorted(salvage.known)
-                salvage.stops = salvage.sorted_known
-                try:
-                    found = self._check_found(walker, entry, salvage)
-                finally:
-                    salvage.gap = None
-                    salvage.stops = None
-                changed = True
-                self._listing_tracker.release(old.entry)
-                # The old entry keeps its slot while the new one is charged, so a
-                # replacement moves no entry after it; an
-                # eviction pops only entries past it.
-                if not self._hold_found(entry, found, salvage, held):
-                    del held[index]
-                    return None
-                held[index] = _Held(entry, found, records)
-                index += 1
-                if found.search_from is None:
-                    salvage.confirm()
-                    confirmed_end = entry.data_end
-                else:
-                    # Its chain was found and nothing confirms it: what it changed goes
-                    # back, as at the search that follows it in the first pass. A
-                    # member the walk reached keeps what its chain changed.
-                    if found.searched:
-                        salvage.search_starts(walker)
-                    confirmed_end = None
-        except ResourceLimitError as exc:
-            # A refusal no hold made room for, while the entry at ``index`` is
-            # parsed again: nothing from it on is listed.
-            if not is_own_refusal(exc, self._nest.refusal_stamp):
-                raise
-            # A confirmed member's data ends where the walk stands, and the held
-            # entries from there on lie past it. The cutoff is that end, even with
-            # no held entry left, so the members the re-walk confirmed stay listed.
-            if confirmed_end is not None:
-                stood = confirmed_end
-            else:
-                stood = held[index].found.offset if index < len(held) else start
-            self._pass_refused(exc, salvage, stood)
-            return None
-        return walker.global_records() if changed else None
-
-    def _reread_reached_chain(self, walker: TarWalker, offset: int) -> bool:
-        """Read the chain at ``offset``, where a confirmed member's data ends and the
-        first pass listed nothing, as the one-pass walk reaches it (``_rewalk``):
-        a global header in it applies to what follows, as in any reached chain,
-        and the walk ends there, so the next entry is found by a search. ``False``
-        when the window no longer keeps it, or when it makes a member the first
-        pass did not list: the re-walk stops there."""
-        if not walker.reread_at(offset):
-            return False
-        # Pass 1 already recorded each damaged header this chain follows.
-        followed = len(walker.followed)
-        try:
-            with self._translated_errors():
-                entry = self._step(walker)
-        except CorruptionError as exc:
-            if from_source_callback(exc):
-                raise
-            entry = None
-        del walker.followed[followed:]
-        return not isinstance(entry, TarEntry)
 
     @override
     def _outer_codec(self) -> BinaryIO | None:
@@ -2662,7 +1351,7 @@ class TarReader(BaseArchiveReader):
         *,
         last_member: ArchiveMember | None,
         member_count: int,
-        salvage: _SalvageWalk | None = None,
+        past_damage: str = _NOT_LISTED,
     ) -> None:
         """Check the end-of-archive marker from where the walk stopped.
 
@@ -2715,7 +1404,7 @@ class TarReader(BaseArchiveReader):
                 "rejected_header",
                 observed_bytes=BLOCKSIZE,
                 rejected=end,
-                salvage=salvage,
+                past_damage=past_damage,
             )
             return
         if (
@@ -3035,7 +1724,7 @@ class TarReader(BaseArchiveReader):
         *,
         observed_bytes: int,
         rejected: TarEnd | None = None,
-        salvage: _SalvageWalk | None = None,
+        past_damage: str = _NOT_LISTED,
     ) -> None:
         """Report a missing or damaged two-zero-block end-of-archive marker.
 
@@ -3046,11 +1735,11 @@ class TarReader(BaseArchiveReader):
         which must not open as an empty tar. The other three follow the policy.
         For ``"rejected_header"``, ``rejected`` is the walker's end: where the header
         sits and why it was refused. The message quotes both, as the report on a bad
-        first header does. ``salvage`` is the walk's salvage state when salvage mode
-        searched past that header; the message then says so, and names the search limit
-        when it stopped the search. ``"damaged_second_block"`` gets its own
-        ``expected_marker``, ``"second_zero_block"``, so a caller can tell a whole
-        listing from a shortened one by the context, not the message.
+        first header does. ``past_damage`` ends that message: what became
+        of the members past that header (:meth:`TarSalvage.walk` has its own words).
+        ``"damaged_second_block"`` gets its own ``expected_marker``,
+        ``"second_zero_block"``, so a caller can tell a whole listing from a shortened
+        one by the context, not the message.
         """
         expected_marker = "two_zero_blocks"
         expected_bytes = 1024
@@ -3067,22 +1756,11 @@ class TarReader(BaseArchiveReader):
         elif end == "rejected_header":
             assert rejected is not None
             why = f" ({rejected.reason})" if rejected.reason else ""
-            if salvage is None:
-                after = "so the members after it are not listed."
-            else:
-                after = (
-                    "and salvage mode searched past it: the members it found are "
-                    "flagged with MEMBER_FOUND_BY_SCAN."
-                )
-                if salvage.limit_reached:
-                    after += (
-                        " SalvageLimits.max_search_bytes stopped the search, so "
-                        "nothing after that point is listed."
-                    )
             message = (
                 f"TAR archive is corrupt: the member header at offset "
                 f"{rejected.offset} does not parse{why}. It sits where the next header "
-                f"or the end-of-archive marker was expected, {after}"
+                f"or the end-of-archive marker was expected, "
+                f"{past_damage}"
             )
             escalate_as = CorruptionError
         elif end == "no_member":

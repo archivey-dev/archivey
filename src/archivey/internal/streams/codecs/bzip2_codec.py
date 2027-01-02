@@ -33,6 +33,7 @@ from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
     RewindWarning,
 )
+from archivey.internal.streams.block_ahead import BlockFinder, block_jobs
 from archivey.internal.streams.callers_source import from_callers_source
 from archivey.internal.streams.codecs import deps, speedups
 from archivey.internal.streams.codecs.base import (
@@ -42,6 +43,7 @@ from archivey.internal.streams.codecs.base import (
     CodecSource,
     StreamCodec,
 )
+from archivey.internal.streams.codecs.bzip2_ahead import Bzip2BlockFinder
 from archivey.internal.streams.codecs.bzip2_blocks import (
     Bzip2BlockDecompressor,
     Bzip2BlockStart,
@@ -1000,6 +1002,11 @@ class Bzip2Codec(StreamCodec):
             memory_cap=config.decoder_limits.max_decoder_memory,
             restart=params.restart,
         )
+
+    @override
+    def block_finder(self, config: StreamConfig) -> BlockFinder | None:
+        jobs = block_jobs(config)
+        return None if jobs is None else Bzip2BlockFinder(jobs)
 
     @override
     def stream_start(self, params: CodecParams) -> StreamStart:

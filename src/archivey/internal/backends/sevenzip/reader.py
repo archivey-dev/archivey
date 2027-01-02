@@ -204,21 +204,21 @@ from archivey.internal.streams.decode_ahead import (
     DecodeAhead,
 )
 from archivey.internal.streams.decompressor_stream import retire_decoder_children
+from archivey.internal.streams.helper_streams import PrefixedStream
 from archivey.internal.streams.kept_errors import without_frames
 from archivey.internal.streams.resume import ask_seek_resume_offset
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     ReadableStream,
-    ReadOnlyIOStream,
     SharedSource,
     SlicingStream,
     SolidBlockReader,
     check_seek_args,
     is_seekable,
     read_exact,
-    skip_forward,
 )
 from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.internal.streams.streamtools.fullcount import FullCountStream
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     mark_spanning_checksum,
@@ -988,82 +988,6 @@ class _FolderEndCheck(DelegatingStream):
         return data
 
 
-@dataclass(frozen=True)
-class _KeptFolder:
-    """A folder's decoder left where the last member read from it stopped, for an
-    ``open()`` of a member further on (``SevenZipReader._take_folder``)."""
-
-    index: int
-    stream: BinaryIO
-    position: int
-
-
-class _LentFolder(DelegatingStream):
-    """A folder's decode while one member's stream reads it, forward only.
-
-    Counts the position in the folder's output from ``position``, where ``inner``
-    stands. Closing it gives ``inner`` back through ``give_back`` with the position
-    reached, unless a read raised or met the decode's end: that decoder is spent, and
-    is closed, so the next open decodes the folder afresh and raises what this one did.
-    ``on_stop`` gets that position first, either way.
-    """
-
-    # Changes no byte, so the verification level looks through it.
-    forwards_verification = True
-    readinto_passthrough = False
-    _SUBCLASS_CLOSES_INNER = True
-
-    def __init__(
-        self,
-        inner: BinaryIO,
-        position: int,
-        give_back: Callable[[BinaryIO, int], None],
-        on_stop: Callable[[int], None],
-    ) -> None:
-        self._position = position
-        self._give_back = give_back
-        self._on_stop = on_stop
-        self._spent = False
-        super().__init__(inner)
-
-    @override
-    def read(self, n: int = -1, /) -> bytes:
-        self._checkClosed()
-        # Until the read returns: whatever it raises leaves the decoder spent.
-        spent, self._spent = self._spent, True
-        data = read_blocking(self._inner, n)
-        self._position += len(data)
-        self._spent = spent or (not data and n != 0)
-        return data
-
-    @override
-    def seekable(self) -> bool:
-        return False
-
-    @override
-    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        self._checkClosed()
-        raise io.UnsupportedOperation("seek")
-
-    @override
-    def tell(self, /) -> int:
-        self._checkClosed()
-        return self._position
-
-    @override
-    def close(self) -> None:
-        if self.closed:
-            return
-        try:
-            self._on_stop(self._position)
-            if self._spent:
-                self._inner.close()
-            else:
-                self._give_back(self._inner, self._position)
-        finally:
-            super().close()
-
-
 class _LazyFolder:
     """A folder's ``SolidBlockReader``, opened on the first read into it.
 
@@ -1089,56 +1013,6 @@ class _LazyFolder:
             self._solid.close()
             self._solid = None
             self._index = None
-
-
-class _HeadThenRestStream(ReadOnlyIOStream):
-    """A member's content when its first bytes were already read from its stream.
-
-    Gives ``head``, then the rest of ``rest``. ``rest`` is the member's own stream,
-    which verifies the member's size and CRC once it is read to its end. Owns
-    ``rest``. Forward-only, like the folder decode under it.
-
-    ``read(n)`` is full-count, as ``ArchiveStream`` requires of its inner stream: it
-    returns ``n`` bytes unless the member ends (ADR 0014). A read that crosses the end
-    of ``head`` takes the remainder from ``rest`` in the same call. One call is
-    enough, because ``rest`` is full-count too.
-    """
-
-    def __init__(self, head: bytes, rest: BinaryIO) -> None:
-        super().__init__()
-        self._rest = rest
-        self._head = head
-
-    @override
-    def read(self, n: int = -1, /) -> bytes:
-        if self.closed:
-            raise ValueError("I/O operation on closed file.")
-        if not self._head:
-            return self._rest.read(n)
-        if n < 0:
-            data = self._head + self._rest.read()
-            self._head = b""
-            return data
-        data = self._head[:n]
-        if len(data) < n:
-            # The head counts as read only once the rest returns: a read of it that
-            # raises leaves the head for the retry.
-            data += self._rest.read(n - len(data))
-        self._head = self._head[n:]
-        return data
-
-    def decoder_layers_below(self) -> tuple[BinaryIO]:
-        """``rest``, for ``retire_decoder_children``."""
-        return (self._rest,)
-
-    @override
-    def close(self) -> None:
-        if self.closed:
-            return
-        try:
-            self._rest.close()
-        finally:
-            super().close()
 
 
 def _ahead_dictionary(folder: SevenZipFolder) -> int | None:
@@ -1316,11 +1190,15 @@ class SevenZipReader(BaseArchiveReader):
         self._pass_link: (
             tuple[ArchiveMember, Callable[[], ArchiveStreamImpl]] | None
         ) = None
+        # Set for the pass of an ``extract_all`` that left the link targets to it
+        # (``_list_before_extraction``): the pass fills and weighs each target as it
+        # reaches the link, so that one over a limit is refused there.
+        self._pass_fills_links = False
         # The decoder of the folder the last ``open()`` read, for an open of a member
         # further on (``_take_folder``). At most one, and any other folder decode
         # closes it first. Under ``concurrent_operations`` it can exist beside one
-        # decoder for each stream still open.
-        self._kept_folder: _KeptFolder | None = None
+        # decoder for each stream still open. With the folder's index.
+        self._kept_folder: tuple[int, SolidBlockReader] | None = None
         self._kept_folder_lock = threading.Lock()
         # A member's or coder's compressed data is the codec's whole input, so a
         # byte its codec leaves unread is refused (``StreamConfig.refuse_input_after_end``).
@@ -2200,6 +2078,7 @@ class SevenZipReader(BaseArchiveReader):
 
         def _cleanup() -> None:
             self._pass_link = None
+            self._pass_fills_links = False
             # Captured link bytes are kept even when the pass is abandoned: the archive's
             # bytes are fixed, and a later listing or pass resolves from them instead of
             # decoding the folder again. What stays is one entry per link the pass
@@ -2221,6 +2100,21 @@ class SevenZipReader(BaseArchiveReader):
             open_member=_open,
             cleanup=_cleanup,
         )
+
+    @override
+    def _list_before_extraction(self, *, chooses: bool) -> None:
+        # Without the link targets when the pass takes every member: it reads them
+        # through its own decode, where a listing would decode their folders once more.
+        # A selection can end the pass early, with links it never reached. A filter may
+        # go by `link_target_member`, which is resolved once every target is read. A
+        # policy that raises must do so before anything is written, and reading a target
+        # can emit several codes (unreadable, or a control character in it), so any
+        # raising policy lists first.
+        if self._streaming or chooses or self._config.diagnostic_policy.raise_on:
+            super()._list_before_extraction(chooses=chooses)
+        else:
+            self._ensure_walked()
+            self._pass_fills_links = True
 
     @override
     def _pass_listing(self) -> Sequence[ArchiveMember]:
@@ -2322,7 +2216,8 @@ class SevenZipReader(BaseArchiveReader):
         # track_output=False so sequential reads are not double-counted.
         return _LazyFolder(
             lambda index, member: self._track_decompressed(
-                self._open_folder_stream(index, member, ahead=ahead)
+                self._open_folder_stream(index, member, ahead=ahead),
+                shared=self._pass_fills_links,
             )
         )
 
@@ -2369,12 +2264,22 @@ class SevenZipReader(BaseArchiveReader):
                     # finalizes, and a strict policy must refuse before the link is
                     # handed out. Finalization skips the flagged member.
                     self._report_unreadable_link_target(member, kept)
+                elif kept is not None and self._pass_fills_links:
+                    self._fill_link_target_locked(member)
+                    # The target weighs up to four times the bytes charged when they
+                    # were kept: over a limit, refuse before the next member is written.
+                    self._listing_tracker.assert_within_limits()
                 return content
 
-            with (
-                self._diagnostics_collector.inside(self._listing_scope),
-                self._walk_lock,
-            ):
+            # In an extraction the files before the link may have been left unread (they
+            # exist already, or were refused): the decode over them is then for the
+            # link alone, and counts toward the listing's cap (``_listing_work``).
+            work = (
+                self._listing_work()
+                if self._pass_fills_links
+                else self._diagnostics_collector.inside(self._listing_scope)
+            )
+            with work, self._walk_lock:
                 return self._record_once(member._member_id, capture)
         self._pass_link = (member, opener)
         return None
@@ -2442,7 +2347,9 @@ class SevenZipReader(BaseArchiveReader):
                 return None
             content = self._member_stream(
                 self._member_parts(
-                    _HeadThenRestStream(data, stream),
+                    # Full-count, as ``ArchiveStream`` requires (ADR 0014): a read that
+                    # crosses the end of ``data`` goes on into ``stream``.
+                    FullCountStream(PrefixedStream(data, stream, close=stream.close)),
                     member.name,
                     size=member.size,
                     track_output=False,
@@ -2854,10 +2761,10 @@ class SevenZipReader(BaseArchiveReader):
         before the restart fails the read whatever was read before, or never.
         """
         start = self._restart_before(folder_index, prefix)
-        kept = self._kept_folder
+        index, kept = self._kept_folder or (None, None)
         if (
             kept is not None
-            and kept.index == folder_index
+            and index == folder_index
             and start <= kept.position <= prefix
         ):
             return kept.position
@@ -2873,7 +2780,9 @@ class SevenZipReader(BaseArchiveReader):
         listing = self._listing_decode
         return not self._seek_declared() and (listing is None or listing.room() is None)
 
-    def _take_folder(self, folder_index: int, member: ArchiveMember) -> _LentFolder:
+    def _take_folder(
+        self, folder_index: int, member: ArchiveMember
+    ) -> SolidBlockReader:
         """The folder's decode for a forward read of ``member``, at or before its first
         byte: the kept decoder when it can still reach the member and no restart lies
         between them, else a fresh one from the last restart before the member."""
@@ -2881,34 +2790,25 @@ class SevenZipReader(BaseArchiveReader):
         restart = self._restart_before(folder_index, prefix)
         kept = self._take_kept_folder(folder_index, prefix, restart)
         if kept is not None:
-            stream, position = kept.stream, kept.position
-        else:
-            position = restart
-            stream = self._open_folder_stream(
-                folder_index, member, track_output=True, start=restart
-            )
-
-        end = prefix + _member_stream_size(member)
-
-        def give_back(stream: BinaryIO, position: int) -> None:
-            self._keep_folder(_KeptFolder(folder_index, stream, position))
-
-        def on_stop(position: int) -> None:
-            self._solid_opens.stopped(folder_index, prefix, end, position)
-
-        return _LentFolder(stream, position, give_back, on_stop)
+            return kept
+        stream = self._open_folder_stream(
+            folder_index, member, track_output=True, start=restart
+        )
+        return SolidBlockReader(
+            stream, position=restart, refusal=refusal_after_interrupt
+        )
 
     def _take_kept_folder(
         self, folder_index: int, prefix: int, start: int
-    ) -> _KeptFolder | None:
+    ) -> SolidBlockReader | None:
         """The kept decoder, when it stands from ``start`` to ``prefix`` in the folder."""
         # Where the open was judged to start (``_solid_run``). Another thread's stream
         # can give a decoder back since: taking that one would leave a reported restart
         # that never happened.
         judged = self._solid_opens.starts(folder_index, prefix)
         with self._kept_folder_lock:
-            kept = self._kept_folder
-            if kept is None or kept.index != folder_index:
+            index, kept = self._kept_folder or (None, None)
+            if kept is None or index != folder_index:
                 return None
             if not start <= kept.position <= prefix:
                 return None
@@ -2917,14 +2817,16 @@ class SevenZipReader(BaseArchiveReader):
             self._kept_folder = None
             return kept
 
-    def _keep_folder(self, folder: _KeptFolder) -> None:
-        """Keep a member stream's decoder when a later member can read on from it."""
-        index = folder.index
+    def _keep_folder(self, index: int, folder: SolidBlockReader) -> None:
+        """Keep a member stream's decoder when a later member can read on from it, and
+        close it otherwise, as when a read raised or met the decode's end: the next open
+        then decodes the folder afresh, and raises what this one did."""
         members = self._folder_members.get(index, ())
-        done: _KeptFolder | None = folder
+        done: tuple[int, SolidBlockReader] | None = (index, folder)
         with self._kept_folder_lock:
             if (
-                len(members) > 1
+                not folder.spent
+                and len(members) > 1
                 and folder.position <= self._member_prefix(members[-1])
                 # The checks that span members hash one decode from its first byte,
                 # and report against the member being read when they settle.
@@ -2932,15 +2834,15 @@ class SevenZipReader(BaseArchiveReader):
                 and index not in self._folders_unconfirmed
             ):
                 # The latest wins: under ``concurrent_operations`` two can come back.
-                done, self._kept_folder = self._kept_folder, folder
+                done, self._kept_folder = self._kept_folder, done
         if done is not None:
-            done.stream.close()
+            done[1].close()
 
     def _close_kept_folder(self) -> None:
         with self._kept_folder_lock:
             kept, self._kept_folder = self._kept_folder, None
         if kept is not None:
-            kept.stream.close()
+            kept[1].close()
 
     def _watch_folder_checks(self, folder_index: int, stream: BinaryIO) -> BinaryIO:
         """Wrap a folder decode in the checks that span its members (``_FolderChecks``).
@@ -3521,56 +3423,61 @@ class SevenZipReader(BaseArchiveReader):
             reparse_fallback=self._reparse_fallback_type(raw.record),
         )
 
+    def _member_in_folder(self, folder_index: int, member: ArchiveMember) -> BinaryIO:
+        """``member``'s range of its folder's decode, for an ``open()``. Closing it
+        keeps the decoder for a later open, or closes it."""
+        prefix = self._member_prefix(member)
+        size = _member_stream_size(member)
+        if self._keeps_folders():
+            folder = self._take_folder(folder_index, member)
+
+            def on_close() -> None:
+                self._solid_opens.stopped(
+                    folder_index, prefix, prefix + size, folder.position
+                )
+                self._keep_folder(folder_index, folder)
+
+        else:
+            seekable = self._seek_declared()
+            start = 0 if seekable else self._restart_before(folder_index, prefix)
+            stream = self._open_folder_stream(
+                folder_index,
+                member,
+                seekable=seekable,
+                track_output=True,
+                start=start,
+            )
+            if seekable and is_seekable(stream):
+                # Positioning is left to the slice's first read and to the codec (free
+                # on a stored folder, decode-and-discard inside the codec otherwise),
+                # and the slice stays seekable.
+                try:
+                    return SlicingStream(
+                        stream, start=prefix, length=size, owns_inner=True
+                    )
+                except BaseException:
+                    stream.close()
+                    raise
+            folder = SolidBlockReader(
+                stream, position=start, refusal=refusal_after_interrupt
+            )
+            on_close = folder.close
+        try:
+            return folder.open_member(prefix, size, on_close=on_close)
+        except EOFError as exc:
+            folder.close()
+            raise TruncatedError("7z folder ended before the requested member") from exc
+        except BaseException:
+            folder.close()
+            raise
+
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
         raw = member._raw
         assert isinstance(raw, _MemberRaw)
         if raw.folder_index is None:
             return self._empty_member_parts(member)
-        want_seekable = self._seek_declared()
-        prefix = self._member_prefix(member)
-        size = _member_stream_size(member)
-        folder_stream: BinaryIO
-        skip = prefix
-        if self._keeps_folders():
-            folder_stream = self._take_folder(raw.folder_index, member)
-            skip -= folder_stream.tell()
-        else:
-            start = (
-                0 if want_seekable else self._restart_before(raw.folder_index, prefix)
-            )
-            folder_stream = self._open_folder_stream(
-                raw.folder_index,
-                member,
-                seekable=want_seekable,
-                track_output=True,
-                start=start,
-            )
-            skip -= start
-        try:
-            # A seekable folder stream leaves positioning to the slice's first read
-            # and to the codec (free on a stored folder, decode-and-discard inside
-            # the codec otherwise), and the slice stays seekable. A forward-only
-            # one is skipped to the prefix here.
-            seek_to_prefix = want_seekable and is_seekable(folder_stream)
-            if not seek_to_prefix:
-                skip_forward(folder_stream, skip)
-            inner: BinaryIO = SlicingStream(
-                folder_stream,
-                start=prefix if seek_to_prefix else None,
-                length=size,
-                owns_inner=True,
-            )
-        except EOFError as exc:
-            # SlicingStream construction does not seek, so a truncated folder raises
-            # from skip_forward here or from the first read, whose EOFError
-            # _translate_exception maps. This handler covers skip_forward and
-            # closes the folder stream on failure.
-            folder_stream.close()
-            raise TruncatedError("7z folder ended before the requested member") from exc
-        except BaseException:
-            folder_stream.close()
-            raise
+        inner = self._member_in_folder(raw.folder_index, member)
         try:
             inner = self._watch_unverified(
                 self._watch_folder_end(inner, member), member

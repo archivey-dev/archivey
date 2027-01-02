@@ -76,6 +76,7 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         "_awaiting_spanning_checks": "Members of each spanning check that has not passed.",
         "_run_spanning_passes": "Run the checks no member read reaches.",
         # --- Extraction -------------------------------------------------------------------
+        "_list_before_extraction": "List before an extraction, if this reader does.",
         "_check_extraction_dest": "Refuse a destination the reader's source reads back.",
         # --- A listing that settles after its one pass (the ZIP pipe reader) --------------
         "_iter_pass": "iter(reader), to hand out the reader's own copy of each member.",
@@ -121,6 +122,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         # --- Link targets stored as member data -------------------------------------------
         "_resolve_link_target": "Run _ensure_link_target at most once per member.",
         "_link_target_from_data": "Fill link_target from the member's data.",
+        "_fill_link_target_locked": "Read and weigh a target, inside _record_once.",
         "_report_unreadable_link_target": "Leave a link listed, targetless and reported.",
         # --- Checks that span members -----------------------------------------------------
         "_watch_checked_spans": "Raise members as the outer codec's block checks pass.",
