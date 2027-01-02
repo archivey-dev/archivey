@@ -1545,7 +1545,7 @@ class ZipPipeReader(ZipReaderBase):
         return self._current is not None and not self._current.cut
 
     @override
-    def _watch_decrypted(self, decoded: BinaryIO) -> BinaryIO:
+    def _watch_zipcrypto_decoded(self, decoded: BinaryIO) -> BinaryIO:
         # Below the reader's own translation, so a mismatch reads as a password that may
         # be wrong. AES data is checked above this: :meth:`_verified_member_parts`.
         data = self._current

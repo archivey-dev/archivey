@@ -18,7 +18,8 @@ same, and :class:`ZipReaderBase` does it for both:
 A reader says where the stored bytes come from
 (:meth:`ZipReaderBase._raw_member_stream`, :meth:`ZipReaderBase._payload_is_complete`),
 and can look at decoded data on its way to the caller
-(:meth:`ZipReaderBase._watch_decrypted`, :meth:`ZipReaderBase._verified_member_parts`).
+(:meth:`ZipReaderBase._watch_zipcrypto_decoded`,
+:meth:`ZipReaderBase._verified_member_parts`).
 """
 
 from __future__ import annotations
@@ -514,10 +515,13 @@ class ZipReaderBase(BaseArchiveReader):
         """Whether the archive holds every stored byte of the member: what tells a
         wrong password from data cut short."""
 
-    def _watch_decrypted(self, decoded: BinaryIO) -> BinaryIO:
-        """``decoded``, the plaintext of a ZipCrypto member, or a stream that looks at
-        it on its way to the caller. Below the password checks, so an error such a
-        stream raises is judged as one of the data."""
+    def _watch_zipcrypto_decoded(self, decoded: BinaryIO) -> BinaryIO:
+        """``decoded``, the content of a ZipCrypto member after its codec, or a stream
+        that looks at it on its way to the caller. Below the password checks, so an
+        error such a stream raises is judged as one of the data.
+
+        Not called for WinZip AES, whose HMAC check goes over the decoded stream: a
+        reader looks at that data in :meth:`_verified_member_parts`."""
         return decoded
 
     def _open_raw_payload(self, loc: _ZipLocator, member: ArchiveMember) -> BinaryIO:
@@ -1108,7 +1112,7 @@ class ZipReaderBase(BaseArchiveReader):
                     sequential_body=not cipher.is_aes,
                     keyed_settings=cipher.keyed_settings,
                 )
-                return plain if cipher.is_aes else self._watch_decrypted(plain)
+                return plain if cipher.is_aes else self._watch_zipcrypto_decoded(plain)
             # A codec reads the stage ahead of the caller: the member's end checks
             # the HMAC instead. Deferred before the codec opens, because a codec that
             # peeks at its input at open reaches the end of a tiny ciphertext there.

@@ -2037,6 +2037,7 @@ class ZipReader(ZipReaderBase):
         if fast is not None:
             return fast
         ahead = self._ahead
+        # Asked before the open, which can set what the answer depends on.
         if ahead is None or not self._decodes_ahead(loc, member):
             return self._open_codec_member(loc, member)
         return self._open_codec_member(
