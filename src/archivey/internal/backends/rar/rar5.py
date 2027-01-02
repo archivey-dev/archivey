@@ -807,7 +807,7 @@ class _Rar5Walk:
     password until the password is proven (:func:`_header_failure`), and a damaged
     one is not followed. Any other invalid header raises.
 
-    In salvage mode (``salvage``), a plain walk that stops on damage searches on
+    In salvage mode (``state.salvage``), a plain walk that stops on damage searches on
     for the next header that passes its CRC-32 (:meth:`_salvage_resume`), and walks
     on from it; so does an invalid header after ``MAIN``, and a ``MAIN`` that fails
     its CRC (the walk then reads without it). Every member listed past that point
@@ -817,6 +817,9 @@ class _Rar5Walk:
     a nested archive inside that data is not searched. The cost is that a header
     the deletion of bytes inside that data moved into the declared span is passed
     over (``design.md`` §2).
+
+    The damage met and the state of the searches are in ``state``
+    (:class:`~archivey.internal.backends.rar.walk_state.WalkState`).
     """
 
     def __init__(
@@ -1009,8 +1012,9 @@ class _Rar5Walk:
             except CorruptionError as exc:
                 # Past damage, a found header that fails after its CRC passed
                 # is damage: the search goes on.
-                state.found_block_failed(exc, block.header_offset)
-                if self._salvage_resume(block.header_offset + 1):
+                if self._salvage_resume(
+                    state.found_block_failed(exc, block.header_offset)
+                ):
                     continue
                 break
 
@@ -1019,7 +1023,7 @@ class _Rar5Walk:
     def _open_header(self, header_start: int) -> _Readable | None:
         """The stream the next header is read from: the source, or a decrypt stream.
 
-        Returns ``None`` when an encrypted walk ends here, with ``truncated`` set
+        Returns ``None`` when an encrypted walk ends here, with ``state.truncated`` set
         for a cut.
         """
         source = self.source
@@ -1044,9 +1048,9 @@ class _Rar5Walk:
     def _read_block(self, header_fd: _Readable, header_start: int) -> _Rar5Block | None:
         """Read the next header; ``None`` ends the walk, with the reason recorded.
 
-        A cut sets ``truncated``, a damaged header after ``MAIN`` sets ``damaged``,
+        A cut sets ``state.truncated``, a damaged header after ``MAIN`` sets ``state.damaged``,
         and a damaged end block with only zeros after it sets
-        ``end_block_damaged_at``. Any other failure raises.
+        ``state.end_block_damaged_at``. Any other failure raises.
         """
         state = self.state
         source = self.source
@@ -1104,7 +1108,7 @@ class _Rar5Walk:
             raise
         if block is None:
             state.set_truncated(
-                _no_header(source, header_start, encrypted_cut=self.hdr_enc is not None)
+                _no_header(source, header_start, encrypted_cut=state.headers_encrypted)
             )
             if state.truncated is not None and state.can_salvage:
                 self.damage_at = header_start
@@ -1137,7 +1141,7 @@ class _Rar5Walk:
 
         On success the source is at the first header's data.
         """
-        if self.hdr_enc is not None:
+        if self.state.headers_encrypted:
             return None
         source = self.source
         chain: list[_Rar5Block] = []
@@ -1223,7 +1227,7 @@ class _Rar5Walk:
         # Header-encrypted QO stores IV+ciphertext header copies and
         # file-encrypts the QO payload; reconstructed data_offset then
         # misses AES padding. Treat that QO as unreadable (FILE walk).
-        if self.hdr_enc is None and not self.qo_tried:
+        if not state.headers_encrypted and not self.qo_tried:
             self.qo_tried = True
             self._load_qo_copies(block)
 
@@ -1378,7 +1382,7 @@ class _Rar5Walk:
         is not worth asking for one."""
         enc = member.file_encryption
         return (
-            self.hdr_enc is not None
+            self.state.headers_encrypted
             and enc is not None
             and enc.algo == _RAR5_XENC_AES256
             and enc.kdf_count <= _RAR_MAX_KDF_SHIFT

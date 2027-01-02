@@ -746,13 +746,16 @@ class _Rar3Walk:
     cannot be one is damage too, with nothing to follow. Any other invalid
     header raises.
 
-    In salvage mode (``salvage``), a plain walk that stops on damage searches on
+    In salvage mode (``state.salvage``), a plain walk that stops on damage searches on
     for the next ``FILE`` or ``SUB`` header that passes its CRC16
     (:meth:`_salvage_resume`). The search starts at the data of the last header
     the walk read: that header passed a 16-bit check only, and the header after it
     failed, so its size is not trusted. A found header is confirmed when the
     position after its data confirms (:meth:`found_confirms`); the walk then goes on
     from it. Otherwise it is listed unconfirmed and the search goes on inside it.
+
+    The damage met and the state of the searches are in ``state``
+    (:class:`~archivey.internal.backends.rar.walk_state.WalkState`).
     """
 
     def __init__(
@@ -1044,15 +1047,14 @@ class _Rar3Walk:
             except CorruptionError as exc:
                 # Past damage, a found header that fails after its CRC16 passed
                 # is damage: the search goes on.
-                state.found_block_failed(exc, block.start)
-                if self._salvage_resume(block.start + 1):
+                if self._salvage_resume(state.found_block_failed(exc, block.start)):
                     continue
                 break
 
     def _read_block(self) -> _Rar3Block | None:
         """Read the next header, decrypting it when headers are encrypted.
 
-        Returns ``None`` when the walk ends here, with ``truncated`` set for a cut.
+        Returns ``None`` when the walk ends here, with ``state.truncated`` set for a cut.
         """
         state = self.state
         source = self.source
@@ -1344,7 +1346,7 @@ class _Rar3Walk:
 
         Returns the member and where the CRC stops, or ``None`` for a damaged header
         after ``MAIN``: ``resume`` then holds the damaged headers to go on past, or
-        ``damaged`` says why the walk stops.
+        ``state.damaged`` says why the walk stops.
         """
         state = self.state
         member, crc_pos = self._file_header_fields(block)

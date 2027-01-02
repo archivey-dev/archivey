@@ -175,13 +175,13 @@ class WalkState:
         if not _append_damaged_service_header(self.damaged_service_headers, source):
             self.damaged_service_headers_omitted += 1
 
-    def found_block_failed(self, exc: CorruptionError, start: int) -> None:
+    def found_block_failed(self, exc: CorruptionError, start: int) -> int:
         """Past damage in salvage mode, the header at ``start`` passed its check and
         then failed: a field it declares, a record it holds, or its place among the
         others (a split, a seek past its data) is invalid. That is damage the search
         found, not the end of the open: the damage is recorded after the default's,
-        and the search is to go on from the byte after the header's first. Raises
-        ``exc`` before the damage, or with no search to make."""
+        and the return value is where the search goes on: the byte after the header's
+        first. Raises ``exc`` before the damage, or with no search to make."""
         if (
             not self.past_damage
             or not self.can_salvage
@@ -195,6 +195,7 @@ class WalkState:
             # Listed before the failure (a seek past its data): as the damaged
             # header where a walk stops, it is not listed.
             members.pop()
+        return start + 1
 
     # --- FILE and service headers -----------------------------------------------------
 
