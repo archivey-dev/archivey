@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import io
 import os
 import re
 import shutil
@@ -189,19 +190,37 @@ class _HeldOutput:
     def __init__(self, sink: BinaryIO, has_file: Callable[[], bool]) -> None:
         self._sink = sink
         self._has_file = has_file
-        self._held: bytearray | None = bytearray()
+        self._held: io.BytesIO | None = io.BytesIO()
+        #: Where the archive begins in ``sink``, whose earlier bytes are not ours.
+        self._start = sink.tell() if sink.seekable() else 0
 
     def write(self, data: bytes) -> int:
         if self._held is not None:
-            self._held += data
+            self._held.write(data)
             # The writer writes nothing of a file that it refuses, so bytes that come
             # while a file is chosen and not refused mean that it goes in.
             if self._has_file():
-                held, self._held = bytes(self._held), None
+                held, self._held = self._held.getvalue(), None
                 write_whole(self._sink, held)
         else:
             write_whole(self._sink, data)
         return len(data)
+
+    def seekable(self) -> bool:
+        return self._sink.seekable()
+
+    def tell(self) -> int:
+        """Counted from the start of the archive, held or not."""
+        if self._held is not None:
+            return self._held.tell()
+        return self._sink.tell() - self._start
+
+    def seek(self, position: int) -> None:
+        """A 7z goes back to its start, and then to its end again before more comes."""
+        if self._held is not None:
+            self._held.seek(position)
+        else:
+            self._sink.seek(self._start + position)
 
     def flush(self) -> None:
         self._sink.flush()

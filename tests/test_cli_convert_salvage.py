@@ -613,6 +613,45 @@ def test_standard_output_stays_empty_when_the_writer_refuses_the_last_file(
         assert reader.read("good") == b"z" * 512
 
 
+@pytest.mark.parametrize("writes", [False, True])
+def test_a_7z_goes_into_a_redirected_file(writes: bool, tmp_path: Path) -> None:
+    """A 7z ends at its first bytes, so what is held back has to seek as the file does.
+    The archive starts where the file stood."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for name in ("folder", ".", "good"):
+            info = tarfile.TarInfo(name)
+            if name == "folder":
+                info.type = tarfile.DIRTYPE
+            else:
+                info.size = 512
+            end = out.tell()
+            tar.addfile(info, io.BytesIO(b"z" * info.size))
+    source = tmp_path / "x.tar"
+    source.write_bytes(out.getvalue()[: end + 1024 * writes])
+    argv = [sys.executable, "-m", "archivey", "convert", str(source), "-"]
+    with open(tmp_path / "out", "wb") as file:
+        file.write(b"before")
+        file.flush()
+        done = subprocess.run(
+            [*argv, "--salvage", "--format", "7z"],
+            stdout=file,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=60,
+        )
+    assert done.returncode == EXIT_FAIL
+    data = (tmp_path / "out").read_bytes()
+    assert data.startswith(b"before")
+    if writes:
+        with archivey.open_archive(io.BytesIO(data[6:])) as reader:
+            assert [member.name for member in reader] == ["folder/", "good"]
+            assert reader.read("good") == b"z" * 512
+    else:
+        assert data == b"before"
+        assert b"no file is left to write" in done.stderr
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo is Unix-only")
 @pytest.mark.parametrize("writes", [False, True])
 def test_a_named_pipe_stays_empty_too_when_no_file_goes_in(
