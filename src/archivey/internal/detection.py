@@ -89,7 +89,7 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
 from pathlib import Path
@@ -139,7 +139,6 @@ from archivey.internal.diagnostics_collector import (
     collector_from_config,
 )
 from archivey.internal.excluded_libraries import (
-    NO_EXCLUSIONS,
     LibrariesOff,
 )
 from archivey.internal.logs import detection as logger
@@ -190,6 +189,7 @@ from archivey.internal.unread_formats import (
 from archivey.internal.volumes import SourceItem, first_volume_for_stub, resolve_source
 from archivey.types import (
     ArchiveFormat,
+    CompressionAlgorithm,
     ContainerFormat,
     MagicSignature,
     StreamFormat,
@@ -198,7 +198,7 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.internal.registry import RefinementCheck
-    from archivey.internal.streams.codecs.base import CodecId
+    from archivey.internal.streams.codecs.base import CodecId, StreamCodec
 
     # For a format, the narrower ones that share its magic, each with its check, or
     # ``None`` where the call may not run it.
@@ -575,18 +575,14 @@ def _refined(
 
 
 def _probe_inner_container(
+    detection: _DetectionPass,
     stream_format: StreamFormat,
-    peek_more: CandidateView,
-    workspace: PrefixWorkspace | None = None,
     *,
-    view_arrived: bool = False,
+    offset: int = 0,
     named: ArchiveFormat | None = None,
-    always_probe: bool = False,
-    formats: FormatPolicy | None = None,
-    name: str | None = None,
 ) -> tuple[ArchiveFormat, DetectedBy] | None:
-    """The container decompressing the source yields, as its uncompressed format, and
-    what showed it, or ``None``.
+    """The container decompressing the source from ``offset`` yields, as its uncompressed
+    format, and what showed it, or ``None``.
 
     The codec layer decodes the compressed source and the first 512 decoded bytes are
     matched against the registry's inner-container magic (``ReadBackend.INNER_MAGIC``):
@@ -598,18 +594,20 @@ def _probe_inner_container(
     (``ReadBackend.HEADER_CHECKS``) still finds it. A container with no reliable magic
     (binary CPIO) is found by its content probe on those bytes, run only when ``named``,
     the uncompressed format the extension names inside the compressor (``.cpio.gz``), is
-    that container, or when ``always_probe`` is set: the same rule :func:`_probe_named`
-    keeps for an uncompressed source. So a tarball, or a plugin's sequential archive,
-    wrapped in the compressor is found the same way, and a plugin cannot make the probe
-    decode more. Those are ``"content_probe"``. An empty tar is zeros alone, so nothing
-    in it can match: when ``named`` is TAR and the first decoded block is all zeros, the
-    answer is TAR, ``"extension"``. The decoder reads from a bounded, non-consuming view
-    of the source (:class:`_BoundedPeekReader` over ``peek_more``), so it pulls exactly
-    as much compressed input as it needs to decode those 512 bytes and no more.
+    that container, or when the pass's ``always_probe`` is set: the same rule
+    :func:`_probe_named` keeps for an uncompressed source. So a tarball, or a plugin's
+    sequential archive, wrapped in the compressor is found the same way, and a plugin
+    cannot make the probe decode more. Those are ``"content_probe"``. An empty tar is
+    zeros alone, so nothing in it can match: when ``named`` is TAR and the first decoded
+    block is all zeros, the answer is TAR, ``"extension"``. The decoder reads from a
+    bounded, non-consuming view of the source (:class:`_BoundedPeekReader`), so it pulls
+    exactly as much compressed input as it needs to decode those 512 bytes and no more.
+    On a forward-only source it reads what has arrived: a short ``.gz`` on a held-open
+    pipe decodes its first TAR header without waiting for the writer to close the pipe.
 
     Accelerators are forced ``OFF`` on both paths: a declared seek demand must not flip
     AUTO rapidgzip / IndexedBzip2File on for a short detection peek. The decoder is held
-    to the caller's ``DecoderLimits`` (the workspace's ``decoder_limits``), as the codec
+    to the caller's ``DecoderLimits`` (the pass's ``decoder_limits``), as the codec
     content probes are (``StreamCodec._decodes_sample``): detection reserves no more
     than the read that follows may. ``probe_read_bound`` keeps the probe from reserving
     what the archive declares where the codec allows it: the LZMA family (``.xz``,
@@ -621,7 +619,7 @@ def _probe_inner_container(
     (``_report_probe_refused``). A ``MemoryError`` from a decoder no bound shrinks is
     "can't tell" too.
 
-    With a workspace, the compressed input is bounded by what is left of the budget's
+    The compressed input is bounded by what is left of the budget's
     ``max_decode_input`` (and the workspace's read ceiling) as well as by
     :data:`_INNER_CONTAINER_MAX_PROBE_BYTES`, and the decode is charged whether it
     succeeds or fails. A probe that reaches its bound without finding an inner magic
@@ -643,9 +641,9 @@ def _probe_inner_container(
     (``CAPABILITY_UNAVAILABLE``), a budget that cannot cover the probe
     (``BUDGET_EXHAUSTED``).
 
-    ``formats`` leaves out what it leaves out of an uncompressed source: a format of a
-    provider it bars, judged as the pair ``(container, stream_format)``, and a probe
-    whose backend needs a package ``FormatPolicy._libraries_off`` lists. The off
+    The pass's ``formats`` leaves out what it leaves out of an uncompressed source: a
+    format of a provider it bars, judged as the pair ``(container, stream_format)``, and
+    a probe whose backend needs a package ``FormatPolicy._libraries_off`` lists. The off
     plugin's code does not run and its magic cannot claim the decoded bytes. When the
     probe runs with an off plugin left out, ``inner_tar`` is also recorded as
     ``NOT_ENABLED_BY_POLICY``, as the uncompressed tiers record theirs; a probe left
@@ -660,12 +658,19 @@ def _probe_inner_container(
         codec = codec_for_stream_format(stream_format)
     except KeyError:
         return None
-    excluded = workspace.excluded_libraries if workspace is not None else NO_EXCLUSIONS
-    limit = _inner_probe_input_limit(codec, workspace, excluded)
+    workspace = detection.workspace
+    chosen = detection.formats._codec_for(stream_format)
+    if chosen is not None and not chosen.available(detection.excluded_libraries):
+        # The registered codec says what the file is; the read names what is missing.
+        chosen = None
+    limit = _inner_probe_input_limit(detection, codec, chosen)
     if limit is None:
         return None
 
-    source = _BoundedPeekReader(peek_more, limit, arrived=view_arrived)
+    arrived = workspace.forward_only
+    source = _BoundedPeekReader(
+        workspace.candidate_view(offset, arrived=arrived), limit, arrived=arrived
+    )
     # The codec stream puts a full-count buffer in front of a raw source, and that
     # buffer would wait for a whole 64 KiB feed from a pipe. A view that returns
     # what has arrived is handed over as a buffered stream that makes one read per
@@ -677,15 +682,10 @@ def _probe_inner_container(
     # inner container". A drain (``read(-1)``, or ``read1()`` with no size) would read
     # to the bound or to the end of the source and wait on a held-open pipe, so this
     # path also relies on every codec reading sized chunks.
-    codec_input: BinaryIO = OneReadEachStream(source) if view_arrived else source
-    candidates = _inner_candidates(stream_format, formats, workspace, excluded)
+    codec_input: BinaryIO = OneReadEachStream(source) if arrived else source
+    candidates = _inner_candidates(detection, stream_format)
     head, unavailable = _decode_inner_head(
-        codec,
-        codec_input,
-        stream_format,
-        view_arrived=view_arrived,
-        workspace=workspace,
-        excluded=excluded,
+        detection, codec, codec_input, stream_format, chosen
     )
     if source.source_error is not None:
         # The source failed (or a non-blocking one had nothing ready): "no archive
@@ -694,30 +694,21 @@ def _probe_inner_container(
     found = candidates.match(
         head,
         named=named,
-        always_probe=always_probe,
-        name=name,
-        isolation=(
-            workspace.isolation
-            if workspace is not None
-            else ProcessIsolation.KNOWN_CRASHES
-        ),
+        always_probe=detection.always_probe,
+        name=detection.name,
+        isolation=detection.isolation,
     )
     detected_by: DetectedBy = "content_probe"
     if found is None and named == ArchiveFormat.TAR and _starts_with_zero_block(head):
         # What the same bytes named ``.tar`` are (ADR 0015).
         found, detected_by = named, "extension"
-    if workspace is not None:
-        # Charged whenever this returns: a decode that ran and then failed did the work
-        # too. The source error raised above ends the detection, so nothing reads the
-        # receipt.
-        workspace.charge_decode(
-            input_bytes=source.consumed,
-            output_bytes=len(head),
-        )
-        if unavailable:
-            workspace.record_skip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE)
-        elif found is None and source.hit_limit:
-            workspace.record_skip("inner_tar", TierSkipReason.BUDGET_EXHAUSTED)
+    # Charged whenever this returns: a decode that ran and then failed did the work too.
+    # The source error raised above ends the detection, so nothing reads the receipt.
+    workspace.charge_decode(input_bytes=source.consumed, output_bytes=len(head))
+    if unavailable:
+        workspace.record_skip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE)
+    elif found is None and source.hit_limit:
+        workspace.record_skip("inner_tar", TierSkipReason.BUDGET_EXHAUSTED)
     return None if found is None else (found, detected_by)
 
 
@@ -728,9 +719,7 @@ def _starts_with_zero_block(head: bytes) -> bool:
 
 
 def _inner_probe_input_limit(
-    codec: CodecId,
-    workspace: PrefixWorkspace | None,
-    excluded: LibrariesOff,
+    detection: _DetectionPass, codec: CodecId, chosen: StreamCodec | None
 ) -> int | None:
     """How much compressed input the inner-container probe may read, or ``None`` when
     the probe must not run.
@@ -740,21 +729,23 @@ def _inner_probe_input_limit(
     """
     from archivey.internal.streams.codecs import is_codec_available
 
-    if workspace is not None:
-        budget = workspace.budget
-        # Off when either face value is zero.
-        if _record_tier_limit(
-            workspace,
-            "inner_tar",
-            enabled=budget.max_decode_input > 0 and budget.max_decode_output > 0,
-        ):
-            return None
-    if not is_codec_available(codec, excluded):
-        if workspace is not None:
-            workspace.record_skip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE)
+    workspace = detection.workspace
+    budget = detection.budget
+    # Off when either face value is zero.
+    if _record_tier_limit(
+        workspace,
+        "inner_tar",
+        enabled=budget.max_decode_input > 0 and budget.max_decode_output > 0,
+    ):
         return None
-    if workspace is None:
-        return _INNER_CONTAINER_MAX_PROBE_BYTES
+    excluded = detection.excluded_libraries
+    if not (
+        is_codec_available(codec, excluded)
+        if chosen is None
+        else chosen.available(excluded)
+    ):
+        workspace.record_skip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE)
+        return None
     # Cut short: output against the budget's face value, since this is the only
     # tier that charges output and a pass that reaches it returns a format, so no
     # earlier pass (the sibling-volume retry shares the receipt) has charged any.
@@ -763,7 +754,7 @@ def _inner_probe_input_limit(
     if _record_tier_limit(
         workspace,
         "inner_tar",
-        covered=workspace.budget.max_decode_output >= INNER_CONTAINER_PROBE_BYTES
+        covered=budget.max_decode_output >= INNER_CONTAINER_PROBE_BYTES
         and workspace.decode_input_left > 0,
     ):
         return None
@@ -835,33 +826,38 @@ class _InnerCandidates:
 
 
 def _inner_candidates(
-    stream_format: StreamFormat,
-    formats: FormatPolicy | None,
-    workspace: PrefixWorkspace | None,
-    excluded: LibrariesOff,
+    detection: _DetectionPass, stream_format: StreamFormat
 ) -> _InnerCandidates:
     """The registry's inner-container signals for a payload of ``stream_format``.
 
     A plugin container is judged as the pair ``(container, stream_format)``. When the
     policy leaves one out, ``inner_tar`` is recorded as ``NOT_ENABLED_BY_POLICY``.
     """
-    if excluded or (formats is not None and formats.providers is not None):
-        return _find_inner_candidates(stream_format, formats, workspace, excluded)
+    formats, registry = detection.formats, detection.registry
+    excluded = detection.excluded_libraries
+    if excluded or formats.providers is not None:
+        candidates, provider_off = _find_inner_candidates(
+            registry, stream_format, formats, excluded
+        )
+        if provider_off:
+            detection.workspace.record_skip(
+                "inner_tar", TierSkipReason.NOT_ENABLED_BY_POLICY
+            )
+        return candidates
     # Nothing is left out, so the registry alone decides.
-    return get_registry().derived(
+    return registry.derived(
         f"inner_candidates {stream_format.value}",
-        lambda: _find_inner_candidates(stream_format, None, None, excluded),
+        lambda: _find_inner_candidates(registry, stream_format, None, excluded)[0],
     )
 
 
 def _find_inner_candidates(
+    registry: BackendRegistry,
     stream_format: StreamFormat,
     formats: FormatPolicy | None,
-    workspace: PrefixWorkspace | None,
     excluded: LibrariesOff,
-) -> _InnerCandidates:
-    """:func:`_inner_candidates`, built for this call."""
-    registry = get_registry()
+) -> tuple[_InnerCandidates, bool]:
+    """:func:`_inner_candidates`, and whether ``formats`` bars the provider of one."""
 
     def kept(container: ContainerFormat) -> bool:
         return not _provider_off(formats, ArchiveFormat(container, stream_format))
@@ -893,13 +889,12 @@ def _find_inner_candidates(
         for f, p in probes
         if not _probe_off(formats, ArchiveFormat(f.container, stream_format))
     ]
-    if workspace is not None and (
+    provider_off = (
         len(kept_magic) < len(inner_magic)
         or len(kept_checks) < len(header_checks)
         or len(kept_probes) < len(probes)
-    ):
-        workspace.record_skip("inner_tar", TierSkipReason.NOT_ENABLED_BY_POLICY)
-    # Not recorded, as on an uncompressed source: an excluded package reads as absent.
+    )
+    # Not counted, as on an uncompressed source: an excluded package reads as absent.
     kept_probes = [
         (f, p)
         for f, p in kept_probes
@@ -911,17 +906,16 @@ def _find_inner_candidates(
             registry, excluded, lambda f: kept(f.container)
         ).items()
     }
-    return _InnerCandidates(kept_magic, kept_checks, kept_probes, refinements)
+    candidates = _InnerCandidates(kept_magic, kept_checks, kept_probes, refinements)
+    return candidates, provider_off
 
 
 def _decode_inner_head(
+    detection: _DetectionPass,
     codec: CodecId,
     codec_input: BinaryIO,
     stream_format: StreamFormat,
-    *,
-    view_arrived: bool,
-    workspace: PrefixWorkspace | None,
-    excluded: LibrariesOff,
+    chosen: StreamCodec | None,
 ) -> tuple[bytes, bool]:
     """Decode the first :data:`INNER_CONTAINER_PROBE_BYTES` of the payload.
 
@@ -944,29 +938,18 @@ def _decode_inner_head(
             config=without_accelerators(
                 StreamConfig(
                     streaming=True,
-                    seekable=not view_arrived,
-                    decoder_limits=(
-                        workspace.decoder_limits
-                        if workspace is not None
-                        else DecoderLimits()
-                    ),
+                    seekable=not detection.workspace.forward_only,
+                    decoder_limits=detection.decoder_limits,
                     probe_read_bound=INNER_CONTAINER_PROBE_BYTES,
-                    excluded_libraries=excluded,
-                    excluded_methods=(
-                        workspace.excluded_methods
-                        if workspace is not None
-                        else frozenset()
-                    ),
-                    process_isolation=(
-                        workspace.isolation
-                        if workspace is not None
-                        else ProcessIsolation.KNOWN_CRASHES
-                    ),
+                    excluded_libraries=detection.excluded_libraries,
+                    chosen_codec=chosen,
+                    excluded_methods=detection.excluded_methods,
+                    process_isolation=detection.isolation,
                 )
             ),
         ) as stream:
             head = stream.read(INNER_CONTAINER_PROBE_BYTES)
-            if workspace is not None and workspace.salvage and head:
+            if detection.salvage and head:
                 # The bytes before the damage come first; the next read raises it.
                 while len(head) < INNER_CONTAINER_PROBE_BYTES:
                     more = stream.read(INNER_CONTAINER_PROBE_BYTES - len(head))
@@ -981,7 +964,7 @@ def _decode_inner_head(
         # lowered the cap learns why.
         unavailable = True
         _report_probe_refused(
-            workspace,
+            detection,
             "inner_tar",
             stream_format.name,
             f"look inside the {stream_format.name} stream for an archive (it is read "
@@ -1001,8 +984,8 @@ def _decode_inner_head(
         # the probe's own bound on its input can cause one. An ``OSError`` here is the
         # codec's own (a seek it cannot make); the source's is raised by the caller
         # (``_BoundedPeekReader.source_error``).
-        if workspace is not None and workspace.salvage:
-            workspace.inner_head_damaged = isinstance(
+        if detection.salvage:
+            detection.notes.inner_head_damaged = isinstance(
                 exc, CorruptionError
             ) and not isinstance(exc, TruncatedError)
     except Exception as exc:
@@ -1014,7 +997,7 @@ def _decode_inner_head(
         # and propagates. A read of the stream still raises it.
         from archivey.internal.codec_adapter import PluginCodec
 
-        plugin_codec = single_file_codec(stream_format)
+        plugin_codec = chosen or single_file_codec(stream_format)
         if not isinstance(plugin_codec, PluginCodec):
             raise
         logger.log(
@@ -1033,7 +1016,7 @@ def _stream_name(fmt: ArchiveFormat) -> str:
 
 
 def _report_probe_refused(
-    workspace: PrefixWorkspace | None,
+    detection: _DetectionPass,
     tier: Literal["inner_tar", "content_probe", "probe_completion"],
     stream_format: str,
     what: str,
@@ -1052,7 +1035,7 @@ def _report_probe_refused(
     from archivey.internal.config import decoder_cap_refusal
 
     refusal = decoder_cap_refusal(exc)
-    if refusal is None or workspace is None or workspace.collector is None:
+    if refusal is None:
         logger.info(
             "Detection could not %s: it could not build the decoder it needs. %s",
             what,
@@ -1060,15 +1043,15 @@ def _report_probe_refused(
         )
         return
     key = (tier, stream_format)
-    if key in workspace.cap_refusals_reported:
+    if key in detection.notes.cap_refusals_reported:
         return
-    workspace.cap_refusals_reported.add(key)
+    detection.notes.cap_refusals_reported.add(key)
     cap, needed = refusal
-    workspace.collector.emit(
+    detection.collector.emit(
         code=DiagnosticCode.DETECTION_DECODER_LIMITED,
         message=(f"Detection could not {what}. {exc.raw_message}"),
         context=DetectionDecoderLimitContext(
-            archive_name=workspace.name,
+            archive_name=detection.name,
             tier=tier,
             stream_format=stream_format,
             max_decoder_memory=cap,
@@ -1146,13 +1129,11 @@ def _measure_within_completion_window(
 
 
 def _probe_completes(
+    detection: _DetectionPass,
     probe: ContentProbe,
     verdict: ProbeVerdict,
-    data: bytes,
-    length: int | None,
     read_at: Callable[[int, int], bytes | None],
     charge_decode: Callable[[int], bool],
-    workspace: PrefixWorkspace,
     *,
     stream_format: str,
 ) -> ProbeVerdict:
@@ -1179,7 +1160,9 @@ def _probe_completes(
     still sees no size, and can answer differently from a known-size source (see
     ``dev-docs/known-issues.md``).
     """
-    budget = workspace.budget
+    workspace = detection.workspace
+    budget = detection.budget
+    data, length = detection.data, detection.length
     if length is None and not workspace.forward_only:
         if _record_tier_limit(
             workspace, "probe_completion", enabled=budget.completion_window_bytes > 0
@@ -1209,8 +1192,8 @@ def _probe_completes(
             source_length=length,
             read_at=read_at,
             charge_decode=charge_decode,
-            isolation=workspace.isolation,
-            decoder_limits=workspace.decoder_limits,
+            isolation=detection.isolation,
+            decoder_limits=detection.decoder_limits,
         )
     except ResourceLimitError as exc:
         raise_recarried(exc)  # defensive: no known input reaches it with a stop
@@ -1220,7 +1203,7 @@ def _probe_completes(
         # allowance cannot cover the source.
         workspace.record_skip("probe_completion", TierSkipReason.CAPABILITY_UNAVAILABLE)
         _report_probe_refused(
-            workspace,
+            detection,
             "probe_completion",
             stream_format,
             "decode the whole source to confirm its format",
@@ -1264,17 +1247,12 @@ def _probe_named(
 
 
 def _resolve_single_file_or_tar(
+    detection: _DetectionPass,
     fmt: ArchiveFormat,
     base_confidence: DetectionConfidence,
     base_detected_by: DetectedBy,
-    peek_more: CandidateView,
     *,
-    ext_match: tuple[ArchiveFormat, str] | None = None,
-    workspace: PrefixWorkspace | None = None,
-    view_arrived: bool = False,
-    always_probe: bool = False,
-    formats: FormatPolicy | None = None,
-    name: str | None = None,
+    offset: int = 0,
 ) -> FormatInfo:
     """Upgrade a single-file-compressor match to its container combo when the payload
     is a tarball or a sequential plugin's archive.
@@ -1288,24 +1266,15 @@ def _resolve_single_file_or_tar(
     does not raise is no hit: it stays the compressor it surely is.
     An inner-container upgrade is corroboration for a probe hit — two independent signals
     had to hold — so ``corroborated`` is set. Otherwise a matching extension (same stream
-    format) is the corroborating signal. ``peek_more`` gives the probe a bounded,
-    non-consuming view of the source to decode from; ``view_arrived`` says it is a
-    view that returns what has arrived (:class:`_BoundedPeekReader`).
+    format) is the corroborating signal. ``offset`` is where the match is; the file's
+    extension says nothing about a stream that starts further in.
     """
+    ext_match = detection.ext_match if offset == 0 else None
     named = None
     if ext_match is not None and ext_match[0].stream == fmt.stream:
         named = ArchiveFormat(ext_match[0].container, StreamFormat.UNCOMPRESSED)
     inner = (
-        _probe_inner_container(
-            fmt.stream,
-            peek_more,
-            workspace,
-            view_arrived=view_arrived,
-            named=named,
-            always_probe=always_probe,
-            formats=formats,
-            name=name,
-        )
+        _probe_inner_container(detection, fmt.stream, offset=offset, named=named)
         if fmt.container == ContainerFormat.RAW_STREAM
         and fmt.stream != StreamFormat.UNCOMPRESSED
         else None
@@ -1324,8 +1293,7 @@ def _resolve_single_file_or_tar(
             combined, DetectionConfidence.PROBABLE, detected_by, corroborated=True
         )
     if (
-        workspace is not None
-        and workspace.inner_head_damaged
+        detection.notes.inner_head_damaged
         and ext_match is not None
         and _is_deferred_inner_container(ext_match[0], fmt)
         and _salvages(ext_match[0])
@@ -2151,13 +2119,6 @@ def _detect_format_body(
         source,
         budget,
         receipt,
-        isolation=isolation,
-        excluded_libraries=formats._libraries_off,
-        excluded_methods=methods_off(formats.exclude),
-        decoder_limits=decoder_limits,
-        collector=collector,
-        name=name,
-        salvage=salvage,
     ) as workspace:
         for tier in candidates.off_tiers:
             workspace.record_skip(tier, TierSkipReason.NOT_ENABLED_BY_POLICY)
@@ -2180,6 +2141,11 @@ def _detect_format_body(
             trailers=trailers,
             always_probe=always_probe,
             formats=formats,
+            excluded_methods=methods_off(formats.exclude),
+            isolation=isolation,
+            decoder_limits=decoder_limits,
+            salvage=salvage,
+            notes=_ProbeNotes(),
             data=data,
             peek_more=workspace.candidate_view(0),
             # Freeze the probe/far size-gate length from the near peek alone. A later
@@ -2453,10 +2419,24 @@ def _read_near_window(
     )
 
 
+@dataclass
+class _ProbeNotes:
+    """What a pass's probes leave for a later step."""
+
+    inner_head_damaged: bool = False
+    """The inner-container probe met damage in a compressed stream's first decoded
+    bytes. Noted in salvage mode only."""
+
+    cap_refusals_reported: set[tuple[str, str]] = field(default_factory=set)
+    """The (tier, stream format) pairs already reported, so that a step that refuses
+    once per candidate reports once per pass (:func:`_report_probe_refused`)."""
+
+
 @dataclass(frozen=True)
 class _DetectionPass:
-    """What the steps of one detection pass share, fixed once the near window is
-    read."""
+    """What the steps of one detection pass share, fixed once the near window is read:
+    the source's bytes (``workspace``, ``data``), what the call asked for, and the notes
+    the probes leave."""
 
     workspace: PrefixWorkspace
     collector: DiagnosticCollector
@@ -2468,6 +2448,23 @@ class _DetectionPass:
     always_probe: bool
     formats: FormatPolicy
 
+    excluded_methods: frozenset[CompressionAlgorithm]
+    """The methods ``formats`` turns off: a probe runs no filter that one names, such as
+    BCJ in an xz block (``StreamConfig.excluded_methods``)."""
+
+    isolation: ProcessIsolation
+    """Where the probes' trial decodes run."""
+
+    decoder_limits: DecoderLimits
+    """What the probes' trial decoders may reserve."""
+
+    salvage: bool
+    """Whether the config asks for salvage mode."""
+
+    notes: _ProbeNotes
+    """What the probes write for a later step to read: the one part of the pass that
+    changes."""
+
     data: bytes
     """The near window (:func:`_read_near_window`)."""
 
@@ -2476,6 +2473,11 @@ class _DetectionPass:
 
     length: int | None
     """The source length as the near peek proved it, or ``None`` when unknown."""
+
+    @property
+    def excluded_libraries(self) -> LibrariesOff:
+        """The packages ``formats`` turns off: a probe does not decode with one."""
+        return self.formats._libraries_off
 
     def conclude(self, info: FormatInfo, evidence: _ConflictEvidence) -> FormatInfo:
         """Warn when the extension names another format, and attach the receipt."""
@@ -2502,7 +2504,7 @@ def _magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> FormatInf
     if magic_fmt in detection.registry.magic_refinements():
         refinements = _allowed_refinements(
             detection.registry,
-            workspace.excluded_libraries,
+            detection.excluded_libraries,
             detection.formats._allows_provider,
         )
         view = workspace.candidate_view(
@@ -2513,26 +2515,12 @@ def _magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> FormatInf
             magic_fmt,
             refinements,
             lambda end, start=0, /: view(end, start),
-            functools.partial(inflate_block, workspace.isolation),
+            functools.partial(inflate_block, detection.isolation),
             name=detection.name,
             named=None if named is None else named[0],
         )
-    # On a forward-only source the inner-container probe reads what has arrived
-    # too: a short ``.gz`` on a held-open pipe decodes its first TAR header
-    # without waiting for the writer to close the pipe. A random-access
-    # source keeps the seekable view.
-    arrived = workspace.forward_only
     info = _resolve_single_file_or_tar(
-        magic_fmt,
-        DetectionConfidence.CERTAIN,
-        "magic",
-        workspace.candidate_view(0, arrived=arrived),
-        ext_match=detection.ext_match,
-        workspace=workspace,
-        view_arrived=arrived,
-        always_probe=detection.always_probe,
-        formats=detection.formats,
-        name=detection.name,
+        detection, magic_fmt, DetectionConfidence.CERTAIN, "magic"
     )
     return detection.conclude(info, _ConflictEvidence.MAGIC)
 
@@ -2598,19 +2586,13 @@ def _script_stream_payload(detection: _DetectionPass, found: FormatInfo) -> Form
     ``sfx_scan`` / ``PROBABLE`` and the payload offset: the offset is where the
     evidence is.
     """
-    workspace = detection.workspace
-    offset = found.payload_offset or 0
-    arrived = workspace.forward_only
+    assert found.payload_offset, "a payload behind a script starts past its first byte"
     resolved = _resolve_single_file_or_tar(
+        detection,
         found.format,
         found.confidence,
         found.detected_by,
-        workspace.candidate_view(offset, arrived=arrived),
-        workspace=workspace,
-        view_arrived=arrived,
-        always_probe=detection.always_probe,
-        formats=detection.formats,
-        name=detection.name,
+        offset=found.payload_offset,
     )
     return replace(found, format=resolved.format)
 
@@ -2713,16 +2695,10 @@ def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:
             # A stream codec's check (uuencode, base64): its payload may be a tarball.
             info = replace(
                 _resolve_single_file_or_tar(
+                    detection,
                     check_fmt,
                     DetectionConfidence.PROBABLE,
                     "content_probe",
-                    workspace.candidate_view(0, arrived=workspace.forward_only),
-                    ext_match=detection.ext_match,
-                    workspace=workspace,
-                    view_arrived=workspace.forward_only,
-                    always_probe=detection.always_probe,
-                    formats=detection.formats,
-                    name=detection.name,
                 ),
                 corroborated=True,
             )
@@ -2807,8 +2783,8 @@ def _content_probes(
                 source_length=length,
                 read_at=read_at,
                 charge_decode=charge_decode,
-                isolation=workspace.isolation,
-                decoder_limits=workspace.decoder_limits,
+                isolation=detection.isolation,
+                decoder_limits=detection.decoder_limits,
             )
         except ResourceLimitError as exc:
             raise_recarried(exc)  # defensive: no known input reaches it with a stop
@@ -2819,7 +2795,7 @@ def _content_probes(
                 "content_probe", TierSkipReason.CAPABILITY_UNAVAILABLE
             )
             _report_probe_refused(
-                workspace,
+                detection,
                 "content_probe",
                 _stream_name(probe_fmt),
                 f"try the {probe_fmt} content probe",
@@ -2828,29 +2804,18 @@ def _content_probes(
             verdict = PROBE_REJECTED
         if is_match(verdict):
             verdict = _probe_completes(
+                detection,
                 probe,
                 verdict,
-                data,
-                length,
                 read_at,
                 charge_decode,
-                workspace,
                 stream_format=_stream_name(probe_fmt),
             )
         if is_match(verdict):
             # The probe grades its match; core adds that the extension agrees.
             confidence = graded(verdict, named=_probe_named(probe_fmt, ext_match))
             info = _resolve_single_file_or_tar(
-                probe_fmt,
-                confidence,
-                "content_probe",
-                workspace.candidate_view(0, arrived=workspace.forward_only),
-                ext_match=ext_match,
-                workspace=workspace,
-                view_arrived=workspace.forward_only,
-                always_probe=detection.always_probe,
-                formats=detection.formats,
-                name=detection.name,
+                detection, probe_fmt, confidence, "content_probe"
             )
             return detection.conclude(info, _ConflictEvidence.CONTENT_PROBE)
     return None

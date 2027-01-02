@@ -45,7 +45,7 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.internal.backends.tar import parser as tar_parser
-from archivey.internal.backends.tar.parser import BLOCKSIZE
+from archivey.internal.backends.tar.fields import BLOCKSIZE
 from archivey.internal.diagnostic_contexts import (
     RegionSkippedContext,
     SalvageScanContext,
@@ -699,7 +699,7 @@ def test_a_tar_inside_a_member_does_not_hide_the_members_after_it() -> None:
 
 
 def test_the_unaligned_search_finds_a_header_with_magic_at_any_byte() -> None:
-    from archivey.internal.backends.tar.parser import (
+    from archivey.internal.backends.tar.search import (
         tar_header_search,
         tar_unaligned_header_search,
     )
@@ -807,13 +807,13 @@ def test_the_clean_end_span_takes_a_member_at_any_phase() -> None:
     """``clean_end_span`` holds every offset from the first zero byte, at whatever
     phase: a member ending where the zeros start, in a later segment whose phase a
     search has forgotten, is confirmed by the clean end."""
-    from archivey.internal.backends.tar import parser as tar_parser
     from archivey.internal.backends.tar.parser import SearchSpace, TarWalker
+    from archivey.internal.backends.tar.window import Window
 
     data = b"x" * 1000 + bytes(3000)
     walker = TarWalker(io.BytesIO(data), seekable=True)
     walker.spaces = lambda offset: SearchSpace(0, 2, None, known=False)
-    window = tar_parser._Window(io.BytesIO(data), 0, head=b"", seekable=True)
+    window = Window(io.BytesIO(data), 0, head=b"", seekable=True)
     window.peek(0, len(data) + 1)
     walker._win = window
     span = walker.clean_end_span()
@@ -1069,11 +1069,7 @@ class _DamagedAfter(io.RawIOBase):
 def test_a_segment_read_keeps_the_steps_before_codec_damage() -> None:
     # The walker reads a long request in steps: a step that meets the damage must
     # not drop the full steps read before it.
-    from archivey.internal.backends.tar.parser import (
-        READ_STEP,
-        SearchSpace,
-        TarWalker,
-    )
+    from archivey.internal.backends.tar.parser import READ_STEP, SearchSpace, TarWalker
 
     data = _text(READ_STEP + 1000, 93)
     walker = TarWalker(_DamagedAfter(data), seekable=True)  # type: ignore[arg-type]
@@ -1253,9 +1249,10 @@ def test_the_walk_crosses_every_damaged_xz_block() -> None:
 
 
 def _small_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    # In the module that reads each name while it runs, not the one that defines it.
     monkeypatch.setattr(tar_parser, "_FORWARD_HOLD", 4096)
     monkeypatch.setattr(tar_parser, "WINDOW_SIZE", 2048)
-    monkeypatch.setattr(tar_parser, "_SCAN_STEP", 2048)
+    monkeypatch.setattr(tar_parser, "SCAN_STEP", 2048)
 
 
 def _last_stream(last: bytes) -> bytes:

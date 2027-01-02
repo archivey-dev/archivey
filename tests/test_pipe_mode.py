@@ -2,19 +2,16 @@
 
 Pipe mode is a single forward read whatever the source can do, so a seekable source
 read with ``open_pipe()`` gives what a pipe carrying the same bytes gives, and
-``open_archive()`` refuses a source that cannot seek. Its deprecated ``pipe=True`` does
-what ``open_pipe()`` does.
+``open_archive()`` refuses a source that cannot seek.
 """
 
 from __future__ import annotations
 
-import inspect
 import io
 import os
 import random
 import tarfile
 import threading
-import warnings
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -29,7 +26,7 @@ from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
 from archivey.types import SourceProgress
 from tests.conftest import requires, requires_for
 from tests.iso_minimal import minimal_iso
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 
 FIXTURE_7Z = (
     Path(__file__).parent / "fixtures" / "damaged_member" / "7z_copy_nonsolid.7z"
@@ -143,7 +140,7 @@ def test_a_fifo_path_needs_pipe(tmp_path: Path) -> None:
         writer.start()
         try:
             if ok:
-                with archivey.open_archive(fifo, **kwargs) as reader:
+                with open_archive_or_pipe(fifo, **kwargs) as reader:
                     names = [m.name for m, _ in reader.stream_members()]
                 assert names == ["one.txt", "two.txt"]
             else:
@@ -282,53 +279,6 @@ def test_open_pipe_passes_every_argument_on() -> None:
         archivey.open_pipe(io.BytesIO(_tar_gz()), password="unused", config=strict)
 
 
-def test_the_deprecated_flag_on_a_directory_says_to_leave_it_out(
-    tmp_path: Path,
-) -> None:
-    with (
-        pytest.warns(DeprecationWarning),
-        pytest.raises(ValueError, match=r"open_archive\(\), without pipe="),
-    ):
-        archivey.open_archive(tmp_path, pipe=True)
-
-
-# --- the deprecated open_archive(pipe=) ----------------------------------------------
-
-
-def test_help_shows_a_readable_default_for_the_deprecated_flag() -> None:
-    default = inspect.signature(archivey.open_archive).parameters["pipe"].default
-    assert repr(default) == "<left out>"
-
-
-@pytest.mark.parametrize("streaming", [False, True])
-def test_the_deprecated_flag_reads_as_open_pipe_does(streaming: bool) -> None:
-    data = _tar_with_symlink()
-    with archivey.open_pipe(io.BytesIO(data)) as reader:
-        expected = _first_pass(reader), _final(reader)
-    with pytest.warns(DeprecationWarning, match=r"archivey\.open_pipe") as caught:
-        old = archivey.open_archive(io.BytesIO(data), streaming=streaming, pipe=True)
-    with old as reader:
-        assert (_first_pass(reader), _final(reader)) == expected
-    # A file an earlier test left open can add its ResourceWarning here.
-    ours = [w for w in caught if w.category is DeprecationWarning]
-    assert [w.filename for w in ours] == [__file__]
-
-
-def test_passing_pipe_false_warns_and_changes_nothing() -> None:
-    with pytest.warns(DeprecationWarning, match="leave pipe= out"):
-        reader = archivey.open_archive(io.BytesIO(_tar_gz()), pipe=False)
-    with reader:
-        assert [m.name for m in reader.members()] == ["one.txt", "two.txt"]
-
-
-def test_pipe_none_is_a_wrong_type_and_not_a_left_out_argument() -> None:
-    with pytest.raises(
-        archivey.ArchiveyUsageError, match=r"open_archive\(pipe="
-    ) as info:
-        archivey.open_archive(io.BytesIO(_tar_gz()), pipe=None)  # type: ignore[call-overload]
-    assert isinstance(info.value, TypeError)
-
-
 @pytest.mark.parametrize("opener", [archivey.open_archive, archivey.open_pipe])
 def test_a_wrong_parent_names_the_opener_that_was_called(
     opener: Callable[..., object],
@@ -338,32 +288,13 @@ def test_a_wrong_parent_names_the_opener_that_was_called(
     assert str(info.value).startswith(f"{opener.__name__}(parent=")
 
 
-def test_neither_opener_warns_by_itself() -> None:
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        archivey.open_pipe(io.BytesIO(_tar_gz())).close()
-        archivey.open_archive(io.BytesIO(_tar_gz()), streaming=True).close()
-
-
 # --- what open_pipe() refuses ---------------------------------------------------------
-
-
-def test_pipe_with_concurrent_operations_is_refused() -> None:
-    with pytest.raises(ArchiveyUsageError, match="pipe=True"):
-        archivey.open_archive(
-            io.BytesIO(_tar_gz()), pipe=True, concurrent_operations=True
-        )
 
 
 def test_pipe_on_a_directory_is_refused(tmp_path: Path) -> None:
     (tmp_path / "f.txt").write_text("x")
-    with pytest.raises(ArchiveyUsageError, match="directory"):
+    with pytest.raises(ArchiveyUsageError, match=r"directory with open_archive\(\)"):
         archivey.open_pipe(tmp_path)
-
-
-def test_pipe_must_be_a_bool() -> None:
-    with pytest.raises(ArchiveyUsageError):
-        archivey.open_archive(io.BytesIO(_tar_gz()), pipe=1)  # type: ignore[call-overload]  # wrong type on purpose
 
 
 @requires_for("archivey_disk_images", "iso")
@@ -380,7 +311,7 @@ def test_a_format_that_needs_seek_is_refused_under_pipe(make) -> None:
         StreamNotSeekableError, match="cannot be read as a pipe"
     ) as info:
         archivey.open_pipe(io.BytesIO(data))
-    assert "Open it again with open_archive(), without pipe=" in str(info.value)
+    assert "Open it again with open_archive()" in str(info.value)
     assert "where the stream was when this call began" in str(info.value)
     # The same bytes from a source that cannot seek: one message for every mode, and
     # it proposes only a copy. Only whether detection read from the source
@@ -389,7 +320,7 @@ def test_a_format_that_needs_seek_is_refused_under_pipe(make) -> None:
         messages = set()
         for kwargs in ({}, {"streaming": True}, {"pipe": True}):
             with pytest.raises(StreamNotSeekableError) as info:
-                archivey.open_archive(NonSeekableBytesIO(data), format=fmt, **kwargs)  # type: ignore[call-overload]  # kwargs vary
+                open_archive_or_pipe(NonSeekableBytesIO(data), format=fmt, **kwargs)
             messages.add(str(info.value))
         assert len(messages) == 1
         (message,) = messages
@@ -428,7 +359,7 @@ def test_a_volume_set_is_refused_under_pipe(kind: str, tmp_path: Path) -> None:
         source = _split_zip(tmp_path)
     with pytest.raises(ArchiveyUsageError, match="volume set of") as info:
         archivey.open_pipe(source)  # type: ignore[arg-type]  # source kinds vary
-    assert "open the set with open_archive(), without pipe=" in str(info.value)
+    assert "open the set with open_archive()" in str(info.value)
     with archivey.open_archive(source, streaming=True) as reader:  # type: ignore[call-overload]  # source kinds vary
         assert [m for m, _ in reader.stream_members()]
 
@@ -514,9 +445,9 @@ def test_pipe_keeps_remote_change_checks_and_request_progress() -> None:
     def observe(**kwargs: bool) -> tuple[dict, list]:
         events: list = []
         source = fsspec.open("memory://pipe-mode/a.tar")
-        with archivey.open_archive(
+        with open_archive_or_pipe(
             source, on_source_read=events.append, **kwargs
-        ) as reader:  # type: ignore[call-overload]  # kwargs vary
+        ) as reader:
             list(reader.stream_members())
             counts = dict(reader.diagnostics.counts)
         return counts, [(e.name, e.size, e.requests, e.request_done) for e in events]
@@ -545,7 +476,7 @@ def test_pipe_reports_a_remote_object_that_changes_mid_pass() -> None:
         fs.pipe("/pipe-change/a.tar.gz", data)
         config = archivey.ArchiveyConfig(max_read_through=0)
         source = fsspec.open("memory://pipe-change/a.tar.gz")
-        with archivey.open_archive(source, config=config, **kwargs) as reader:  # type: ignore[call-overload]  # kwargs vary
+        with open_archive_or_pipe(source, config=config, **kwargs) as reader:
             for n, (_member, stream) in enumerate(reader.stream_members()):
                 if n == 2:
                     fs.pipe("/pipe-change/a.tar.gz", data[: len(data) // 2])

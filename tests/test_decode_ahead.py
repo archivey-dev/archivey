@@ -32,7 +32,7 @@ import pytest
 from archivey import ArchiveMember, ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode, DecoderLimits, ProcessIsolation
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionError
-from archivey.internal import base_reader
+from archivey.internal import base_reader, cpus as cpus_module
 from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.caller_stop import CallerStop
@@ -93,12 +93,14 @@ _SIZES = [
     3_000_000,
 ]
 _FILES = {f"m{i}": _content(f"m{i}", size) for i, size in enumerate(_SIZES)}
+# The same at a sixteenth, for a test that runs many passes: use ``small_units`` too.
+_SMALL_FILES = {name: data[: len(data) // 16] for name, data in _FILES.items()}
 
 
-def _zip() -> bytes:
+def _zip(contents: dict[str, bytes] = _FILES) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, data in _FILES.items():
+        for name, data in contents.items():
             z.writestr(name, data)
     return out.getvalue()
 
@@ -108,8 +110,8 @@ def _solid_7z() -> bytes:
     return write_7z(files, solid=True, block_size=2_500_000, empty=["m4"])
 
 
-def _folders_7z() -> bytes:
-    files = {name: data for name, data in _FILES.items() if data}
+def _folders_7z(contents: dict[str, bytes] = _FILES) -> bytes:
+    files = {name: data for name, data in contents.items() if data}
     return write_7z(files, empty=["m4"])
 
 
@@ -117,6 +119,17 @@ def _folders_7z() -> bytes:
 def archive(request: pytest.FixtureRequest) -> bytes:
     build: Callable[[], bytes] = request.param
     return build()
+
+
+@pytest.fixture
+def small_units(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the threads take the members of ``_SMALL_FILES``.
+
+    PyPy frees what a closed reader held only some collections later. Two tests that
+    open the full archive once for each line of a module took a test process to 2.7 GB
+    there, and the merge queue's PyPy job ran out of memory (2027-01-02)."""
+    for module in (zip_reader, sevenzip_reader):
+        monkeypatch.setattr(module, "MIN_UNIT_SIZE", 1 << 16)
 
 
 @pytest.fixture
@@ -286,13 +299,14 @@ def test_an_interrupted_pass_leaves_the_next_ones_threads_alone(
 
 
 @_in_its_own_thread
+@pytest.mark.usefixtures("small_units")
 @pytest.mark.parametrize("build", [_zip, _folders_7z])
 def test_an_open_after_an_interrupted_close_of_a_pass_starts_at_the_first_byte(
-    build: Callable[[], bytes],
+    build: Callable[[dict[str, bytes]], bytes],
 ) -> None:
     """The caller keeps the exception, whose traceback keeps the pass's own iterator
     alive. So nothing has cleaned up what the pass decoded ahead."""
-    data = build()
+    data = build(_SMALL_FILES)
     opens = 0
     for line in itertools.count(1):
         with open_archive(io.BytesIO(data), config=_THREADED) as reader:
@@ -313,7 +327,7 @@ def test_an_open_after_an_interrupted_close_of_a_pass_starts_at_the_first_byte(
                 contextlib.suppress(ArchiveyUsageError),
                 reader.open(member.name) as opened,
             ):
-                assert opened.read(1000) == _FILES[member.name][:1000], line
+                assert opened.read(1000) == _SMALL_FILES[member.name][:1000], line
                 opens += 1
             del kept
             own.stop()
@@ -321,14 +335,15 @@ def test_an_open_after_an_interrupted_close_of_a_pass_starts_at_the_first_byte(
 
 
 @_in_its_own_thread
+@pytest.mark.usefixtures("small_units")
 @pytest.mark.parametrize("module", ["base", "format", "threads"])
 @pytest.mark.parametrize("build", [_zip, _folders_7z])
 def test_an_interrupt_on_any_line_as_a_pass_closes_leaves_no_thread(
-    build: Callable[[], bytes], module: str
+    build: Callable[[dict[str, bytes]], bytes], module: str
 ) -> None:
     """One interrupt, anywhere in the close of a pass whose threads run. They are gone
     once the next pass begins, or once the reader is closed."""
-    data = build()
+    data = build(_SMALL_FILES)
     backend = zip_reader if build is _zip else sevenzip_reader
     where = {"base": base_reader, "format": backend, "threads": decode_ahead}[module]
     for line in itertools.count(1):
@@ -1371,7 +1386,7 @@ def test_auto_is_one_thread_for_each_cpu(
     monkeypatch: pytest.MonkeyPatch,
     cpus: int,
 ) -> None:
-    monkeypatch.setattr(base_reader, "usable_cpus", lambda: cpus)
+    monkeypatch.setattr(cpus_module, "usable_cpus", lambda: cpus)
     got = _pass(archive, ArchiveyConfig(decode_threads="auto"))
     assert {name: data for name, data, _ in got} == _FILES
     assert thread_counts == ([cpus] if cpus > 1 else [])

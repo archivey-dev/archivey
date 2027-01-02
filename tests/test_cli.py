@@ -41,7 +41,7 @@ from archivey.cli.main import _inject_default_list, _parse_cli_args, build_parse
 from archivey.cli.progress import ProgressCallback
 from archivey.diagnostics import DiagnosticSummary
 from archivey.exceptions import ArchiveyError, TruncatedError
-from archivey.internal import base_reader
+from archivey.internal import cpus as cpus_module
 from archivey.internal.member_pass import MemberPassImpl
 from archivey.internal.streams.decode_ahead import AheadUnit, DecodeAhead
 from archivey.reader import MemberPass
@@ -52,7 +52,6 @@ from archivey.types import (
     ExtractionResult,
     ExtractionStatus,
     MemberType,
-    OverwritePolicy,
 )
 from tests.conftest import case_sensitive, requires_binary
 
@@ -2463,7 +2462,7 @@ def test_hoist_single_file_named_like_wrapper_restores_wrapper_on_failure(
         assert (tmp_path / "src").read_bytes() == b"solo"
         assert (tmp_path / "src (1)").is_dir()
         assert not any((tmp_path / "src (1)").iterdir())
-        assert _report_lines(err, "files left in ") == ["files left in src (1)/"]
+        assert _report_lines(err, "files are in ") == ["files are in src"]
         return
     assert _report_lines(err, "files left in ") == ["files left in src/"]
     assert (tmp_path / "src" / "src").read_bytes() == b"solo"
@@ -2535,46 +2534,27 @@ def test_hoist_moves_a_root_stored_without_write_permission(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
-def test_hoist_merges_a_root_stored_without_write_permission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Merged into a directory that was there: the entries move out of the locked
-    root, and the existing directory keeps its own mode."""
-    monkeypatch.chdir(tmp_path)
-    _refuse_renames_as_non_root(monkeypatch)
-    (tmp_path / "pkg").mkdir(mode=0o750)
-    archive = _tar_with_locked_dirs(
-        tmp_path / "bundle.tar", ["pkg/", "pkg/a", "pkg/sub/", "pkg/sub/b"]
-    )
-    try:
-        assert main(["extract", str(archive), "--policy", "standard"]) == EXIT_OK
-        assert stat.S_IMODE((tmp_path / "pkg").stat().st_mode) == 0o750
-        assert stat.S_IMODE((tmp_path / "pkg" / "sub").stat().st_mode) == 0o555
-        assert (tmp_path / "pkg" / "sub" / "b").read_bytes() == b"x"
-        assert not (tmp_path / "bundle").exists()
-    finally:
-        _unlock(tmp_path)
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
 def test_a_failed_hoist_leaves_the_stored_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The cwd's own ``pkg`` has no owner write, so the merge cannot move ``sub``
-    into it. The hoist fails, and the directories left under the wrapper keep the
-    ``0o555`` the archive stored: the hoist opened them up only for the move."""
+    """The move out of the wrapper is refused. The root left in the wrapper keeps the
+    ``0o555`` the archive stored: the hoist opened it up only for the move."""
     monkeypatch.chdir(tmp_path)
-    _refuse_renames_as_non_root(monkeypatch)
-    (tmp_path / "pkg").mkdir(mode=0o555)
-    archive = _tar_with_locked_dirs(
-        tmp_path / "bundle.tar", ["pkg/", "pkg/sub/", "pkg/sub/b"]
-    )
+    rename = Path.rename
+
+    def refuse(self: Path, target: str | os.PathLike[str]) -> Path:
+        if self.name == "pkg":
+            assert stat.S_IMODE(self.stat().st_mode) == 0o755
+            raise PermissionError("refused")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    archive = _tar_with_locked_dirs(tmp_path / "bundle.tar", ["pkg/", "pkg/b"])
     try:
         assert main(["extract", str(archive), "--policy", "standard"]) == EXIT_FAIL
         left = tmp_path / "bundle" / "pkg"
         assert stat.S_IMODE(left.stat().st_mode) == 0o555
-        assert stat.S_IMODE((left / "sub").stat().st_mode) == 0o555
-        assert (left / "sub" / "b").read_bytes() == b"x"
+        assert (left / "b").read_bytes() == b"x"
     finally:
         _unlock(tmp_path)
 
@@ -2617,99 +2597,139 @@ def test_hoist_flattens_a_root_stored_without_write_permission(
         _unlock(tmp_path)
 
 
-def _seed_existing_root(tmp_path: Path) -> None:
-    (tmp_path / "root").mkdir()
-    (tmp_path / "root" / "keep.txt").write_bytes(b"MINE")
-    (tmp_path / "root" / "clash.txt").write_bytes(b"MINE")
-
-
-def _hoist_collision_archive(tmp_path: Path) -> Path:
-    return _tar(
-        tmp_path / "bundle.tar",
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+@pytest.mark.parametrize("overwrite", ["error", "skip", "replace", "rename"])
+@pytest.mark.parametrize("mine", ["root/clash.txt", "root/other.txt", "root"])
+@pytest.mark.parametrize("name", ["bundle.tar", "bundle.zip", "root.tar", "root.zip"])
+def test_a_root_whose_name_is_taken_lands_whole_beside_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    mine: str,
+    overwrite: str,
+    dry_run: bool,
+) -> None:
+    """Without ``-d``, nothing is merged into the operator's folder or replaces their
+    file, under any policy and whether or not a file in it clashes: the archive's root
+    takes the next free name. The dry run prints the same."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "in").mkdir()
+    make = _tar if name.endswith(".tar") else _zip
+    archive = make(
+        tmp_path / "in" / name,
         {"root/new.txt": b"NEW", "root/clash.txt": b"ARCHIVE"},
+    )
+    (tmp_path / mine).parent.mkdir(exist_ok=True)
+    (tmp_path / mine).write_bytes(b"MINE")
+    args = ["x", str(archive), "--overwrite", overwrite]
+    assert main([*args, "--dry-run"] if dry_run else args) == EXIT_OK
+    err = capsys.readouterr().err
+    assert _report_lines(err, "renamed: ") == ["renamed: root -> root (1)"]
+    would = "would move to " if dry_run else "moved to "
+    assert _report_lines(err, would) == [f"{would}root (1)/"]
+    [summary] = _summary_lines(err)
+    assert summary.endswith("2 extracted, 1 renamed, 0 skipped → root (1)/")
+    shutil.rmtree(tmp_path / "in")
+    expected = {mine: b"MINE"}
+    if not dry_run:
+        expected |= {"root (1)/new.txt": b"NEW", "root (1)/clash.txt": b"ARCHIVE"}
+    assert {n: data for n, data in _tree(tmp_path).items() if data is not None} == (
+        expected
     )
 
 
-def test_hoist_merges_like_direct_extraction_rename(
+def test_a_root_takes_the_first_free_number(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Equivalence contract: hoisting == extracting directly into cwd. Dirs merge;
-    # the colliding file gets the library's "name (1)" treatment; nothing deleted.
+    """``proj.tar`` extracted again and again: each copy of ``proj/`` is whole, and the
+    wrapper, which has a numbered name itself by then, never takes one from the root."""
     monkeypatch.chdir(tmp_path)
-    archive = _hoist_collision_archive(tmp_path)
-    _seed_existing_root(tmp_path)
-    assert main(["extract", str(archive)]) == EXIT_OK
-    root = tmp_path / "root"
-    assert (root / "keep.txt").read_bytes() == b"MINE"
-    assert (root / "clash.txt").read_bytes() == b"MINE"
-    assert (root / "clash (1).txt").read_bytes() == b"ARCHIVE"
-    assert (root / "new.txt").read_bytes() == b"NEW"
-    assert not (tmp_path / "bundle").exists()
-    assert not (tmp_path / "root (1)").exists()
+    archive = _tar(tmp_path / "proj.tar", {"proj/a": b"a"})
+    for _ in range(3):
+        assert main(["x", str(archive)]) == EXIT_OK
+    archive.unlink()
+    assert _tree(tmp_path) == {
+        name: data
+        for root in ("proj", "proj (1)", "proj (2)")
+        for name, data in ((root, None), (f"{root}/a", b"a"))
+    }
 
 
-@pytest.mark.parametrize("overwrite", ["error", "skip", "replace"])
-def test_hoist_collision_rename_does_not_settle_keeps_the_root_in_the_wrapper(
+@pytest.mark.skipif(os.name == "nt", reason="needs paths past 260 characters")
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+def test_a_taken_root_too_long_to_number_stays_in_the_new_folder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    overwrite: str,
+    dry_run: bool,
 ) -> None:
-    """The hoist is a convenience that never replaces or deletes anything in the cwd:
-    a collision under any policy but ``rename`` keeps the whole root in the wrapper,
-    with nothing moved, and the run succeeds."""
+    """``<name> (1)`` is past the filesystem's limit of 255: nothing can be moved there,
+    and the run succeeds, as the dry run says."""
     monkeypatch.chdir(tmp_path)
-    archive = _hoist_collision_archive(tmp_path)
-    _seed_existing_root(tmp_path)
-    assert main(["extract", str(archive), "--overwrite", overwrite]) == EXIT_OK
+    root = "n" * 253
+    archive = _tar(tmp_path / "x.tar", {f"{root}/a": b"a"})
+    (tmp_path / root).mkdir()
+    args = ["x", str(archive)]
+    assert main([*args, "--dry-run"] if dry_run else args) == EXIT_OK
     err = capsys.readouterr().err
-    assert _report_lines(err, "kept in ") == [
-        "kept in bundle/: root/clash.txt already exists"
+    prefix = "would keep in " if dry_run else "kept in "
+    assert _report_lines(err, prefix) == [
+        f"{prefix}x/: {root} already exists, and its name is too long to add a number to"
     ]
-    assert "Destination already exists" not in err
-    assert err.rstrip().endswith("→ bundle/")
-    assert (tmp_path / "root" / "clash.txt").read_bytes() == b"MINE"
-    # No partial merge: ``new.txt`` stays with the rest of the root.
-    assert not (tmp_path / "root" / "new.txt").exists()
-    assert (tmp_path / "bundle" / "root" / "clash.txt").read_bytes() == b"ARCHIVE"
-    assert (tmp_path / "bundle" / "root" / "new.txt").read_bytes() == b"NEW"
+    assert list((tmp_path / root).iterdir()) == []
+    if not dry_run:
+        assert (tmp_path / "x" / root / "a").read_bytes() == b"a"
 
 
-def test_hoist_never_deletes_colliding_tree_under_replace(
+@pytest.mark.skipif(os.name == "nt", reason="needs paths past 260 characters")
+def test_a_long_name_has_room_for_one_number_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Archive member "root/clash" is a FILE; on disk ./root/clash is a DIRECTORY.
-    # replace must not rmtree the directory: the root stays in the wrapper.
+    """``<name> (1)`` is exactly 255 long, so the new folder ``<name> (1)`` cannot take
+    another number while its root of that name takes its place."""
     monkeypatch.chdir(tmp_path)
-    archive = _tar(tmp_path / "bundle.tar", {"root/clash": b"ARCHIVE"})
-    (tmp_path / "root" / "clash").mkdir(parents=True)
-    (tmp_path / "root" / "clash" / "precious.txt").write_bytes(b"MINE")
-    assert main(["extract", str(archive), "--overwrite", "replace"]) == EXIT_OK
-    assert (tmp_path / "root" / "clash" / "precious.txt").read_bytes() == b"MINE"
-    assert (tmp_path / "bundle" / "root" / "clash").read_bytes() == b"ARCHIVE"
+    root = "n" * 251
+    (tmp_path / "in").mkdir()
+    archive = _tar(tmp_path / "in" / f"{root}.tar", {f"{root}/a": b"a"})
+    for _ in range(2):
+        assert main(["x", str(archive)]) == EXIT_OK
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in", root, f"{root} (1)"]
+    assert (tmp_path / f"{root} (1)" / "a").read_bytes() == b"a"
 
 
-@pytest.mark.parametrize("overwrite", ["error", "skip", "replace"])
-def test_indexed_single_root_never_replaces_the_operators_entry(
+@pytest.mark.skipif(os.name == "nt", reason="needs paths past 260 characters")
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+def test_a_taken_archive_name_too_long_to_number_gives_an_archive_folder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    overwrite: str,
+    dry_run: bool,
 ) -> None:
-    """An indexed archive whose single root's name is taken in the cwd is extracted
-    into a wrapper and hoisted, so ``replace`` cannot replace the operator's file
-    ``top`` with the archive's directory ``top/``."""
     monkeypatch.chdir(tmp_path)
-    archive = tmp_path / "one.zip"
-    with zipfile.ZipFile(archive, "w") as zf:
-        zf.writestr("top/f", b"ARCHIVE")
-    (tmp_path / "top").write_bytes(b"MINE")
-    assert main(["x", str(archive), "--overwrite", overwrite]) == EXIT_OK
+    stem = "n" * 253
+    (tmp_path / "in").mkdir()
+    archive = _tar(tmp_path / "in" / f"{stem}.a", {"a": b"a", "b": b"b"})
+    (tmp_path / stem).mkdir()
+    args = ["x", str(archive)]
+    assert main([*args, "--dry-run"] if dry_run else args) == EXIT_OK
     err = capsys.readouterr().err
-    assert _report_lines(err, "kept in ") == ["kept in one/: top already exists"]
-    assert err.rstrip().endswith("→ one/")
-    assert (tmp_path / "top").read_bytes() == b"MINE"
-    assert (tmp_path / "one" / "top" / "f").read_bytes() == b"ARCHIVE"
+    assert ("would extract" if dry_run else "extracting") + " into archive (1)/" in err
+    assert list((tmp_path / stem).iterdir()) == []
+    if not dry_run:
+        assert (tmp_path / "archive (1)" / "b").read_bytes() == b"b"
+
+
+def test_dest_dot_still_merges_into_an_existing_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    archive = _tar(tmp_path / "proj.tar", {"proj/a": b"a"})
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "mine").write_bytes(b"MINE")
+    assert main(["x", str(archive), "-d", "."]) == EXIT_OK
+    archive.unlink()
+    assert _tree(tmp_path) == {"proj": None, "proj/a": b"a", "proj/mine": b"MINE"}
 
 
 @pytest.mark.parametrize(
@@ -2737,9 +2757,12 @@ def test_indexed_single_root_rewritten_onto_the_operators_entry_is_hoisted(
     (tmp_path / mine).write_bytes(b"MINE")
     assert main(["x", str(archive), "--overwrite", overwrite, *policy]) == EXIT_OK
     err = capsys.readouterr().err
-    assert _report_lines(err, "kept in ") == [f"kept in one/: {mine} already exists"]
+    top, *rest = mine.split("/")
+    assert _report_lines(err, "moved to ") == [
+        f"moved to {top} (1){'/' if rest else ''}"
+    ]
     assert (tmp_path / mine).read_bytes() == b"MINE"
-    assert (tmp_path / "one" / mine).read_bytes() == b"ARCHIVE"
+    assert tmp_path.joinpath(f"{top} (1)", *rest).read_bytes() == b"ARCHIVE"
 
 
 @pytest.mark.parametrize("archive_name", ["foo.tar", "foo.zip"])
@@ -2847,9 +2870,9 @@ def test_indexed_lone_surrogate_root_never_replaces_the_operators_entry(
     (tmp_path / mine).write_bytes(b"MINE")
     assert main(["x", str(archive), "--overwrite", overwrite, *_REWRITE]) == EXIT_OK
     err = capsys.readouterr().err
-    assert _report_lines(err, "kept in ") == [f"kept in one/: {mine} already exists"]
+    assert _report_lines(err, "moved to ") == [f"moved to {mine} (1)"]
     assert (tmp_path / mine).read_bytes() == b"MINE"
-    assert (tmp_path / "one" / mine).read_bytes() == b"ARCHIVE"
+    assert (tmp_path / f"{mine} (1)").read_bytes() == b"ARCHIVE"
 
 
 def test_may_land_on_existing_takes_linear_time_on_a_crafted_name(
@@ -3870,77 +3893,34 @@ def _hostile_collision_archive(tmp_path: Path, name: str = "bundle.tar") -> Path
     return _tar(tmp_path / name, {f"{_HOSTILE_ROOT}/clash.txt": b"ARCHIVE"})
 
 
-@pytest.mark.parametrize(
-    "overwrite,expected",
-    [
-        (
-            "rename",
-            "renamed: rootev\\u2028il/clash.txt -> rootev\\u2028il/clash (1).txt",
-        ),
-    ],
-)
-def test_hoist_escapes_the_collisions_it_resolves(
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+def test_hoist_escapes_the_name_it_gives_a_taken_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    overwrite: str,
-    expected: str,
+    dry_run: bool,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     archive = _hostile_collision_archive(tmp_path)
-    assert main(["x", str(archive), "--overwrite", overwrite]) == EXIT_OK
+    assert main(["x", str(archive), *(["--dry-run"] if dry_run else [])]) == EXIT_OK
     err = capsys.readouterr().err
-    assert _report_lines(err, expected.split(":", 1)[0] + ":") == [expected]
-    assert "\u2028" not in err
-
-
-def test_hoist_escapes_a_collision_it_keeps_the_root_for(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Under ``error`` the hoist names the collision and the wrapper it kept."""
-    monkeypatch.chdir(tmp_path)
-    archive = _hostile_collision_archive(tmp_path, name=f"w{_SPOOF_PORTABLE_ROOT}.tar")
-    assert main(["x", str(archive), "--overwrite", "error"]) == EXIT_OK
-    err = capsys.readouterr().err
-    assert _report_lines(err, "kept in ") == [
-        "kept in wev\\u2028il/: rootev\\u2028il/clash.txt already exists"
+    assert _report_lines(err, "renamed: ") == [
+        "renamed: rootev\\u2028il -> rootev\\u2028il (1)"
     ]
     assert "\u2028" not in err
 
 
-def test_hoist_escapes_a_collision_it_stops_on(
+def test_hoist_puts_the_root_back_when_removing_the_wrapper_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A collision the check before the move did not see (the cwd changed in between)
-    still stops the hoist, which names the collision and the wrapper it left behind."""
-    from archivey.cli import hoist
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(hoist, "_first_clash", lambda *args: None)
-    archive = _hostile_collision_archive(tmp_path, name=f"w{_SPOOF_PORTABLE_ROOT}.tar")
-    assert main(["x", str(archive), "--overwrite", "error"]) == EXIT_FAIL
-    err = capsys.readouterr().err
-    assert _report_lines(err, "Destination already exists: ") == [
-        "Destination already exists: rootev\\u2028il/clash.txt"
-    ]
-    assert _report_lines(err, "hoist stopped; ") == [
-        "hoist stopped; remaining files left in wev\\u2028il/"
-    ]
-    assert "\u2028" not in err
-
-
-def test_hoist_restores_the_wrapper_when_removing_it_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Every member moved out of the aside ``w (1)``, then its removal fails. The
-    # wrapper is back under its own name, so ``files left in w/`` names a directory
-    # that exists.
+    # The root moved out of ``w``, then removing ``w`` fails. The root goes back, so
+    # ``files left in w/`` is true.
     monkeypatch.chdir(tmp_path)
     archive = _tar(tmp_path / "w.tar", {"root/a.txt": b"a"})
     real_rmdir = Path.rmdir
 
     def rmdir(self: Path) -> None:
-        if self.name == "w (1)":
+        if self.name == "w":
             raise PermissionError("refused")
         real_rmdir(self)
 
@@ -3951,36 +3931,76 @@ def test_hoist_restores_the_wrapper_when_removing_it_fails(
         "archivey: hoist failed: refused"
     ]
     assert _report_lines(err, "files left in ") == ["files left in w/"]
-    assert (tmp_path / "w").is_dir()
-    assert not (tmp_path / "w (1)").exists()
-    assert (tmp_path / "root" / "a.txt").read_bytes() == b"a"
+    assert (tmp_path / "w" / "root" / "a.txt").read_bytes() == b"a"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["w", "w.tar"]
 
 
-def test_hoist_restore_never_replaces_a_member_the_merge_renamed(
+def test_hoist_restore_never_replaces_a_renamed_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # The cwd holds a file ``foo``, so ``foo.tar`` extracts into ``foo (1)/``, which
-    # steps aside to ``foo (1) (1)/``. Under rename the merge gives the root ``foo/``
-    # the free name ``foo (1)``. When removing the aside directory fails, the restore
-    # must not rename it onto that member, and the lines name where it stays.
+    # steps aside to ``foo (1) (1)/`` and leaves that name to the root. When removing
+    # the aside directory fails and the root cannot go back either, the restore must not
+    # rename the aside directory onto the root, and the lines name where the root is.
     monkeypatch.chdir(tmp_path)
     (tmp_path / "foo").write_bytes(b"MINE")
     archive = _tar_dirs(tmp_path / "foo.tar", ["foo/"])
-    real_rmdir = Path.rmdir
+    real_rename, real_rmdir = Path.rename, Path.rmdir
+
+    def rename(self: Path, target: str | os.PathLike[str]) -> Path:
+        if Path(target).parent.name == "foo (1) (1)":
+            raise PermissionError("restore refused")
+        return real_rename(self, target)
 
     def rmdir(self: Path) -> None:
         if self.name == "foo (1) (1)":
             raise PermissionError("refused")
         real_rmdir(self)
 
+    monkeypatch.setattr(Path, "rename", rename)
     monkeypatch.setattr(Path, "rmdir", rmdir)
     assert main(["x", str(archive), "--overwrite", "rename"]) == EXIT_FAIL
     err = capsys.readouterr().err
-    assert _report_lines(err, "files left in ") == ["files left in foo (1) (1)/"]
+    assert _report_lines(err, "files are in ") == ["files are in foo (1)/"]
+    assert _report_lines(err, "files left in ") == []
     assert (tmp_path / "foo").read_bytes() == b"MINE"
-    # The member keeps its stored mtime: it was not replaced by the aside directory.
+    # The root keeps its stored mtime: it was not replaced by the aside directory.
     assert (tmp_path / "foo (1)").stat().st_mtime == 0
     assert not any((tmp_path / "foo (1) (1)").iterdir())
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_root_that_cannot_go_back_is_named_where_it_landed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    taken: bool,
+) -> None:
+    """``bundle/`` cannot be removed, nor the root put back into it: every line names
+    the root, not the empty folder."""
+    monkeypatch.chdir(tmp_path)
+    archive = _tar(tmp_path / "bundle.tar", {"proj/a.txt": b"a"})
+    if taken:
+        (tmp_path / "proj").mkdir()
+    real_rename = Path.rename
+
+    def rename(self: Path, target: str | os.PathLike[str]) -> Path:
+        if Path(target).parent.name == "bundle":
+            raise PermissionError("restore refused")
+        return real_rename(self, target)
+
+    def rmdir(self: Path) -> None:
+        raise PermissionError("refused")
+
+    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr(Path, "rmdir", rmdir)
+    assert main(["x", str(archive)]) == EXIT_FAIL
+    err = capsys.readouterr().err
+    root = "proj (1)" if taken else "proj"
+    assert _report_lines(err, "files are in ") == [f"files are in {root}/"]
+    [summary] = _summary_lines(err)
+    assert summary.endswith(f"{int(taken)} renamed, 0 skipped → {root}/")
+    assert (tmp_path / root / "a.txt").read_bytes() == b"a"
 
 
 def test_hoist_escapes_the_wrapper_when_the_move_fails(
@@ -3992,7 +4012,7 @@ def test_hoist_escapes_the_wrapper_when_the_move_fails(
         raise PermissionError("refused")
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(hoist, "_merge_move", refuse)
+    monkeypatch.setattr(hoist, "_rename", refuse)
     archive = _tar(tmp_path / f"w{_SPOOF_PORTABLE_ROOT}.tar", {"root/a.txt": b"a"})
     assert main(["x", str(archive)]) == EXIT_FAIL
     err = capsys.readouterr().err
@@ -4003,21 +4023,17 @@ def test_hoist_escapes_the_wrapper_when_the_move_fails(
     assert "\u2028" not in err
 
 
-@pytest.mark.parametrize("name", ["bundle.tar", "top.tar"], ids=["merge", "in-place"])
 def test_a_failed_hoist_names_the_file_where_it_is(
-    name: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The new folder has another name during the move. The error, in the line and in
+    """The new folder has another name while its root takes its place. The error, in the line and in
     ``--json``, names the file under the name the folder has at the end."""
     from archivey.cli import hoist
 
     monkeypatch.chdir(tmp_path)
-    if name == "bundle.tar":
-        (tmp_path / "top" / "sub").mkdir(parents=True)
-    archive = _tar(tmp_path / name, {"top/sub/b.txt": b"b"})
+    archive = _tar(tmp_path / "top.tar", {"top/sub/b.txt": b"b"})
     real_rename = hoist._rename
     refused: list[Path] = []
 
@@ -4097,22 +4113,25 @@ def test_summary_names_the_free_name_a_rename_chose_for_an_indexed_archive(
     assert _summary_lines(err)[0].endswith(f"→ {landed}")
 
 
-def test_hoist_keeps_a_file_root_in_the_wrapper_under_skip(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("overwrite", ["error", "skip", "replace"])
+def test_hoist_gives_a_file_root_a_free_name_under_every_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    overwrite: str,
 ) -> None:
-    """Under ``skip`` the hoist discards nothing: the archive's ``a.txt`` stays in the
-    wrapper beside the operator's, and no ``moved to`` line names the operator's
-    file."""
+    """The hoist discards nothing: the archive's ``a.txt`` lands beside the operator's,
+    and the ``moved to`` line does not name the operator's file."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "a.txt").write_bytes(b"MINE")
     archive = _tar(tmp_path / "bundle.tar", {"a.txt": b"ARCHIVE"})
-    assert main(["x", str(archive), "--overwrite", "skip"]) == EXIT_OK
+    assert main(["x", str(archive), "--overwrite", overwrite]) == EXIT_OK
     err = capsys.readouterr().err
     assert (tmp_path / "a.txt").read_bytes() == b"MINE"
-    assert (tmp_path / "bundle" / "a.txt").read_bytes() == b"ARCHIVE"
-    assert _report_lines(err, "kept in ") == ["kept in bundle/: a.txt already exists"]
-    assert _report_lines(err, "moved to ") == []
-    assert _summary_lines(err) == ["1 extracted, 0 renamed, 0 skipped → bundle/"]
+    assert (tmp_path / "a (1).txt").read_bytes() == b"ARCHIVE"
+    assert not (tmp_path / "bundle").exists()
+    assert _report_lines(err, "moved to ") == ["moved to a (1).txt"]
+    assert _summary_lines(err) == ["1 extracted, 1 renamed, 0 skipped → a (1).txt"]
 
 
 def test_hoist_does_not_mark_a_file_root_as_a_directory(
@@ -4198,8 +4217,9 @@ def _as_direct(hoist_err: str) -> list[str]:
     """The hoist's stderr lines as ``-d .`` would print them, sorted: without the lines
     about the wrapper.
 
-    Sorted because the order differs: the merge prints its own lines while it moves,
-    before the per-member lines, and ``-d .`` prints every line in member order. Pass
+    Sorted because the order differs: the hoist prints its own line when it moves the
+    root, before the per-member lines, and ``-d .`` prints every line in member order.
+    Pass
     ``-d .``'s stderr through it too."""
     return sorted(
         ln for ln in hoist_err.split("\n") if ln and not ln.startswith(_HOIST_ONLY)
@@ -4271,18 +4291,6 @@ def test_hoist_reports_member_paths_where_they_landed(
 @pytest.mark.parametrize(
     ("archive_name", "entries", "mine", "args"),
     [
-        (
-            "t.tar",
-            {"top/": b"", "top/c\x02": b"ARCHIVE"},
-            {"top/c%02": b"MINE"},
-            _REWRITE,
-        ),
-        (
-            "t3.tar",
-            {"top/": b"", "top/a\x01": b"A", "top/c\x02": b"ARCHIVE"},
-            {"top/c%02": b"MINE"},
-            _REWRITE,
-        ),
         ("c.tar", {"c\x02": b"ARCHIVE"}, {"c%02": b"MINE"}, _REWRITE),
         ("c.tar", {"c\x02": b"ARCHIVE"}, {"c%02": b"MINE"}, ("-v", *_REWRITE)),
         (
@@ -4293,14 +4301,12 @@ def test_hoist_reports_member_paths_where_they_landed(
         ),
     ],
     ids=[
-        "collision-inside-root",
-        "collision-inside-root-after-another-line",
         "collision-at-root",
         "collision-at-root-verbose",
         "collision-at-rerooted-root",
     ],
 )
-def test_hoist_reports_what_the_merge_renamed(
+def test_hoist_reports_a_renamed_root_as_a_direct_extraction_does(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -4309,144 +4315,15 @@ def test_hoist_reports_what_the_merge_renamed(
     mine: dict[str, bytes],
     args: tuple[str, ...],
 ) -> None:
-    """A member whose rewritten name collides with the operator's file while the
-    hoist merges under ``rename``: the layout and the per-member lines are those of
-    ``-d .``. The line names ``c%02 (1)``, where the member is; it used to name
-    ``c%02``.
+    """A file root whose rewritten name is the operator's file: the layout and the
+    per-member lines are those of ``-d .`` under ``rename``. The line names
+    ``c%02 (1)``, where the member is; it used to name ``c%02``.
     """
     (hoisted, hoist_err), (direct, direct_err) = _hoist_and_direct(
         tmp_path, monkeypatch, capsys, archive_name, entries, mine, "rename", args
     )
     assert hoisted == direct
     assert _as_direct(hoist_err) == _as_direct(direct_err)
-    if archive_name == "t3.tar":
-        # The merge comes first: the merge's own line, then the per-member ones.
-        lines = hoist_err.split("\n")
-        rewritten = [
-            i for i, ln in enumerate(lines) if ln.startswith("name rewritten: ")
-        ]
-        assert len(rewritten) == 2
-        assert lines.index("renamed: top/c%02 -> top/c%02 (1)") < min(rewritten)
-
-
-def test_hoist_reports_an_existing_directory_keeping_its_mode(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The archive's ``top/`` (0755) merges into the operator's ``top/`` (0700): the
-    operator's keeps its mode, and the hoist says so with the line ``-d .`` prints.
-
-    Only the library printed it, and after a hoist the library never meets the
-    operator's directory: the merge does.
-
-    On Windows a mode is only the read-only attribute, and 0700 is as writable as
-    0755, so the operator's directory there is a read-only one (0500, shown as 0555)."""
-    mine_mode, shown = (0o500, 0o555) if os.name == "nt" else (0o700, 0o700)
-    (hoisted, hoist_err), (direct, direct_err) = _hoist_and_direct(
-        tmp_path,
-        monkeypatch,
-        capsys,
-        "t.tar",
-        {"top/": b"", "top/a.txt": b"ARCHIVE"},
-        {"top/m": b"MINE"},
-        mine_modes={"top": mine_mode},
-    )
-    assert hoisted == direct
-    line = f"kept existing directory's mode {shown:04o}: top"
-    assert _report_lines(direct_err, "kept ") == [line]
-    assert _report_lines(hoist_err, "kept ") == [line]
-    assert _as_direct(hoist_err) == _as_direct(direct_err)
-    for how in ("hoist", "direct"):
-        assert (tmp_path / "rename" / how / "top").stat().st_mode & 0o777 == shown
-
-
-@pytest.mark.skipif(os.name == "nt", reason="simulates Windows modes with chmod")
-@pytest.mark.parametrize(
-    ("mine_mode", "member_mode", "kept"),
-    [
-        (0o700, 0o755, None),
-        (0o500, 0o755, 0o555),
-        (0o700, 0o555, 0o777),
-        (0o500, 0o555, None),
-    ],
-    ids=["both-writable", "mine-read-only", "member-read-only", "both-read-only"],
-)
-def test_hoist_and_direct_agree_on_a_kept_mode_under_windows_modes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    mine_mode: int,
-    member_mode: int,
-    kept: int | None,
-) -> None:
-    """Simulated on POSIX: on Windows a directory's mode is only its read-only
-    attribute, which ``os.stat`` shows as ``0o777`` or ``0o555``. The hoist compares
-    the mode extraction gave the archive's ``top/``; ``-d .`` compares the member's
-    mode as Windows stores it. Both print the line exactly when the read-only
-    attribute differs, and with the same mode. STANDARD keeps a directory's stored
-    mode; STRICT would make every one 0755."""
-    from archivey.internal import extraction
-
-    real_chmod = os.chmod
-
-    def windows_chmod(path, mode, *args, **kwargs):  # type: ignore[no-untyped-def]
-        st = os.stat(path, dir_fd=kwargs.get("dir_fd"))
-        if stat.S_ISDIR(st.st_mode):
-            mode = 0o777 if mode & stat.S_IWUSR else 0o555
-        real_chmod(path, mode, *args, **kwargs)
-
-    monkeypatch.setattr(extraction, "_WINDOWS", True)
-    monkeypatch.setattr(os, "chmod", windows_chmod)
-    (hoisted, hoist_err), (direct, direct_err) = _hoist_and_direct(
-        tmp_path,
-        monkeypatch,
-        capsys,
-        "t.tar",
-        {"top/": b""},
-        {"top/m": b"MINE"},
-        args=("--policy", "standard"),
-        mine_modes={"top": mine_mode},
-        dir_mode=member_mode,
-    )
-    assert hoisted == direct
-    lines = [] if kept is None else [f"kept existing directory's mode {kept:04o}: top"]
-    assert _report_lines(direct_err, "kept ") == lines
-    assert _report_lines(hoist_err, "kept ") == lines
-    assert _as_direct(hoist_err) == _as_direct(direct_err)
-    shown = 0o777 if mine_mode & stat.S_IWUSR else 0o555
-    for how in ("hoist", "direct"):
-        assert (tmp_path / "rename" / how / "top").stat().st_mode & 0o777 == shown
-
-
-def test_stopped_hoist_names_members_left_in_the_wrapper(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """When the cwd changes after the check, the hoist stops at the operator's
-    ``c%02`` under ``--overwrite error`` and leaves the member in the wrapper: its
-    line names ``c/c%02``, where it is, not the operator's ``c%02``."""
-    from archivey.cli import hoist
-
-    monkeypatch.setattr(hoist, "_first_clash", lambda *args: None)
-    archive = tmp_path / "c.tar"
-    with tarfile.open(archive, "w") as tf:
-        info = tarfile.TarInfo("c\x02")
-        info.size = 7
-        tf.addfile(info, io.BytesIO(b"ARCHIVE"))
-    cwd = tmp_path / "cwd"
-    cwd.mkdir()
-    (cwd / "c%02").write_bytes(b"MINE")
-    monkeypatch.chdir(cwd)
-    assert main(["x", str(archive), "--overwrite", "error", *_REWRITE]) == EXIT_FAIL
-    err = capsys.readouterr().err
-    assert "hoist stopped; remaining files left in c/" in err
-    assert _report_lines(err, "name rewritten: ") == [
-        "name rewritten: c\\x02 -> c/c%02"
-    ]
-    assert (cwd / "c" / "c%02").read_bytes() == b"ARCHIVE"
-    assert (cwd / "c%02").read_bytes() == b"MINE"
 
 
 def test_in_place_hoist_failing_leaves_the_root_in_the_wrapper(
@@ -4467,9 +4344,7 @@ def test_in_place_hoist_failing_leaves_the_root_in_the_wrapper(
 
     monkeypatch.setattr(hoist, "_rename", rename_fails)
     err = io.StringIO()
-    result = hoist.maybe_hoist_single_root(
-        Path("s"), overwrite=OverwritePolicy.RENAME, err=err
-    )
+    result = hoist.maybe_hoist_single_root(Path("s"), err=err)
     assert not result.ok
     assert "files left in s/" in err.getvalue()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["s"]
@@ -5037,61 +4912,6 @@ def test_hoist_runs_when_a_directory_has_the_wrapper_name(
         assert (tmp_path / "root" / "a.txt").read_bytes() == b"x"
 
 
-@pytest.mark.parametrize(
-    ("overwrite", "code", "expected", "leftover"),
-    [
-        # A colliding file keeps the whole root in the new wrapper; nothing moves.
-        *(
-            (
-                overwrite,
-                EXIT_OK,
-                {"src/a.txt": b"mine-a", "src/c.txt": b"mine-c"},
-                {"src (1)/src/a.txt": b"new-a", "src (1)/src/b.txt": b"new-b"},
-            )
-            for overwrite in ("error", "replace", "skip")
-        ),
-        (
-            "rename",
-            EXIT_OK,
-            {
-                "src/a.txt": b"mine-a",
-                "src/a (1).txt": b"new-a",
-                "src/b.txt": b"new-b",
-                "src/c.txt": b"mine-c",
-            },
-            {},
-        ),
-    ],
-)
-def test_hoist_merges_root_named_like_stem_into_existing_directory(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    overwrite: str,
-    code: int,
-    expected: dict[str, bytes],
-    leftover: dict[str, bytes],
-) -> None:
-    # src.tar holding src/, with ./src taken: the wrapper is "src (1)/", the sole
-    # root no longer shares its name, so it is merged into ./src under the policy
-    # instead of flattened in place.
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "a.txt").write_bytes(b"mine-a")
-    (tmp_path / "src" / "c.txt").write_bytes(b"mine-c")
-    archive = _tar(tmp_path / "src.tar", {"src/a.txt": b"new-a", "src/b.txt": b"new-b"})
-    assert main(["x", "--overwrite", overwrite, str(archive)]) == code
-    assert "into src (1)/" in capsys.readouterr().err
-    found = {
-        p.relative_to(tmp_path).as_posix(): p.read_bytes()
-        for p in tmp_path.rglob("*")
-        if p.is_file() and p != archive
-    }
-    assert found == {**expected, **leftover}
-    if not leftover:
-        assert not (tmp_path / "src (1)").exists()
-
-
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize("overwrite", ["rename", "replace", "error", "skip"])
 @pytest.mark.parametrize("root", ["foo (1)", "FOO (1)"])
@@ -5103,9 +4923,8 @@ def test_hoist_moves_a_root_named_like_the_wrappers_aside_name(
     overwrite: str,
     dry_run: bool,
 ) -> None:
-    # foo.tar holding "foo (1)/": the wrapper is foo/, and the hoist steps it aside
-    # before the merge. The aside directory must not be the root's destination, or
-    # the root merges into the wrapper itself and loses a path component.
+    # foo.tar holding "foo (1)/": the root is stored under the name the wrapper foo/
+    # would step aside to. It lands under that name, whole.
     # "FOO (1)" is that same entry only on a case-insensitive filesystem: the case
     # runs everywhere, but only macOS and Windows runs can fail it.
     monkeypatch.chdir(tmp_path)
@@ -5144,9 +4963,8 @@ def test_hoist_moves_a_root_named_like_the_wrapper_but_for_case(
     # the wrapper is file/ or plain/, and the root keeps its own spelling, as a
     # direct extraction writes it. On a case-insensitive filesystem ./FILE is the
     # wrapper itself, which is no collision with the operator's data. Runs
-    # everywhere. macOS can fail it through the clash check. Windows can fail it
-    # through the clash check too, and through the in-place test, where paths
-    # compare equal across case (PLAIN/ then lands at ./plain/). Linux cannot,
+    # everywhere. macOS and Windows can fail it: the root would be renamed away from
+    # its own wrapper, or land at ./plain/. Linux cannot,
     # because the names differ.
     monkeypatch.chdir(tmp_path)
     archive = _tar(tmp_path / f"{stem}.tar", {member: b"x"})
@@ -5180,87 +4998,6 @@ def _tar_root_with_file(path: Path, *, explicit_root: bool) -> Path:
         info.size = 7
         tf.addfile(info, io.BytesIO(b"ARCHIVE"))
     return path
-
-
-@pytest.mark.parametrize("dry_run", [False, True])
-@pytest.mark.parametrize("explicit_root", [False, True], ids=["implied", "stored"])
-@pytest.mark.parametrize("overwrite", ["error", "skip", "replace", "rename"])
-def test_hoist_keeps_the_root_when_the_operators_file_has_its_name(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    overwrite: str,
-    explicit_root: bool,
-    dry_run: bool,
-) -> None:
-    """``foo.tar`` holding ``foo/x.txt``, with the operator's file ``foo``: no policy
-    but ``rename`` can merge a directory into a file without deleting it, so the root
-    stays in the wrapper ``foo (1)/`` and the run succeeds. ``rename`` moves the root
-    to ``foo (1)``, as before. The dry run says the same."""
-    cwd = tmp_path / "cwd"
-    cwd.mkdir()
-    monkeypatch.chdir(cwd)
-    archive = _tar_root_with_file(tmp_path / "foo.tar", explicit_root=explicit_root)
-    (cwd / "foo").write_bytes(b"MINE")
-    args = ["x", "--overwrite", overwrite, str(archive)]
-    args += ["--dry-run"] if dry_run else []
-    assert main(args) == EXIT_OK
-    err = capsys.readouterr().err
-    assert "into foo (1)/" in err
-    if overwrite == "rename":
-        assert _report_lines(err, "would keep in " if dry_run else "kept in ") == []
-        if not dry_run:
-            assert (cwd / "foo (1)" / "x.txt").read_bytes() == b"ARCHIVE"
-    else:
-        prefix = "would keep in " if dry_run else "kept in "
-        assert _report_lines(err, prefix) == [f"{prefix}foo (1)/: foo already exists"]
-        assert err.rstrip().endswith("→ foo (1)/")
-        if not dry_run:
-            assert (cwd / "foo (1)" / "foo" / "x.txt").read_bytes() == b"ARCHIVE"
-    assert (cwd / "foo").read_bytes() == b"MINE"
-    if dry_run:
-        assert sorted(p.name for p in cwd.iterdir()) == ["foo"]
-
-
-@pytest.mark.parametrize("dry_run", [False, True])
-def test_hoist_keeps_the_root_on_a_deep_clash_under_error(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    dry_run: bool,
-) -> None:
-    """A clash deep inside the operator's ``src/`` keeps the whole root in the
-    wrapper under ``error``: nothing moves, not even the members that would not
-    clash, and the run succeeds. The dry run predicts the same."""
-    cwd = tmp_path / "cwd"
-    cwd.mkdir()
-    monkeypatch.chdir(cwd)
-    (cwd / "src" / "lib").mkdir(parents=True)
-    (cwd / "src" / "lib" / "x.txt").write_bytes(b"MINE")
-    archive = _tar(
-        tmp_path / "pkg.tar",
-        {"src/a.txt": b"new-a", "src/lib/x.txt": b"new-x", "src/z.txt": b"new-z"},
-    )
-    args = ["x", "--overwrite", "error", str(archive)]
-    args += ["--dry-run"] if dry_run else []
-    assert main(args) == EXIT_OK
-    err = capsys.readouterr().err
-    prefix = "would keep in " if dry_run else "kept in "
-    assert _report_lines(err, prefix) == [f"{prefix}pkg/: src/lib/x.txt already exists"]
-    assert err.rstrip().endswith("→ pkg/")
-    found = {
-        p.relative_to(cwd).as_posix(): p.read_bytes()
-        for p in cwd.rglob("*")
-        if p.is_file()
-    }
-    expected = {"src/lib/x.txt": b"MINE"}
-    if not dry_run:
-        expected |= {
-            "pkg/src/a.txt": b"new-a",
-            "pkg/src/lib/x.txt": b"new-x",
-            "pkg/src/z.txt": b"new-z",
-        }
-    assert found == expected
 
 
 def test_extract_dot_dot_stem_writes_under_cwd(
@@ -5465,7 +5202,7 @@ def test_test_verb_skips_every_readable_symlink_alike(
 def test_commands_that_read_everything_decode_on_threads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str, extra: list[str]
 ) -> None:
-    monkeypatch.setattr(base_reader, "usable_cpus", lambda: 2)
+    monkeypatch.setattr(cpus_module, "usable_cpus", lambda: 2)
     counts: list[int] = []
     init = DecodeAhead.__init__
 
@@ -5679,7 +5416,7 @@ def test_indexed_lone_symlink_root_still_lands_in_the_cwd(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
 @pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "real"])
-def test_hoist_does_not_merge_a_tree_with_a_symlink_into_an_existing_directory(
+def test_a_link_never_resolves_through_the_operators_folder_of_the_same_name(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -5687,9 +5424,7 @@ def test_hoist_does_not_merge_a_tree_with_a_symlink_into_an_existing_directory(
 ) -> None:
     """``top/l -> e`` passes in the wrapper, where ``e`` does not exist. Merged into
     the operator's ``top/``, which holds ``e -> <outside>``, it would resolve outside
-    the cwd. The hoist keeps the tree in the wrapper instead, and a dry run says so."""
-    import tarfile
-
+    the cwd. The root lands in ``top (1)/`` instead, where ``e`` still does not exist."""
     work = tmp_path / "work"
     outside = tmp_path / "outside"
     work.mkdir()
@@ -5706,21 +5441,15 @@ def test_hoist_does_not_merge_a_tree_with_a_symlink_into_an_existing_directory(
         info.type = tarfile.SYMTYPE
         info.linkname = "e"
         tf.addfile(info)
-        info = tarfile.TarInfo("top/readme")
-        info.size = 2
-        tf.addfile(info, io.BytesIO(b"hi"))
     args = ["x", str(archive)] + (["--dry-run"] if dry_run else [])
     assert main(args) == EXIT_OK
     err = capsys.readouterr().err
-    prefix = "would keep in " if dry_run else "kept in "
-    reason = (
-        "it holds a symlink, and merging it into the existing top/ "
-        "could make the link point through entries the archive did not make"
-    )
-    assert _report_lines(err, prefix) == [f"{prefix}pkg/: {reason}"]
-    assert not os.path.lexists(work / "top" / "l")
+    prefix = "would move to " if dry_run else "moved to "
+    assert _report_lines(err, prefix) == [f"{prefix}top (1)/"]
+    assert os.listdir(work / "top") == ["e"]
     if not dry_run:
-        assert os.readlink(work / "pkg" / "top" / "l") == "e"
+        assert os.readlink(work / "top (1)" / "l") == "e"
+        assert not (work / "top (1)" / "l").exists()
 
 
 # --- test: errors the pass and the link check catch (S79-A22) -------------------------

@@ -95,7 +95,7 @@ from tests.atheris_fuzz.speedups import (
     speedups_seeds,
 )
 from tests.detection_cost_util import within_budget
-from tests.streams_util import NonSeekableBytesIO, open_mode
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe, open_mode
 
 # 64 MiB, not the 2 GiB default. A mutated 7z or ZIP can declare a dictionary of
 # that default, and the read below would reserve it. Real seeds in this harness
@@ -613,7 +613,7 @@ def _open_sampled(
     format: ArchiveFormat | None = None,
 ) -> None:
     try:
-        with open_archive(
+        with open_archive_or_pipe(
             source,
             format=format,
             **open_mode(source, streaming=streaming),

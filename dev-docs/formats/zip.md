@@ -461,12 +461,12 @@ called by `CentralDirectoryWalk.members_and_entries`), with no `CentralEntry` be
 It does so only where it corrects nothing: another record or the directory's end
 follows, the offset is not below the data of the entries before it, and the archive has
 no parts and no compressed size that may have wrapped. Any other entry goes through
-`_to_member`, and so does every entry of a salvage listing. The listing registers plain
-members in runs of up to 256 (`BaseArchiveReader._register_run`), or one by one when the
-directory is out of data order. The short path reports nothing. A run with a repeated
-name, or close to a listing limit, is registered member by member.
+`ZipMembers.from_entry`, and so does every entry of a salvage listing. The listing
+registers plain members in runs of up to 256 (`BaseArchiveReader._register_run`), or one
+by one when the directory is out of data order. The short path reports nothing. A run
+with a repeated name, or close to a listing limit, is registered member by member.
 `tests/test_zip_plain_entries.py` compares both paths over every field, so a new field
-or report added to `_to_member` for plain entries fails there.
+or report added to `from_entry` for plain entries fails there.
 
 #### How the walk applies the directory rules
 
@@ -1209,8 +1209,8 @@ in [`topics/salvage.md`](../topics/salvage.md).
 
 With `ArchiveyConfig(salvage=SalvageLimits())` the reader works out which bytes the
 listed members, the directory and the end records take, and searches the rest for local
-headers (`zip/salvage.py`; the claims are `ZipReader._entry_claim` and
-`_walked_claims`). The default already lists what the directory holds, and with no
+headers (`zip/salvage.py`; the claims are `UnclaimedSearch._entry_claim`
+and `_walked_claims`). The default already lists what the directory holds, and with no
 usable directory what a walk over the local headers reaches (§2.2), so the search adds
 only:
 
@@ -1523,7 +1523,7 @@ ours.
 | From a pipe, a member's `type`, `mode`, owner, comment, link target and `is_current` raise `ArchiveyUsageError` until the directory has been read, and are then filled in on the same object. `extract_all()` raises `StreamNotSeekableError` | **format** | The index is at the end (§1), and only it says which members are links, what their permissions are, and which copy of a name is current (§6) |
 | From a pipe, a directory that leaves out, renames or contradicts a member already handed out ends the pass with `CorruptionError`, and the fields stay unknown. The names, methods, encryption, CRC-32 and sizes are compared. Strong encryption in one header only is a contradiction too, although a file read of a member that only its local header marks so goes by the directory and reads. A size must be the same number, except in the entries of macOS Archive Utility, which keep its low 32 bits (§2.2, Size rules). The times are not compared: those of the directory replace them, since honest writers put more of them in one header than in the other. A file read goes by the directory and reports the difference | **archivey** | The caller has already used what the local headers said, so a corrected listing would hide it |
 | From a pipe, of several passwords the first that passes the member's quick check is used; a member with its sizes after the data is refused when read if it is WinZip AES, PPMd, Shrink, Reduce or Implode, or LZMA without its end-marker flag | **archivey** | Each needs the data twice, or its size first |
-| From a pipe, a Windows link has its `link_target` and `is_junction` once the directory has been read, and a member that only the attribute bit calls a link becomes a file, as in a file read, whether or not the caller read its data. An encrypted member, or one with its sizes in front in a method other than Stored and Deflate, needs the caller to have read it to its end; so does a deflated one under `use_rapidgzip=ON` or isolated decoders. Without that, or with damaged data, a link has no target, and nothing reports it. One whose data is past `max_ratio` has none either, and is reported as `target_over_ratio_limit`. If its sizes come after its data, it has to be decoded to find its end, so it raises instead: from the caller's read, or from the pass if nobody read it. A Unix symlink has no `link_target` | **archivey** | Every member's data is checked as it passes for a reparse buffer, which names its kind and length in its first 8 bytes, and only what can be one is kept, within `max_metadata_bytes` (maintainer, 2026-12-31). A member nobody reads is not decrypted for this, which could ask for a password, nor opened with a slower decoder, which made a pass over small bzip2 members about four times as long. Nothing tells a Unix target from a small text file |
+| From a pipe, a link has its `link_target` (and a Windows one its `is_junction`) once the directory has been read, and a member that only the attribute bit calls a link becomes a file, as in a file read, whether or not the caller read its data. An encrypted member, or one with its sizes in front in a method other than Stored and Deflate, needs the caller to have read it to its end; so does a deflated one under `use_rapidgzip=ON` or isolated decoders. Without that, or with damaged data, a link has no target, and nothing reports it. One with PKWARE strong encryption is reported as `target_data_encrypted`, as in a file read, whether or not it was read. One whose data is past `max_ratio` has none either, and is reported as `target_over_ratio_limit`. If its sizes come after its data, it has to be decoded to find its end, so it raises instead: from the caller's read, or from the pass if nobody read it. A Unix symlink has no target either when the target holds a line break or a NUL; that one is reported as `target_not_kept`. A Unix target dropped for the bound on kept text raises `ResourceLimitError` when the directory is read | **archivey** | Every member's data is checked as it passes for a reparse buffer, which names its kind and length in its first 8 bytes, and only what can be one is kept, within `max_metadata_bytes` (maintainer, 2026-12-31). Nothing tells a Unix target from a small text file, so any member of up to 4096 bytes in one line is kept too (maintainer, 2026-12-31): under 1% of about 150,000 files on a Linux machine. That text is mostly file content, so it is not charged to the listing's budget, which would refuse an archive of many small files. Its bound is a quarter of `max_metadata_bytes` on top, past which the longest are dropped; at the default limits every one of up to 64 bytes stays. A dropped file costs nothing, but a dropped target ends the pass with an error: only large archives reach the bound, so a target that was merely missing would not show in tests (maintainer, 2027-01-01). A member nobody reads is not decrypted for this, which could ask for a password, nor opened with a slower decoder, which made a pass over small bzip2 members about four times as long. |
 | From a pipe, a compressed, unencrypted bit-3 member is decoded to its end even when nobody reads it. When the decoder does not end where the descriptor was found, or cannot run, the pass ends with an error and no later member is handed out | **archivey** | Content that DEFLATE stores as it is can hold a descriptor that fits and a whole member after it. Taken on the descriptor alone, an honest archive would hand out the planted member. A file read fails the damaged member alone |
 | From a pipe, a STORED bit-3 member's content can still plant a member: the loop hands it out, and the pass then ends with `CorruptionError` | **format** | Such a member has no decoder, and its CRC-32 can be planted with the rest, so only the directory tells the two ends apart |
 | A name whose UTF-8 flag is set over bytes that are not UTF-8 decodes as an unflagged name, with `MEMBER_NAME_FALLBACK_ENCODING` and `MEMBER_NAME_ENCODING_MISMATCH` | **archivey** | The bytes refute the flag, so it cannot be honoured; reading the name as unflagged keeps every other member and the name itself, where refusing cost at least the rest of the listing. The context's `fallback_encoding` is the codec used (§2.2). `DiagnosticPolicy.STRICT` refuses it through `MEMBER_NAME_ENCODING_MISMATCH`: the header contradicts itself, and no writer is known to make the shape (davi, 2026-11-27) |
@@ -1696,15 +1696,17 @@ fixture would skip on every machine that matters and prove nothing about the ref
   encryption · §8 splitting and spanning · Appendix D CP437
 - Specs: [`member-streams.md`](../topics/member-streams.md) ·
   [`topics/detection.md`](../topics/detection.md)
-- Code: `internal/backends/zip/reader.py` · `internal/backends/zip/local_walk.py` (the
-  walk over the local headers) · `internal/backends/zip/detect.py` ·
-  `internal/backends/zip/zipcrypto.py` · `internal/backends/zip/aes.py` ·
-  `internal/backends/zip/local_headers.py` (overlap guard bounds, local-header
-  confirmation, members listed from local headers) · `internal/backends/zip/extras.py`
-  (extra fields: times, owner, Unicode fields) · `internal/backends/zip/methods.py`
-  (method tables, flag bits) · `internal/backends/zip/passwords.py` (which members are
-  encrypted, the password ladder's plans) · `internal/volumes.py` (numbered-part
-  discovery and joining, shared with 7z)
+- Code: `internal/backends/zip/reader.py` · `internal/backends/zip/members.py` (an entry
+  or a local header as a member) · `internal/backends/zip/salvage.py` ·
+  `internal/backends/zip/local_walk.py` (the walk over the local headers) ·
+  `internal/backends/zip/detect.py` · `internal/backends/zip/zipcrypto.py` ·
+  `internal/backends/zip/aes.py` · `internal/backends/zip/local_headers.py` (overlap
+  guard bounds, local-header confirmation, members listed from local headers) ·
+  `internal/backends/zip/extras.py` (extra fields: times, owner, Unicode fields) ·
+  `internal/backends/zip/methods.py` (method tables, flag bits) ·
+  `internal/backends/zip/passwords.py` (which members are encrypted, the password
+  ladder's plans) · `internal/volumes.py` (numbered-part discovery and joining, shared
+  with 7z)
 - Investigations: [`archive-format-detection-algorithm.md`](../investigations/archive-format-detection-algorithm.md)
   (tail-tier design, corpus counts) ·
   [`rar-corpus-sweep-diagnosis.md`](../investigations/rar-corpus-sweep-diagnosis.md)
