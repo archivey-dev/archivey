@@ -577,14 +577,21 @@ _CRYPTO_ENTRIES = {
             "open_winzip_aes_member",
             "WinZipAesDecryptStream",
             "_HeaderDecryptStream",
-            # RAR header decryption reaches the cipher through the parser.
+            # RAR header decryption reaches the cipher through the parser, which takes
+            # the policy in its options.
+            "RarParseOptions",
+        ),
+        "excluded",
+    ),
+    **dict.fromkeys(
+        (
             "parse_rar_archive",
             "parse_rar_volumes",
             "_parse_rar_volume",
             "_parse_rar3",
             "_parse_rar5",
         ),
-        "excluded",
+        "options",
     ),
     # A 7z folder's AES stage takes the policy from its ``StreamConfig``.
     **dict.fromkeys(

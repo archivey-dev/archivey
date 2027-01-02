@@ -21,7 +21,7 @@ from archivey_compressors.lz4_codec import (
     LEGACY_MAGIC,
 )
 
-from archivey import ArchiveFormat, detect_format, open_archive
+from archivey import ArchiveFormat, detect_format, open_archive, open_pipe
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, TruncatedError
 from tests import moved_formats
@@ -80,7 +80,7 @@ def test_named_file_and_non_seekable_source(tmp_path: Path) -> None:
     with open_archive(path) as ar:
         assert ar.members()[0].name == "vmlinux"
         assert ar.read(ar.members()[0]) == data
-    with open_archive(NonSeekableBytesIO(_legacy(data)), pipe=True) as ar:
+    with open_pipe(NonSeekableBytesIO(_legacy(data))) as ar:
         for _member, stream in ar.stream_members():
             assert stream is not None
             assert stream.read() == data

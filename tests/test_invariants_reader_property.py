@@ -57,7 +57,7 @@ from archivey.exceptions import (
     EncryptionError,
 )
 from tests.memory_util import heap_frozen
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 
 # ---------------------------------------------------------------------------
 # Archives: a spec, the bytes the standard library writes for it, and a damage
@@ -278,7 +278,7 @@ def _by_pass(source: Any, fmt: str, **kwargs: Any) -> list[Event]:
     """``stream_members()``: one forward pass, member bytes read as they come."""
     events: list[Event] = []
     try:
-        with open_archive(source, format=fmt, **kwargs) as reader:
+        with open_archive_or_pipe(source, format=fmt, **kwargs) as reader:
             for member, stream in reader.stream_members():
                 body = None if stream is None else _drain(stream)
                 events.append((member.name, member.type.name, body))

@@ -13,7 +13,10 @@ from pathlib import Path
 
 import pytest
 
+from archivey.internal.backends.rar.unrar import _unrar_finder
 from archivey.internal.external import which as which_module
+from archivey.internal.external.cli import CliToolFinder
+from archivey.internal.external.unar import _finder as _unar_finder
 from archivey.internal.external.which import which
 
 
@@ -111,18 +114,20 @@ def test_a_change_of_working_directory_is_searched_with_a_relative_entry(
     assert which("archivey-test-tool", path_env) is not None
 
 
-def test_the_unar_finder_searches_once_after_a_miss(
-    tmp_path: Path, searches: list[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("finder", [_unar_finder, _unrar_finder], ids=["unar", "unrar"])
+def test_a_tool_finder_searches_once_after_a_miss(
+    tmp_path: Path,
+    searches: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    finder: CliToolFinder,
 ) -> None:
-    """``CliToolFinder`` (``unar``) goes through the cached ``which``: it fails if
-    ``cli.py`` calls ``shutil.which`` itself again."""
-    from archivey.internal.external.unar import _finder
-
+    """``CliToolFinder`` goes through the cached ``which``: it fails if ``cli.py``
+    calls ``shutil.which`` itself again."""
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert _finder._candidates(None) == []
-    assert sorted(searches) == sorted(_finder._names * 2)
-    assert _finder._candidates(None) == []
-    assert len(searches) == 2 * len(_finder._names)  # kept: not searched again
+    assert list(finder._candidates(None)) == []
+    assert sorted(searches) == sorted(finder._names * 2)
+    assert list(finder._candidates(None)) == []
+    assert len(searches) == 2 * len(finder._names)  # kept: not searched again
 
 
 def test_a_kept_miss_expires(

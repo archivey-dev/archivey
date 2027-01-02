@@ -221,7 +221,7 @@ Everything about that boundary is a consequence:
   Major.minor is parsed from that same text (`UNRAR 6.02` / `UNRAR 7.00` /
   `RAR 7.00`) and cached with the probe — not re-read per member. A `RAR` token
   does not match inside `UNRAR`. Below 6.0, or a RARLAB banner whose version cannot be
-  parsed, is still cached as RARLAB (`is_rarlab=True`) and still refused
+  parsed, is still cached as RARLAB (`identified=True`) and still refused
   (`PackageNotInstalledError` names the floor and the version found). A lookalike
   or too-old `unrar` does not hide a usable `rar`. The `PATH` search
   (`archivey.internal.external.which`) keeps a miss for at most 5 seconds, and only
@@ -900,7 +900,7 @@ it looks for `q.part03.rar`. It took the first match in directory listing order 
 read the stray as volume 2. A set renamed to mixed widths (`q.part1`, `q.part02`, `q.part03`)
 still joins, where unrar stops at "Cannot find volume q.part2.rar". A discovered volume that is
 a symlink is refused (`OpenError`), and `ArchiveyConfig.discover_volumes=False` reads only the
-named file, in `resolve_source` and in the reader's own `RarSpool.open_shared` walk;
+named file, in `resolve_source` and in the reader's own `RarVolumeSet.open` walk;
 `unrar`, run on volume 1's path, can still open later volumes by name (threat model
 "Volume discovery trusts the folder"). Headers are then read across the volumes
 in order with split members stitched into one logical member.
