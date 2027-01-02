@@ -119,17 +119,17 @@ nothing.
 The stream is the same `ArchiveStreamImpl` either way: what differs is its inner stream,
 which is the checked bytes (`CheckedBytes`) or the layers above. Every stream of the
 default pass starts with neither (`for_small_member`), whatever the format and the size,
-and its first call that needs data decides: a read of no bytes, `tell()`, `seekable()` and
-`size` leave it open, while `verified`, `verifiable`, `verify()` and a `seek()`, refused
-ones too, take the layers above. `open()` decides before it returns. With the
-bytes inside, no check of the data can fail later, because
-every one ran before the bytes were kept. A closed stream, an overlapping call, a call
-from a callback inside another call on the reader, a bad argument and a source that the
-caller has closed are still refused. As the checks are done, the member's `verified`
-level rises when the file is loaded, not when the caller reaches its end. A file the
-step cannot read gives the stream the state of the member's lazy handle, in one store,
-before any byte is out. Both happen under the stream's call claim, so no other call sees
-a stream in between.
+and its first call decides, except those that leave it open: a read of no bytes,
+`tell()`, `seekable()`, `size` and the others that only describe the stream. `verified`,
+`verifiable`, `verify()` and any `seek()`, refused or not, take the layers above.
+`open()` decides before it returns. With the bytes inside, no check of the data can fail
+later, because every one ran before the bytes were kept. A closed stream, an overlapping
+call, a call from a callback inside another call on the reader, a bad argument and a
+source that the caller has closed are still refused. As the checks are done, the
+member's `verified` level rises when the file is loaded, not when the caller reaches its
+end. A file the step cannot read gives the stream the state of the member's lazy handle,
+in one store, before any byte is out. Both happen under the stream's call claim, so no
+other call sees a stream in between.
 
 The step reads bytes that the caller may not have asked for, and the source can fail at
 one of those. So an error of the source during `open()`, or during a read of a part, is
