@@ -65,6 +65,7 @@ from archivey.internal.streams.resume import ask_resume_offset, tell_expected_se
 from archivey.internal.streams.stream_level import StreamLevel, ceiling_of, level_of
 from archivey.internal.streams.streamtools import (
     check_read_size,
+    resolve_seek,
     check_seek_args,
     is_closed_file_error,
     is_seekable,
@@ -520,6 +521,107 @@ class ArchiveStreamImpl(ArchiveStream):
     # constructing thread before anyone else holds it. ``_close`` relies on this same
     # invariant when ``_open_lock_obj`` is still ``None``.
     _open_lock_obj: threading.Lock | None = None
+    # A member that may be read in one step: its reader, itself, and what builds its
+    # ordinary stream. Until the step refuses it, nothing else of a decode is set up.
+    _small: tuple[Any, ArchiveMember, Callable[[], ArchiveStreamImpl]] | None = None
+    # The member's bytes, all checked. ``_delivered`` is the one position.
+    _kept: bytes | None = None
+    _counts_ratio = False
+
+    @classmethod
+    def over_small(
+        cls,
+        reader: Any,
+        member: ArchiveMember,
+        ordinary: Callable[[], ArchiveStreamImpl],
+        *,
+        data: bytes | None = None,
+        seekable: bool = False,
+    ) -> ArchiveStreamImpl:
+        self = cls.__new__(cls)
+        self._call_lock = threading.Lock()
+        self._calls = reader._state
+        self._small = (reader, member, ordinary)
+        if data is not None:
+            self._kept = data
+        if seekable:
+            self._seekable_hint = True
+        return self
+
+    def _set_up_decode(self) -> None:
+        """Leave the one-step state: take the state of the member's ordinary stream."""
+        small = self._small
+        if small is None:
+            return
+        reader, member, ordinary = small
+        stream = ordinary()
+        if not self._seekable_hint:
+            stream._make_forward_only()
+        stream._bind_reader(reader._state)
+        level = stream._level
+        level.member = member
+        level.refresh = reader._level_refresh_fn
+        if self._kept is not None:
+            from archivey.types import Verification as V
+
+            inner = io.BytesIO(self._kept)
+            inner.seek(self._delivered)
+            stream._inner = inner
+            level.checks_content = reader._SMALL_MEMBER_LEVEL is V.CHECKSUM
+            level.ended_from_start = True
+            stream._open_fn = None
+        elif self._counts_ratio:
+            from archivey.internal.base_reader import _data_owner
+
+            reader._hold_to_ratio(stream, _data_owner(member), counted_as=member)
+        state = self.__dict__
+        for name, value in stream.__dict__.items():
+            state.setdefault(name, value)
+        stream._close_pending = True
+        self._small = self._kept = None
+
+    def _read_small(self, n: int | None, line: bool) -> bytes | None:
+        """A read in the one-step state; ``None`` for the decode to do it."""
+        small = self._small
+        assert small is not None
+        reader, member, _ = small
+        if running.depth:
+            reader._state.refuse_callback_read(running.depth)
+        n = check_read_size(n)
+        kept = self._kept
+        if kept is None:
+            if n == 0:
+                return b""
+            size = member.size
+            everything = not line and (n < 0 or (size is not None and n >= size))
+            if everything or (size is not None and size <= reader._SMALL_MEMBER_KEEP):
+                kept = reader._whole_small_member(
+                    member,
+                    hold_to_ratio=self._counts_ratio,
+                    everything=everything,
+                    stream=self,
+                )
+            if kept is None:
+                self._set_up_decode()
+                return None
+            self._kept = kept
+        at = self._delivered
+        end = len(kept) if n < 0 else at + n
+        if line:
+            end = min(end, kept.find(b"\n", at) + 1 or len(kept))
+        data = kept[at:end]
+        if data:
+            source = reader._source
+            if source is not None and source.caller_closed:
+                raise closed_source_error(member.name)
+        return data
+
+    def fail_small(self, error: Exception, *, in_open: bool) -> NoReturn:
+        self._set_up_decode()
+        if in_open:
+            self._open_fn = None
+            self._fail_open(error)
+        self._fail_unless_closed(error)
 
     @property
     def _open_lock(self) -> threading.Lock:
@@ -674,6 +776,8 @@ class ArchiveStreamImpl(ArchiveStream):
     @property
     @override
     def name(self) -> str:
+        if self._small is not None:
+            return self._small[1].name
         if self._member_name is None:
             raise AttributeError("name")
         return self._member_name
@@ -681,6 +785,8 @@ class ArchiveStreamImpl(ArchiveStream):
     @property
     @override
     def diagnostics(self) -> DiagnosticSummary:
+        if self._small is not None:
+            return DiagnosticSummary.empty()
         scope = self._diagnostics_scope
         if scope is None:
             return DiagnosticSummary.empty()
@@ -703,6 +809,8 @@ class ArchiveStreamImpl(ArchiveStream):
         expensive end-seek. A lazy, still-unopened stream reports ``None`` rather than
         opening itself just to answer.
         """
+        if self._small is not None:
+            return self._small[1].size
         if self._size is not None:
             return self._size
         if self._inner is None:
@@ -766,6 +874,8 @@ class ArchiveStreamImpl(ArchiveStream):
         returns or its inner read raises (``StreamLevel.sync_due``)."""
         if self._inner_closed():
             raise ValueError("I/O operation on closed file.")
+        if self._small is not None:
+            self._set_up_decode()
         if self._inner is not None:
             return self._inner
         # Reader member streams (``_calls is not None``) already hold ``_call_lock``
@@ -1206,7 +1316,9 @@ class ArchiveStreamImpl(ArchiveStream):
             try:
                 if self._close_pending or calls.lifecycle is not _OPEN:
                     self._refuse_call()
-                out = self._in_scope(self._read, n)
+                out = None if self._small is None else self._read_small(n, False)
+                if out is None:
+                    out = self._in_scope(self._read, n)
                 if calls.lifecycle is not _OPEN:
                     self._stop_if_closed(calls, "read()")
             except BaseException as e:
@@ -1417,7 +1529,22 @@ class ArchiveStreamImpl(ArchiveStream):
         # ``readlines()`` come here too.
         before = self._delivered
         try:
-            return self._counted("readline()", self._in_scope, self._readline, size)
+            calls = self._calls
+            if calls is None or self._small is None:
+                return self._counted("readline()", self._in_scope, self._readline, size)
+            if not self._call_lock.acquire(False):
+                self._refuse_busy("readline()")
+            try:
+                if self._close_pending or calls.lifecycle is not _OPEN:
+                    self._refuse_call()
+                out = self._line(size)
+                if calls.lifecycle is not _OPEN:
+                    self._stop_if_closed(calls, "readline()")
+            except BaseException as e:
+                self._release(e)
+                raise
+            self._release()
+            return out
         except BaseException as e:
             self._note_interrupt(e, before)
             raise
@@ -1432,6 +1559,14 @@ class ArchiveStreamImpl(ArchiveStream):
         except BaseException as e:
             self._note_interrupt(e, before)
             raise
+
+    def _line(self, size: int | None) -> bytes:
+        if self._small is not None:
+            line = self._read_small(size, True)
+            if line is not None:
+                self._delivered += len(line)
+                return line
+        return self._in_scope(self._readline, size)
 
     def _readline(self, size: int | None) -> bytes:
         """The next line, or its first ``size`` bytes, read in steps of
@@ -1649,7 +1784,21 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        return self._counted("seek()", self._in_scope, self._seek, offset, whence)
+        return self._counted("seek()", self._move, offset, whence)
+
+    def _move(self, offset: int, whence: int) -> int:
+        small = self._small
+        if small is None:
+            return self._in_scope(self._seek, offset, whence)
+        if running.depth:
+            small[0]._state.refuse_callback_read(running.depth)
+        kept = self._kept
+        if not self._seekable_hint or kept is None:
+            raise io.UnsupportedOperation("seek")
+        self._delivered = to = resolve_seek(
+            offset, whence, pos=self._delivered, end=lambda: len(kept)
+        )
+        return to
 
     def _seek_allowed(self) -> bool:
         """The seekability this handle was built with, settled on first use."""
@@ -1876,6 +2025,11 @@ class ArchiveStreamImpl(ArchiveStream):
         return self._counted_query(self._verified, verifiable=False)
 
     def _verified(self) -> Verification:
+        if self._small is not None:
+            reader, small, _ = self._small
+            if reader._level_refresh_fn is not None:
+                reader._level_refresh_fn()
+            return small.verified
         # No high-water mark is kept: every input to ``_level_now`` moves one way. The
         # stream's end flag and the verifier's and the HMAC stage's match flags are
         # only ever set, ``_inner`` is never cleared, and a password watch's doubt
@@ -1892,6 +2046,11 @@ class ArchiveStreamImpl(ArchiveStream):
         return self._counted_query(self._verifiable, verifiable=True)
 
     def _verifiable(self) -> Verification:
+        if self._small is not None:
+            reader, small, _ = self._small
+            if reader._level_refresh_fn is not None:
+                reader._level_refresh_fn()
+            return small.verifiable
         member = self._level.member
         if member is None:
             return max(self._ceiling_now(), self._level_now())
@@ -2080,6 +2239,8 @@ class ArchiveStreamImpl(ArchiveStream):
     def _tell(self) -> int:
         if self._inner_closed():
             raise ValueError("I/O operation on closed file.")
+        if self._small is not None:
+            return self._delivered
         inner = self._inner
         if inner is None:
             return 0
@@ -2284,7 +2445,8 @@ class ArchiveStreamImpl(ArchiveStream):
         return out
 
     def _stored_level(self, fn: Callable[[], _T], *, verifiable: bool) -> _T:
-        member = self._level.member
+        small = self._small
+        member = self._level.member if small is None else small[1]
         if member is None:
             return fn()
         return cast("_T", member.verifiable if verifiable else member.verified)
@@ -2637,6 +2799,8 @@ class ArchiveStreamImpl(ArchiveStream):
         depth_of_callbacks = running.depth
         if depth_of_callbacks and self._calls is not None:
             self._calls.refuse_callback_read(depth_of_callbacks)
+        if self._small is not None:
+            self._set_up_decode()
         scope = self._diagnostics_scope
         if scope is None:
             return fn(*args)
@@ -2663,6 +2827,11 @@ class ArchiveStreamImpl(ArchiveStream):
             raise
 
     def _close_scoped(self) -> None:
+        if self._small is not None:
+            self._closing = True
+            self._kept = None
+            io.RawIOBase.close(self)
+            return
         # Its own copy of ``_in_scope``: a half-built stream may lack the scope.
         scope = getattr(self, "_diagnostics_scope", None)
         if scope is None:
@@ -2787,6 +2956,8 @@ class ArchiveStreamImpl(ArchiveStream):
 
     @override
     def __repr__(self) -> str:
+        if self._small is not None:
+            return f"<{type(self).__name__} name={self.name!r}>"
         return f"<{type(self).__name__} inner={self._inner!r}>"
 
 

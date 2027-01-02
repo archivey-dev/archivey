@@ -1934,7 +1934,7 @@ class BaseArchiveReader(ArchiveReader):
         reads a small member in one step when it can, and otherwise becomes the
         member's lazy stream (see :meth:`_iter_with_data`). ``open_member`` as for
         :meth:`_lazy_member_stream`."""
-        return SmallMemberStream(
+        return ArchiveStreamImpl.over_small(
             self,
             member,
             functools.partial(
@@ -5762,7 +5762,7 @@ class BaseArchiveReader(ArchiveReader):
         *,
         hold_to_ratio: bool,
         everything: bool = True,
-        stream: SmallMemberStream | None = None,
+        stream: ArchiveStreamImpl | None = None,
     ) -> bytes | None:
         """:meth:`_small_member_data`, counted toward the decode ratio and with the
         member's level raised; ``None`` also when a limit needs the ordinary path. An
@@ -5831,7 +5831,7 @@ class BaseArchiveReader(ArchiveReader):
             # again could hide it.
             if stream is not None:
                 # Through the class: the stream may have turned ordinary in the read.
-                SmallMemberStream._fail_as_ordinary(stream, failed, in_open=in_open)
+                stream.fail_small(failed, in_open=in_open)
             self._raise_translated(failed, member.name)
         if data is None:
             return None
@@ -5945,7 +5945,7 @@ class BaseArchiveReader(ArchiveReader):
         """The end of an :meth:`open` in one step: a stream over ``data``, which takes
         the place of the claim ``token`` holds."""
         state = self._state
-        stream = SmallMemberStream(
+        stream = ArchiveStreamImpl.over_small(
             self,
             member,
             partial(self._lazy_member_stream, member, register=False),
@@ -6645,7 +6645,7 @@ class BaseArchiveReader(ArchiveReader):
                 if selector is None or selector(m):
                     if stream is not None and self._reports_member_read(m):
                         stream = self._reporting_stream(m, stream)
-                    if type(stream) is SmallMemberStream and (
+                    if stream is not None and stream._small is not None and (
                         not self._reads_small_members_whole
                         or (m.size or 0) > self._SMALL_MEMBER_SIZE
                     ):
@@ -6654,12 +6654,12 @@ class BaseArchiveReader(ArchiveReader):
                         # stream anyway, and this skips the switch. Not when the stream
                         # is made: a member the selector rejects never needs it. The
                         # driver closes the light one, which holds nothing.
-                        stream = stream._ordinary()
+                        stream = stream._small[2]()
                         self._apply_recovery_level(stream)
-                    if type(stream) is SmallMemberStream:
+                    if stream is not None and stream._small is not None:
                         # It does the same for itself when it becomes ordinary.
                         stream._checkpoint = checkpoint
-                        stream._hold_to_ratio = hold_to_ratio
+                        stream._counts_ratio = hold_to_ratio
                         if hold_to_ratio:
                             self._hold_to_ratio(None, _data_owner(m), counted_as=m)
                     elif stream is not None:
