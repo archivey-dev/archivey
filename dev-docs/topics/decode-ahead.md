@@ -165,8 +165,9 @@ every seek point, checksum, warning and error is the ordinary decoder's.
    - **Input, a quarter.** `InputAhead` holds the input once, in the pieces it was read
      in, and counts it. The stream, the finder and the jobs point into the same pieces.
      What it lets go of while a thread is still in a dropped block counts until no thread
-     is (`BlockJobs.input_left`). The ordinary decoder can hold the input of the block it
-     waits for once more, so half as much again is kept free for that.
+     is (`BlockJobs.input_left`). A read that the decoder itself needs comes in also past
+     the limit, and no block gets a job from it. The ordinary decoder can hold the input
+     of the block it waits for once more, so half as much again is kept free for that.
    - **Output, the rest.** `BlockJobs` alone counts it. An xz or lzip block says how
      large its output is: it is counted before the job starts, and a block that does not
      fit gets no job. A bzip2 job asks for room before each step of its decoder, and one

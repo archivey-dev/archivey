@@ -719,6 +719,48 @@ def test_no_thread_begins_a_block_that_the_decoder_takes() -> None:
     assert not decoded.is_set()
 
 
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_a_read_for_the_decoder_past_the_limit_starts_no_thread(kind: str) -> None:
+    """The threads of dropped blocks have the input still. A thread that began a block
+    of such a read would keep that input too, and so on with each seek."""
+    blob = _blob(kind)
+    go_on = threading.Event()
+    admitted: list[bool] = []
+
+    class Jobs(BlockJobs[Any]):
+        def add(self, key: Any, start: int, end: int, decode: Any, **kw: Any) -> None:
+            def paused(reserve: Any) -> Any:
+                assert go_on.wait(10)
+                return decode(reserve)
+
+            super().add(key, start, end, paused, **kw)
+            admitted.append(key in self._jobs)
+
+    jobs = Jobs(4, 6 * len(blob))  # the input of one and a half
+    ahead = _ahead(kind, jobs)
+
+    def again() -> list[bool]:
+        ahead.reset()
+        ahead.start(0)
+        if kind == "xz":  # as after the stream's header
+            ahead.finder._after, ahead.finder._check = 12, lzma.CHECK_CRC64
+        admitted.clear()
+        ahead.add(blob)
+        return admitted
+
+    assert True in again()
+    _wait_until(lambda: any(job.started for job in jobs._jobs.values()))
+    for _ in range(3):
+        assert True not in again()
+        assert admitted  # It found the blocks.
+    go_on.set()
+    ahead.reset()
+    _wait_until(lambda: not _decoding())
+    assert True in again()
+    ahead.reset()
+    _wait_until(lambda: not _decoding())
+
+
 def _ahead(kind: str, jobs: BlockJobs[Any]) -> InputAhead:
     """The input of ``_blob(kind)`` read ahead from the first block on."""
     if kind == "lzip":
