@@ -231,7 +231,7 @@ def test_file_member_exposes_stored_crc32(simple_zip: Path) -> None:
 def test_listing_defers_crc_conversion(
     simple_zip: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from archivey.internal.backends.zip import reader as zip_reader
+    from archivey.internal.backends.zip import members as zip_members
 
     converted = []
 
@@ -239,7 +239,7 @@ def test_listing_defers_crc_conversion(
         converted.append(crc)
         return crc32_digest(crc)
 
-    monkeypatch.setattr(zip_reader, "crc32_digest", record)
+    monkeypatch.setattr(zip_members, "crc32_digest", record)
     with open_archive(simple_zip) as reader:
         members = reader.members()
         assert not converted
@@ -2785,11 +2785,11 @@ def test_zipcrypto_check_byte_comes_from_the_dos_time_under_a_data_descriptor() 
     # Under bit 3 the CRC was not known when the header was written, so the check byte
     # is the DOS time's high byte; otherwise the CRC's.
     from archivey.internal.backends.zip import (
+        members as zip_members,
         passwords as zip_passwords,
-        reader as zip_reader,
     )
 
-    loc = zip_reader._ZipLocator(
+    loc = zip_members._ZipLocator(
         index=0,
         header_offset=0,
         compressed_size=12,

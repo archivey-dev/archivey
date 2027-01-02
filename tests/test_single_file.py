@@ -1495,7 +1495,7 @@ def test_open_with_accelerator_on_reports_a_zlib_header_rapidgzip_refuses(
 ) -> None:
     # A zlib stream with a preset dictionary is not zlib to rapidgzip, so an ON open
     # hands it to the standard library before it would start a child: the data error
-    # comes first even where no child can run.
+    # comes first even where no child can run. The open leaves that error to the read.
     from archivey.internal.streams.codecs import deps, rapidgzip_select
 
     monkeypatch.setattr(deps, "rapidgzip", deps.LazyOptional("rapidgzip", present=True))
@@ -1505,8 +1505,11 @@ def test_open_with_accelerator_on_reports_a_zlib_header_rapidgzip_refuses(
     compressor = zlib.compressobj(zdict=b"dictionary bytes here")
     path = tmp_path / "data.zz"
     path.write_bytes(compressor.compress(b"payload") + compressor.flush())
-    with pytest.raises(UnsupportedFeatureError, match="preset dictionary"):
-        open_archive(path, config=ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON))
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON)
+    with open_archive(path, config=config) as archive:
+        (member,) = archive.members()
+        with pytest.raises(UnsupportedFeatureError, match="preset dictionary"):
+            archive.read(member)
 
 
 def test_open_time_probe_still_rejects_a_wrong_codec_with_the_accelerator_on(

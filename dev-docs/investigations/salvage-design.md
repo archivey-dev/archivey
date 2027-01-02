@@ -66,12 +66,12 @@ showed a v7 header.
 - **v7 TAR headers** (2026-11-26): the search takes v7 and ustar headers everywhere,
   whatever the walk listed before, when a block is a plausible v7 header. This replaces
   the v7 sentence of "Also ruled" above. Source:
-  [`salvage-mode/design.md`](../../openspec/changes/archive/2026-12-06-salvage-mode/design.md),
+  [`salvage-mode/design.md`][salvage-mode/design.md],
   "The search takes v7 and ustar headers everywhere".
 - **7z, an exception to Q16** (2026-12-01): at offset 32, a chain that the cut ends
   inside its first chunk, an uncompressed (`01`) one, is not listed, because its plain
   bytes have nothing to check. Source: [`7z.md`](../formats/7z.md) (salvage walk) and
-  [`salvage-7z/design.md`](../../openspec/changes/archive/2026-12-22-salvage-7z/design.md),
+  [`salvage-7z/design.md`][salvage-7z/design.md],
   open question 3.
 
 **State of `main` when §0 was written (f3a8781, 2026-11-20):** the ZIP per-member offset
@@ -675,8 +675,8 @@ needs it).
 ```python
 @dataclass(frozen=True)
 class SalvageLimits:
-    max_search_bytes: int | None = 1 * 2**30   # bytes examined by searches, per open
-    max_skipped_regions: int = 10_000          # regions skipped before the walk stops
+    max_search_bytes: int | None = 1 * 2**30  # bytes examined by searches, per open
+    max_skipped_regions: int = 10_000  # regions skipped before the walk stops
 ```
 
 On `ArchiveyConfig.salvage_limits`. Hitting a limit ends the salvage the way damage ends
@@ -709,19 +709,20 @@ class SalvageScanContext(_JsonSafeContext):
     member_name: str = ""
     member_id: int | None = None
     format: str = ""
-    method: str = ""              # "header_search", "second_copy", "stream_segment", "content"
-    offset: int | None = None     # where the member's header (or content) starts
-    decoded_offset_known: bool = True   # False in a stream segment after a gap
-    unchecked: tuple[str, ...] = ()     # "name", "position", "size", "times"...
+    method: str = ""  # "header_search", "second_copy", "stream_segment", "content"
+    offset: int | None = None  # where the member's header (or content) starts
+    decoded_offset_known: bool = True  # False in a stream segment after a gap
+    unchecked: tuple[str, ...] = ()  # "name", "position", "size", "times"...
+
 
 @dataclass(frozen=True)
 class RegionSkippedContext(_JsonSafeContext):
     kind: Literal["region_skipped"] = "region_skipped"
     archive_name: str | None = None
     format: str = ""
-    layer: str = ""               # "archive" or the codec ("gzip", "bzip2"...)
+    layer: str = ""  # "archive" or the codec ("gzip", "bzip2"...)
     offset: int = 0
-    length: int | None = None     # None when the end is not known (budget, cut)
+    length: int | None = None  # None when the end is not known (budget, cut)
     reason: str = ""
 ```
 
@@ -972,3 +973,6 @@ offsets; the first 4 KiB deleted; 64 KiB deleted from the middle.
   same members (none after the damage), and a forced block restart gave 19-44 %
   determined bytes.
 - Search costs: 4 MB from `/dev/urandom`, one run each, on the session container.
+
+[salvage-mode/design.md]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive/2026-12-06-salvage-mode/design.md
+[salvage-7z/design.md]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive/2026-12-22-salvage-7z/design.md

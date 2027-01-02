@@ -17,7 +17,13 @@ from dataclasses import dataclass, field
 from typing import BinaryIO, TextIO, cast
 
 from archivey import ArchiveReader
-from archivey.cli.common import open_for_cli, outer_format_for, salvage_finds
+from archivey.cli.common import (
+    DAMAGE_CODES,
+    UNVERIFIED_CODES,
+    open_for_cli,
+    outer_format_for,
+    salvage_finds,
+)
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
 from archivey.cli.filters import MemberSelection
 from archivey.cli.format import escape_member_name, format_error_detail
@@ -38,7 +44,6 @@ from archivey.cli.member_reads import (
 from archivey.cli.password import CliPassword, resolve_password
 from archivey.cli.progress import ProgressCallback, make_progress_callback
 from archivey.config import ArchiveyConfig, PasswordInput
-from archivey.diagnostics import DiagnosticCode, DiagnosticGroup
 from archivey.exceptions import (
     ArchiveyUsageError,
     LinkTargetNotFoundError,
@@ -48,27 +53,6 @@ from archivey.exceptions import (
 )
 from archivey.reader import ForwardArchiveReader
 from archivey.types import ArchiveMember, MemberType
-
-# Codes saying a digest went unchecked: the bytes were read but nothing confirmed them,
-# so the run is not a clean verification. Archive-level digests count too, such as
-# a gzip trailer past the trailing-data scan bound.
-_UNVERIFIED_CODES = (
-    DiagnosticCode.DIGEST_UNVERIFIABLE,
-    DiagnosticCode.ENCRYPTED_MEMBER_UNVERIFIED,
-)
-
-# Codes saying the archive is damaged or possibly incomplete, though no member failed.
-# ``VerifyReport.ok`` is false for them too. Two are judged elsewhere: an unchecked
-# digest above, and a link without a target by ``_link_needs_verification``, which fails
-# it unless the archive never recorded one.
-_DAMAGE_CODES = tuple(
-    code
-    for code in DiagnosticCode
-    if code.group is DiagnosticGroup.DAMAGE
-    and code not in _UNVERIFIED_CODES
-    and code is not DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE
-)
-
 
 # Prints what became of one member under ``--json``: its status and its error's record.
 _Record = Callable[[ArchiveMember, str, Mapping[str, object] | None], None]
@@ -210,7 +194,7 @@ def run_test(
         checks_failed = unchecked = 0
         # A digest reported as unchecked also leaves members below what they can reach,
         # and it fails the run already.
-        reported = any(diagnostics.counts.get(code) for code in _UNVERIFIED_CODES)
+        reported = any(diagnostics.counts.get(code) for code in UNVERIFIED_CODES)
         if not (result.ended_early or reported):
             checks_failed, unchecked = _run_unread_checks(
                 reader,
@@ -242,10 +226,8 @@ def run_test(
             for code, count in diagnostics.counts.items()
             if code not in ignored
         }
-        not_verified = unchecked + sum(
-            counts.get(code, 0) for code in _UNVERIFIED_CODES
-        )
-        damage_signs = sum(counts.get(code, 0) for code in _DAMAGE_CODES)
+        not_verified = unchecked + sum(counts.get(code, 0) for code in UNVERIFIED_CODES)
+        damage_signs = sum(counts.get(code, 0) for code in DAMAGE_CODES)
         if result.untested_dirs and members_total is None:
             # No index counted them in advance: count the skipped directories here,
             # so they show as not tested either way.
