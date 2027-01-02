@@ -879,25 +879,44 @@ def test_7z_extract_all_without_link_reads_decodes_each_folder_once(
         assert os.readlink(tmp_path / name) == target
 
 
-def test_7z_extract_all_decodes_each_folder_once_and_the_filter_sees_targets(
-    tmp_path: Path,
-) -> None:
-    seen: list[tuple[str, str | None]] = []
-
-    def note(member: ArchiveMember) -> ArchiveMember:
-        if member.type is MemberType.SYMLINK:
-            seen.append((member.name, member.link_target))
-        return member
-
+def test_7z_extract_all_decodes_each_folder_once(tmp_path: Path) -> None:
     with enable_measurement(), open_archive(_LINKS_SOLID) as reader:
-        report = reader.extract_all(tmp_path, filter=note)
+        report = reader.extract_all(tmp_path)
         assert _link_targets(reader.members()) == _EXPECTED_TARGETS
         assert _decoded(reader) == _FOLDER_SIZE
-    assert seen == list(_EXPECTED_TARGETS.items())
     links = [r.member for r in report.results if r.member.type is MemberType.SYMLINK]
     assert all(link.link_target_member is not None for link in links)
     for name, target in _EXPECTED_TARGETS.items():
         assert os.readlink(tmp_path / name) == target
+
+
+def test_7z_extraction_filter_sees_each_link_resolved(tmp_path: Path) -> None:
+    """Also a link to a later member, which only a full listing resolves."""
+    seen: dict[str, tuple[str | None, str | None]] = {}
+
+    def note(member: ArchiveMember) -> ArchiveMember:
+        if member.type is MemberType.SYMLINK:
+            found = member.link_target_member
+            seen[member.name] = (member.link_target, found and found.name)
+        return member
+
+    with open_archive(_LINKS_SOLID) as reader:
+        reader.extract_all(tmp_path, filter=note)
+    assert seen == {
+        name: (target, f"tree/{target}") for name, target in _EXPECTED_TARGETS.items()
+    }
+
+
+def test_7z_extraction_that_skips_the_files_keeps_the_listing_decode_cap(
+    tmp_path: Path,
+) -> None:
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=279))
+    with (
+        open_archive(_LINKS_SOLID, config=config) as reader,
+        pytest.raises(ResourceLimitError),
+    ):
+        reader.extract_all(tmp_path, filter=lambda m: None if m.is_file else m)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_7z_strict_extraction_refuses_an_unreadable_target_before_writing(

@@ -1317,8 +1317,8 @@ class SevenZipReader(BaseArchiveReader):
             tuple[ArchiveMember, Callable[[], ArchiveStreamImpl]] | None
         ) = None
         # Set for the pass of an ``extract_all`` that left the link targets to it
-        # (``_list_before_extraction``): the pass fills each target as it reaches the
-        # link, so the caller's filter sees it as after a listing.
+        # (``_list_before_extraction``): the pass fills and weighs each target as it
+        # reaches the link, so that one over a limit is refused there.
         self._pass_fills_links = False
         # The decoder of the folder the last ``open()`` read, for an open of a member
         # further on (``_take_folder``). At most one, and any other folder decode
@@ -2220,15 +2220,17 @@ class SevenZipReader(BaseArchiveReader):
         )
 
     @override
-    def _list_before_extraction(self, *, selected: bool) -> None:
+    def _list_before_extraction(self, *, chooses: bool) -> None:
         # Without the link targets when the pass takes every member: it reads them
         # through its own decode, where a listing would decode their folders once more.
-        # A selection can end the pass early, with links it never reached. A policy
+        # A selection can end the pass early, with links it never reached. A filter may
+        # go by `link_target_member`, which is resolved once every target is read, and
+        # may skip the files, so the decode would be the listing's alone. A policy
         # that raises must do so before anything is written, and reading a target can
         # emit several codes (unreadable, or a control character in it), so any raising
         # policy lists first.
-        if self._streaming or selected or self._config.diagnostic_policy.raise_on:
-            super()._list_before_extraction(selected=selected)
+        if self._streaming or chooses or self._config.diagnostic_policy.raise_on:
+            super()._list_before_extraction(chooses=chooses)
         else:
             self._ensure_walked()
             self._pass_fills_links = True

@@ -3722,7 +3722,7 @@ class BaseArchiveReader(ArchiveReader):
             self._listing_tracker.assert_within_limits()
         return materialized
 
-    def _list_before_extraction(self, *, selected: bool) -> None:
+    def _list_before_extraction(self, *, chooses: bool) -> None:
         """List the archive before an extraction, if this reader lists first.
 
         Called by the extraction coordinator before its pass. On a random-access reader
@@ -3743,9 +3743,10 @@ class BaseArchiveReader(ArchiveReader):
         written, as ``members()`` raises it. The members before it are written, as a
         streaming pass writes them (DR-5).
 
-        ``selected``: the call has a ``members=`` selection, so the pass may end before
-        the last member. Without one, an override may leave to the pass what the pass
-        reads anyway (7z: link targets).
+        ``chooses``: the call has a ``members=`` selection, so the pass may end before
+        the last member, or a ``filter=``, which sees each member as listed. Without
+        either, an override may leave to the pass what the pass reads anyway (7z: link
+        targets).
         """
         if not self._streaming and (
             self._walk_done or not self._pass_reads_through_walk()
