@@ -2,8 +2,7 @@
 whole to at most the size the container gives.
 
 The block is held until the input ends and then decoded by ``lz4.block`` through
-``call.native()`` (``mozlz4_worker.Lz4Block``, mozlz4's native object), in this
-process or in a decoder child as the caller's process isolation says.
+``call.native()`` (``mozlz4_worker.Lz4Block``, mozlz4's native object).
 """
 
 from __future__ import annotations

@@ -17,7 +17,6 @@ from typing import Any
 import pytest
 from archivey_compressors import bzip3_codec
 
-from archivey.config import ProcessIsolation
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.config import StreamConfig
 from archivey.internal.streams.codecs import Codec, open_codec_stream
@@ -58,12 +57,9 @@ def _open(
     source: Any,
     *,
     seekable: bool = True,
-    isolation: ProcessIsolation = ProcessIsolation.NONE,
     collector: Any = None,
 ) -> Any:
-    config = StreamConfig(
-        seekable=seekable, process_isolation=isolation, collector=collector
-    )
+    config = StreamConfig(seekable=seekable, collector=collector)
     return open_codec_stream(Codec.BZIP3, source, config=config)
 
 
@@ -105,11 +101,8 @@ def test_the_walk_gives_the_size_and_every_block_without_decoding(
         assert _points(stream) == STARTS
 
 
-@pytest.mark.parametrize("isolation", list(ProcessIsolation), ids=lambda i: i.name)
-def test_a_seek_decodes_only_the_block_it_lands_in(
-    isolation: ProcessIsolation, decoded_blocks: list[int]
-) -> None:
-    with _open(io.BytesIO(_raw()), isolation=isolation) as stream:
+def test_a_seek_decodes_only_the_block_it_lands_in(decoded_blocks: list[int]) -> None:
+    with _open(io.BytesIO(_raw())) as stream:
         for pos in (STARTS[4] + 7, STARTS[1] + 3, len(DATA) - 5, STARTS[2]):
             del decoded_blocks[:]
             assert stream.seek(pos) == pos
@@ -188,11 +181,9 @@ def _read_until_error(stream: Any, chunk: int) -> bytes:
     return bytes(got)
 
 
-@pytest.mark.parametrize("isolation", list(ProcessIsolation), ids=lambda i: i.name)
 @pytest.mark.parametrize("chunk", [4 << 10, 1 << 20], ids=["4KiB", "1MiB"])
 @pytest.mark.parametrize("point", ["walked", "recorded"])
 def test_a_seek_before_a_bad_block_header_gets_the_good_blocks_first(
-    isolation: ProcessIsolation,
     chunk: int,
     point: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -206,7 +197,7 @@ def test_a_seek_before_a_bad_block_header_gets_the_good_blocks_first(
     raw = bytearray(_raw())
     struct.pack_into("<i", raw, _block_offsets(_raw())[3] + 4, BLOCK + 1)
     pos = STARTS[1] + 3
-    with _open(io.BytesIO(bytes(raw)), isolation=isolation) as stream:
+    with _open(io.BytesIO(bytes(raw))) as stream:
         if point == "recorded":
             assert stream.read(STARTS[2] + 10) == DATA[: STARTS[2] + 10]
         else:

@@ -25,7 +25,6 @@ import pytest
 from archivey import ArchiveFormat, open_archive
 from archivey.config import ArchiveyConfig
 from archivey.internal.hashing import crc32_combine
-from archivey.internal.streams.codecs.isolated import Natives
 from tests import moved_formats
 from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.memory_util import traced_peak
@@ -191,34 +190,32 @@ def disarm_after() -> Iterator[None]:
 
 
 @pytest.mark.parametrize(
-    ("factory", "data", "format"),
+    ("module", "factory", "data", "format"),
     [
-        pytest.param("lzma_decompressor", lzma.compress(_PAYLOAD), None, id="xz"),
+        pytest.param(lzma, "LZMADecompressor", lzma.compress(_PAYLOAD), None, id="xz"),
         pytest.param(
-            "lzma_decompressor",
+            lzma,
+            "LZMADecompressor",
             lzma.compress(_PAYLOAD, format=lzma.FORMAT_ALONE),
             ArchiveFormat.LZMA_ALONE,
             id="lzma-alone",
         ),
-        pytest.param("bz2_decompressor", bz2.compress(_PAYLOAD), None, id="bzip2"),
-        pytest.param("zlib_decompressobj", gzip.compress(_PAYLOAD), None, id="gzip"),
+        pytest.param(bz2, "BZ2Decompressor", bz2.compress(_PAYLOAD), None, id="bzip2"),
+        pytest.param(zlib, "decompressobj", gzip.compress(_PAYLOAD), None, id="gzip"),
     ],
 )
 @pytest.mark.parametrize("streaming", [False, True], ids=["random", "stream"])
 def test_cve_2026_6100_no_decoder_reuse_after_memory_error(
     monkeypatch: pytest.MonkeyPatch,
     disarm_after: None,
+    module: Any,
     factory: str,
     data: bytes,
     format: ArchiveFormat | None,
     streaming: bool,
 ) -> None:
-    build = getattr(Natives, factory)
-    monkeypatch.setattr(
-        Natives,
-        factory,
-        lambda self, *a, **k: _FailsOnce(build(self, *a, **k)),
-    )
+    build = getattr(module, factory)
+    monkeypatch.setattr(module, factory, lambda *a, **k: _FailsOnce(build(*a, **k)))
     # rapidgzip would decode gzip in a child, out of reach of the wrapper.
     config = ArchiveyConfig(use_rapidgzip="off")
     with open_archive(

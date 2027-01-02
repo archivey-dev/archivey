@@ -25,10 +25,9 @@ import pytest
 
 from archivey import MemberType, open_archive
 from archivey.internal.streams import decompressor_stream, native_memory
-from archivey.internal.streams.codecs import deps, isolated
+from archivey.internal.streams.codecs import deps, natives
 from archivey.internal.streams.codecs.bzip2_blocks import Bzip2BlockDecompressor
-from archivey.internal.streams.codecs.isolated import IN_PROCESS
-from archivey.internal.streams.decompressor_stream import release_decoder_children
+from archivey.internal.streams.decompressor_stream import release_decoders
 from tests.conftest import requires, requires_binary, run_7z
 from tests.streams_util import make_lzip_member
 
@@ -49,7 +48,7 @@ _TYPICAL = 8 << 20
 def test_the_lzma_estimate_is_the_dictionary_capped_by_memlimit(
     memlimit: int | None, filters: list[dict[str, int]] | None, expected: int
 ) -> None:
-    assert isolated._lzma_decoder_memory(memlimit, filters) == expected
+    assert natives._lzma_decoder_memory(memlimit, filters) == expected
 
 
 def test_each_in_process_decoder_reports_its_memory(
@@ -57,21 +56,21 @@ def test_each_in_process_decoder_reports_its_memory(
 ) -> None:
     noted: list[int] = []
     monkeypatch.setattr(
-        isolated, "note_native_memory", lambda decoder, n: noted.append(n)
+        natives, "note_native_memory", lambda decoder, n: noted.append(n)
     )
-    IN_PROCESS.lzma_decompressor(format=lzma.FORMAT_XZ)
-    IN_PROCESS.lzma_decompressor(
+    natives.lzma_decompressor(format=lzma.FORMAT_XZ)
+    natives.lzma_decompressor(
         format=lzma.FORMAT_RAW,
         filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 24}],
     )
-    IN_PROCESS.bz2_decompressor()
+    natives.bz2_decompressor()
     expected = [_TYPICAL, 1 << 24, 3600 << 10]
     zstd = deps.zstd.load()
     if zstd is not None:
-        IN_PROCESS.zstd_decompressor()
+        natives.zstd_decompressor()
         log_max = zstd.DecompressionParameter.window_log_max
-        IN_PROCESS.zstd_decompressor({log_max: 20})
-        IN_PROCESS.zstd_decompressor({log_max: 31})
+        natives.zstd_decompressor({log_max: 20})
+        natives.zstd_decompressor({log_max: 31})
         expected += [_TYPICAL, 1 << 20, _TYPICAL]
     assert noted == expected
 
@@ -102,8 +101,8 @@ def test_close_ends_an_in_process_lzma_decoder_only_on_pypy() -> None:
     data = lzma.compress(b"x" * 100)
     holder = _Holder()
     holder.decoder.decompress(data[:20])
-    release_decoder_children(holder)
-    release_decoder_children(holder)  # a second close does nothing more
+    release_decoders(holder)
+    release_decoders(holder)  # a second close does nothing more
     if deps.UNDER_PYPY:
         with pytest.raises(lzma.LZMAError):
             holder.decoder.decompress(data[20:])
@@ -163,7 +162,7 @@ def _ended_at_close(path: Path, monkeypatch: pytest.MonkeyPatch) -> list[object]
 def test_closing_a_member_ends_its_liblzma_decoder(
     kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``release_decoder_children`` finds the decompressor wherever an lzma-family
+    """``release_decoders`` finds the decompressor wherever an lzma-family
     decoder keeps it. On CPython ending one is a no-op, so the walk is checked here
     by recording what it reaches."""
     ended = _ended_at_close(_single_file(tmp_path, kind), monkeypatch)
@@ -255,7 +254,7 @@ _PILE_UP_CHILD = f"""
 import lzma
 from pathlib import Path
 
-from archivey.internal.streams.codecs.isolated import IN_PROCESS
+from archivey.internal.streams.codecs import natives
 
 
 def private_writable_mib():
@@ -271,7 +270,7 @@ def private_writable_mib():
 data = lzma.compress(b"x" * 100)
 before = private_writable_mib()
 for i in range(1, {_DROPS + 1}):
-    IN_PROCESS.lzma_decompressor(format=lzma.FORMAT_XZ).decompress(data)
+    natives.lzma_decompressor(format=lzma.FORMAT_XZ).decompress(data)
     if i % {_EVERY} == 0:
         print(private_writable_mib() - before, flush=True)
 """

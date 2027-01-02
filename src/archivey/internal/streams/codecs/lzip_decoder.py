@@ -54,7 +54,6 @@ from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.hashing import crc32_combine
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsageRecorder
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
 from archivey.internal.streams.codecs.lzip_ahead import (
     HEADER_SIZE,
     MAGIC,
@@ -62,6 +61,7 @@ from archivey.internal.streams.codecs.lzip_ahead import (
     LzipMemberFinder,
     alone_header,
 )
+from archivey.internal.streams.codecs.natives import lzma_decompressor
 from archivey.internal.streams.codecs.xz_decoder import lzma_error_to_archivey
 from archivey.internal.streams.decompressor_stream import (
     TRAILING_DATA_CANDIDATES,
@@ -367,7 +367,6 @@ class _LzipState:
         limits: DecoderLimits,
         offset: int,
         read_bound: int | None = None,
-        natives: Natives = IN_PROCESS,
         usage: ResourceUsageRecorder | None = None,
         *,
         one_member: bool = False,
@@ -380,7 +379,6 @@ class _LzipState:
         self._ready = memoryview(b"")
         self._limits = limits
         self._read_bound = read_bound
-        self._natives = natives
         self._usage = usage
         # File offset of the current member's header, for error messages.
         self._comp_offset = offset
@@ -644,7 +642,7 @@ class _LzipState:
     def _start_member(self, dictionary: int) -> None:
         """Initialise a new member, decoded here."""
         try:
-            self._dec = self._natives.lzma_decompressor(format=lzma.FORMAT_ALONE)
+            self._dec = lzma_decompressor(format=lzma.FORMAT_ALONE)
             self._dec.decompress(alone_header(dictionary))
         except lzma.LZMAError as e:
             # Only damage reaches here for a real member (see ``flush``).
@@ -680,8 +678,8 @@ class MemberDecode:
     """The decode of one member, from its header to its trailer, for a salvage trial
     (:class:`~.whole_unit_segments.UnitDecode`)."""
 
-    def __init__(self, limits: DecoderLimits, natives: Natives) -> None:
-        self._state = _LzipState(limits, 0, natives=natives, one_member=True)
+    def __init__(self, limits: DecoderLimits) -> None:
+        self._state = _LzipState(limits, 0, one_member=True)
 
     @property
     def eof(self) -> bool:
@@ -706,7 +704,6 @@ class LzipDecoder(BaseDecoder):
         collector: DiagnosticCollector | None,
         limits: DecoderLimits,
         read_bound: int | None = None,
-        natives: Natives = IN_PROCESS,
         usage: ResourceUsageRecorder | None = None,
         origin: int = 0,
         ahead: LzipMemberFinder | None = None,
@@ -717,7 +714,6 @@ class LzipDecoder(BaseDecoder):
         self._origin = origin
         self._limits = limits
         self._read_bound = read_bound
-        self._natives = natives
         self._usage = usage
         self._comp_cursor = comp_cursor
         self._decomp_cursor = decomp_cursor
@@ -732,7 +728,6 @@ class LzipDecoder(BaseDecoder):
                 self._limits,
                 self._origin + point.compressed_offset,
                 self._read_bound,
-                self._natives,
                 self._usage,
                 ahead=self._ahead,
             ),
@@ -741,7 +736,6 @@ class LzipDecoder(BaseDecoder):
             collector=self._collector,
             limits=self._limits,
             read_bound=self._read_bound,
-            natives=self._natives,
             usage=self._usage,
             origin=self._origin,
             ahead=self._ahead,
@@ -823,7 +817,6 @@ def LzipDecompressorStream(
     decoder_limits: DecoderLimits = DecoderLimits(),
     report_trailing_data: bool = False,
     probe_read_bound: int | None = None,
-    natives: Natives = IN_PROCESS,
     usage: ResourceUsageRecorder | None = None,
     file_index: bool = True,
     source_origin: int = 0,
@@ -848,7 +841,6 @@ def LzipDecompressorStream(
                 decoder_limits,
                 source_origin + point.compressed_offset,
                 probe_read_bound,
-                natives,
                 usage,
                 ahead=ahead,
             ),
@@ -857,7 +849,6 @@ def LzipDecompressorStream(
             collector=collector,
             limits=decoder_limits,
             read_bound=probe_read_bound,
-            natives=natives,
             usage=usage,
             origin=source_origin,
             ahead=ahead,

@@ -55,7 +55,7 @@ class _LzipSegments(WholeUnitSegments):
 
     @override
     def decode_unit(self, config: StreamConfig) -> MemberDecode:
-        return MemberDecode(config.decoder_limits, config.natives)
+        return MemberDecode(config.decoder_limits)
 
     @override
     def refuses(self, exc: Exception, config: StreamConfig) -> bool:
@@ -110,7 +110,6 @@ class _LzipSegments(WholeUnitSegments):
             file_index=False,
             decoder_limits=config.decoder_limits,
             report_trailing_data=config.report_trailing_data,
-            natives=config.natives,
             usage=config.usage,
             source_origin=config.source_origin,
             owns_inner=True,

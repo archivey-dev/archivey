@@ -115,10 +115,9 @@ def _codec_imports(path: Path) -> set[str]:
     return {f"src/archivey/internal/streams/codecs/{name}.py" for name in found}
 
 
-# Process plumbing a decoder imports, not decoding: main CI's kernel tests cover it.
+# Builders of library decoders, not decoding: main CI's kernel tests cover it.
 _NOT_DECODING = {
-    f"src/archivey/internal/streams/codecs/{name}.py"
-    for name in ("decoder_child", "decoder_worker", "isolated")
+    f"src/archivey/internal/streams/codecs/{name}.py" for name in ("natives",)
 }
 
 

@@ -211,7 +211,7 @@ or damaged, so the script doesn't print a partial list as if it were the whole a
 ## Checking uploaded archives
 
 An archive uploaded by a user can be built to harm the server that opens it. The recipes in this
-group read uploads with lower limits than the defaults, run decoders in child processes, and treat
+group read uploads with lower limits than the defaults, and treat
 anything unusual as a reason to refuse the upload. [Security](security.md) explains what archivey
 protects against and where that stops.
 
@@ -354,8 +354,8 @@ What each exception means for an upload:
   damage from a wrong password, so damage in an encrypted member raises this too.
 - **`CorruptionError`**, with its subclass `TruncatedError`: the data is damaged or ends early.
 - **`ResourceLimitError`**: the archive went over a limit. Its subclass `ResourceUnavailableError`
-  means the machine ran short instead: a decoder's child process was killed from outside, most
-  often by the out-of-memory killer, or no child process could start. Retrying with more memory
+  means the machine ran short instead: `unrar`, or the process rapidgzip runs in, was killed from
+  outside, most often by the out-of-memory killer, or couldn't start. Retrying with more memory
   may work; raising a limit won't.
 - **`DiagnosticRaisedError`**: `DiagnosticPolicy.STRICT` raised a diagnostic. `e.diagnostic.code`
   says which one.

@@ -123,8 +123,8 @@ binds.
   structural invariant over many string checks.** Replace several ad-hoc checks for one
   hazard with one structural invariant.
 - [DR-20](#dr-20-parse-in-python-isolate-native-code-that-can-crash). **Parse in Python;
-  isolate native code that can crash.** Parsers are pure Python; a native codec that can
-  crash runs in a child process.
+  isolate native code that can crash.** Parsers are pure Python; a native codec that is
+  known to crash runs in a child process.
 - [DR-21](#dr-21-defer-a-fix-that-a-planned-rewrite-absorbs-and-document-it). **Defer a
   fix that a planned rewrite absorbs, and document it.** A fix that a planned rewrite
   absorbs waits for it, documented meanwhile.
@@ -1194,8 +1194,9 @@ contract, as `py7zr` and `rarfile` would, stays out even when that means more wo
 **Rulings.** ADR 0001, 0002, 0009. rapidgzip (PR 493) runs in a child process rather
 than reading the whole file first, which "defeats much of the accelerator usefulness". A
 library whose crashes are fixed upstream comes back into the process with a minimum
-version checked at run time (pyppmd, ADR 0023). Only a `unar` that passes the RAR5 probe
-is used (2026-10-01). Zero-dependency core (ADR 0011).
+version checked at run time (pyppmd, ADR 0023). A library that is only suspected is
+fuzzed and then decodes in the process, or is not used (bzip3, ADR 0024). Only a `unar`
+that passes the RAR5 probe is used (2026-10-01). Zero-dependency core (ADR 0011).
 
 ### DR-21. Defer a fix that a planned rewrite absorbs, and document it
 

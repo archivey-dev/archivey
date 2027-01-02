@@ -48,7 +48,6 @@ from archivey.config import (
     DEFAULT_ARCHIVEY_CONFIG,
     ArchiveyConfig,
     DecoderLimits,
-    ProcessIsolation,
 )
 from archivey.cost import StreamCapability
 from archivey.exceptions import (
@@ -130,8 +129,7 @@ class ContentProbe(Protocol):
     for the total ``[0, n)`` of compressed bytes a probe will read and decode past its
     sample (Brotli's chain decode), before it reads them; ``False`` means not covered,
     and the probe keeps its verdict.
-    ``isolation`` is the caller's ``process_isolation``: where the probe's trial decode
-    runs. ``decoder_limits`` is the caller's :class:`~archivey.config.DecoderLimits`: a trial
+    ``decoder_limits`` is the caller's :class:`~archivey.config.DecoderLimits`: a trial
     decode whose decoder is over its ``max_decoder_memory`` raises
     ``ResourceLimitError``, which detection reads as "can't tell".
     """
@@ -144,7 +142,6 @@ class ContentProbe(Protocol):
         source_length: int | None = None,
         read_at: Callable[[int, int], bytes | None] | None = None,
         charge_decode: Callable[[int], bool] | None = None,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
     ) -> ProbeVerdict: ...
 

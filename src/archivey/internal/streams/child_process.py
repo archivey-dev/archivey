@@ -1,10 +1,9 @@
 """Start a child process, end it, and read how it ended from its return code.
 
-A native decoder that archivey runs in a child process (see ``decoder_child`` and
-``rapidgzip_child``) can crash on hostile input. Only a crash is a
-verdict on the data. A child ended from outside (the out-of-memory killer, an
-operator, a supervisor) says nothing about the data, and the caller must not be told
-it does.
+rapidgzip, which archivey runs in a child process (see ``rapidgzip_child``), can crash
+on hostile input. Only a crash is a verdict on the data. A child ended from outside (the
+out-of-memory killer, an operator, a supervisor) says nothing about the data, and the
+caller must not be told it does.
 
 The external data programs (``unrar``, ``unar``; see ``archivey.internal.external``)
 start and end through the same functions, and map their own exit statuses.
@@ -189,7 +188,7 @@ def is_system_kill(returncode: int | None) -> bool:
 
 
 def outside_death(returncode: int | None, what: str) -> tuple[type[ArchiveyError], str]:
-    """The error class and unescaped message for a decoder child that ended without
+    """The error class and unescaped message for a rapidgzip child that ended without
     crashing (see :func:`is_crash`). The caller builds the exception, so its message is
     escaped once, there.
 
@@ -201,7 +200,7 @@ def outside_death(returncode: int | None, what: str) -> tuple[type[ArchiveyError
     ``signal_exit_error`` in ``archivey.internal.external.cli`` classifies the end of
     ``unrar`` and ``unar`` the same way for SIGKILL, with "program" wording. It differs
     on crash signals: there a crash is no verdict either, because ``unar`` crashes on
-    valid archives, while a decoder child's crash here is left to the caller to call
+    valid archives, while the decoder's crash here is left to the caller to call
     corruption. A change to the SIGKILL classification belongs in both places.
     """
     if is_system_kill(returncode):
@@ -222,8 +221,8 @@ def outside_death(returncode: int | None, what: str) -> tuple[type[ArchiveyError
     )
 
 
-# Set on an error that says nothing about the data a decoder child was given: the child
-# ended from outside (:func:`outside_death_error`) or could not start. Read by the seek
+# Set on an error that says nothing about the data a child was given: the child
+# ended from outside (:func:`outside_death`) or could not start. Read by the seek
 # index check, which drops an index only for a verdict on the data
 # (``decompressor_stream._is_data_verdict``).
 _NO_VERDICT = "_archivey_no_verdict_on_the_data"
@@ -238,13 +237,6 @@ def mark_no_verdict(exc: ArchiveyError) -> ArchiveyError:
 def is_no_verdict(exc: BaseException) -> bool:
     """Whether ``exc`` was marked by :func:`mark_no_verdict`."""
     return getattr(exc, _NO_VERDICT, False) is True
-
-
-def outside_death_error(returncode: int | None, what: str) -> ArchiveyError:
-    """The error :func:`outside_death` describes, built and marked as no verdict on the
-    data (:func:`mark_no_verdict`)."""
-    cls, message = outside_death(returncode, what)
-    return mark_no_verdict(cls(message))
 
 
 def describe_exit(returncode: int | None) -> str:

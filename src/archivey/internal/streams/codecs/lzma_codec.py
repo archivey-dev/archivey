@@ -19,7 +19,6 @@ import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, BinaryIO
 
-from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -53,11 +52,8 @@ from archivey.internal.streams.codecs.framed_decoder import (
     StreamStart,
     never_starts,
 )
-from archivey.internal.streams.codecs.isolated import (
-    IN_PROCESS,
-    Natives,
-)
 from archivey.internal.streams.codecs.lzip_decoder import LzipDecompressorStream
+from archivey.internal.streams.codecs.natives import lzma_decompressor
 from archivey.internal.streams.codecs.script_payload import check_lzip, check_xz
 from archivey.internal.streams.codecs.xz_ahead import XzBlockFinder
 from archivey.internal.streams.codecs.xz_decoder import (
@@ -141,7 +137,6 @@ class XzCodec(_SizedLzmaCodec):
             return open_xz_head(
                 source,
                 config.probe_read_bound,
-                config.natives,
                 config.decoder_limits,
                 filters_off=xz_filters_off(config.excluded_methods),
             )
@@ -159,7 +154,6 @@ class XzCodec(_SizedLzmaCodec):
             report_trailing_data=config.report_trailing_data,
             refuse_input_after_end=config.refuse_input_after_end,
             initial_index=config.seek_index,
-            natives=config.natives,
             usage=config.usage,
             filters_off=filters_off,
             source_origin=config.source_origin,
@@ -191,7 +185,6 @@ class LzipCodec(_SizedLzmaCodec):
             decoder_limits=config.decoder_limits,
             report_trailing_data=config.report_trailing_data,
             probe_read_bound=config.probe_read_bound,
-            natives=config.natives,
             usage=config.usage,
             source_origin=config.source_origin,
             jobs=block_jobs(config, dictionaries=True),
@@ -395,13 +388,11 @@ class _AloneDecompressor:
         self,
         limits: DecoderLimits,
         read_bound: int | None,
-        natives: Natives,
         usage: ResourceUsageRecorder | None = None,
     ) -> None:
         self._limits = limits
         self._usage = usage
         self._read_bound = read_bound
-        self._natives = natives
         self._header: bytes | None = b""
         self._dec: Decompressor | None = None
         # The marker-reading decoder; only for a known size, where liblzma fails the
@@ -417,10 +408,8 @@ class _AloneDecompressor:
         # The cap is liblzma's ``memlimit`` on read (``new_capped_decompressor``); a
         # probe clamps the dictionary instead.
         if self._read_bound is None:
-            return new_capped_decompressor(
-                self._limits, lzma.FORMAT_ALONE, self._natives
-            )
-        return self._natives.lzma_decompressor(format=lzma.FORMAT_ALONE)
+            return new_capped_decompressor(self._limits, lzma.FORMAT_ALONE)
+        return lzma_decompressor(format=lzma.FORMAT_ALONE)
 
     def _start(self, header: bytes) -> tuple[bytes, bytes]:
         """Build the decoder(s); return each one's copy of the header."""
@@ -529,8 +518,8 @@ class _AloneDecompressor:
         return out
 
     def _drop_marker_decoder(self) -> None:
-        # Give its child process back now: PyPy frees a dropped proxy only at a later
-        # collection (``release_decoder``).
+        # End it now: PyPy frees a dropped decoder only at a later collection
+        # (``release_decoder``).
         if self._marker_dec is not None:
             release_decoder(self._marker_dec)
             self._marker_dec = None
@@ -570,7 +559,6 @@ class _AloneDecompressor:
 def _new_alone_decompressor(
     read_bound: int | None,
     limits: DecoderLimits,
-    natives: Natives = IN_PROCESS,
     usage: ResourceUsageRecorder | None = None,
 ) -> Decompressor:
     """A decompressor for one Alone stream (:class:`_AloneDecompressor`).
@@ -585,7 +573,7 @@ def _new_alone_decompressor(
     probe may have misread. A probe (``read_bound``) clamps the dictionary instead, and
     the cap is checked against the clamped size.
     """
-    return _AloneDecompressor(limits, read_bound, natives, usage)
+    return _AloneDecompressor(limits, read_bound, usage)
 
 
 def _alone_dictionary(header: bytes) -> int | None:
@@ -614,7 +602,6 @@ class LzmaAloneCodec(_LzmaErrorCodec):
         decompressor = _new_alone_decompressor(
             config.probe_read_bound,
             config.decoder_limits,
-            config.natives,
             config.usage,
         )
         if config.probe_read_bound is not None:
@@ -652,7 +639,6 @@ class LzmaAloneCodec(_LzmaErrorCodec):
         source_length: int | None = None,
         read_at: ProbeReadAt | None = None,
         charge_decode: ProbeChargeDecode | None = None,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
     ) -> ProbeVerdict:
         """Recognize LZMA Alone: plausible 13-byte header that then yields decode output.
@@ -678,7 +664,6 @@ class LzmaAloneCodec(_LzmaErrorCodec):
                 prefix,
                 source_length=source_length,
                 require_output=True,
-                isolation=isolation,
                 decoder_limits=decoder_limits,
             )
         )
@@ -766,11 +751,10 @@ class _RawLzmaCodec(_LzmaErrorCodec):
         # there and DataAfterEndError here. ``LZMAFile`` would instead have started
         # a second raw stream on those bytes and delivered it as content. Raw LZMA
         # is container-only, so the stream always refuses them (``refuse_input_after_end``).
-        natives = config.natives
         if params.unpack_size is None:
             return FramedDecompressorStream(
                 source,
-                lambda _restart: natives.lzma_decompressor(
+                lambda _restart: lzma_decompressor(
                     format=lzma.FORMAT_RAW, filters=filters
                 ),
                 codec_name="lzma",
@@ -786,9 +770,7 @@ class _RawLzmaCodec(_LzmaErrorCodec):
         lzma2 = any(spec.get("id") == lzma.FILTER_LZMA2 for spec in filters)
         return DecompressorStream(
             source,
-            make_decoder=lambda _p, _i: _LzmaToSizeDecoder(
-                filters, size, lzma2=lzma2, natives=natives
-            ),
+            make_decoder=lambda _p, _i: _LzmaToSizeDecoder(filters, size, lzma2=lzma2),
             collector=config.collector,
             codec_name="lzma",
             refuse_input_after_end=True,
@@ -856,15 +838,11 @@ class _LzmaToSizeDecoder(BaseDecoder):
         size: int,
         *,
         lzma2: bool,
-        natives: Natives = IN_PROCESS,
     ) -> None:
         self._filters = filters
         self._size = size
         self._lzma2 = lzma2
-        self._natives = natives
-        self._decomp = natives.lzma_decompressor(
-            format=lzma.FORMAT_RAW, filters=filters
-        )
+        self._decomp = lzma_decompressor(format=lzma.FORMAT_RAW, filters=filters)
         self._produced = 0
         # Delta filters in the chain (7z's Delta coders over LZMA1) turn the zeros
         # that the range-coder check decodes into copies of earlier output, so the
@@ -888,9 +866,7 @@ class _LzmaToSizeDecoder(BaseDecoder):
 
     def recreate(self, point: SeekPoint, inner: BinaryIO) -> Decoder:
         del point, inner
-        return _LzmaToSizeDecoder(
-            self._filters, self._size, lzma2=self._lzma2, natives=self._natives
-        )
+        return _LzmaToSizeDecoder(self._filters, self._size, lzma2=self._lzma2)
 
     def _surplus(self) -> None:
         """The input holds bytes after the stream's end: the stream refuses them."""

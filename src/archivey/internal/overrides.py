@@ -14,11 +14,11 @@ the checker's bundled stubs; nothing imports it at run time. The cost is that ne
 checker reads the stand-in any more; the Python 3.11 test jobs, which import it, are
 what keep it working.
 
-The decoder worker scripts a child loads by path may import neither ``archivey`` nor
-``typing``; ``rapidgzip_worker.py`` keeps a copy of the stand-in for that reason. The
-readers on the public-names list (``tests/test_plugin_modules_use_public_api.py``)
-keep a three-line copy too, as a format written outside archivey would, since they
-may not import this module.
+The worker script that a child runs by path may import neither ``archivey`` nor
+``typing``; that script, ``rapidgzip_worker.py``, keeps a copy of the stand-in for that
+reason. The readers on the public-names list
+(``tests/test_plugin_modules_use_public_api.py``) keep a three-line copy too, as a
+format written outside archivey would, since they may not import this module.
 """
 
 from __future__ import annotations

@@ -750,7 +750,7 @@ def test_the_child_writes_no_core_dump(tmp_path: Path) -> None:
     # worker's function is run in a fresh interpreter.
     probe = """
         import ctypes
-        from archivey.internal.streams.codecs.decoder_worker import disable_core_dumps
+        from archivey.internal.streams.codecs.rapidgzip_worker import disable_core_dumps
         disable_core_dumps()
         print(ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))  # PR_GET_DUMPABLE
     """

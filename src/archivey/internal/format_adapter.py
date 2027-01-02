@@ -54,7 +54,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext, supp
 from dataclasses import fields, replace
 from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, ParamSpec, TypeVar, cast
 
-from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
+from archivey.config import ArchiveyConfig, DecoderLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.detection_cost import BALANCED_BUDGET
 from archivey.diagnostics import (
@@ -5194,7 +5194,6 @@ def prefix_probe(probe: object) -> ContentProbe:
         source_length: int | None = None,
         read_at: Callable[[int, int], bytes | None] | None = None,
         charge_decode: Callable[[int], bool] | None = None,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
         context: object = None,
     ) -> ProbeVerdict:
@@ -5921,7 +5920,7 @@ def _refinement_check(
             except MemoryError:
                 raise
             except ResourceUnavailableError as exc:
-                # No decoder child could run: the check could not tell, as for a probe.
+                # The system ran short: the check could not tell, as for a probe.
                 detection_logger.info(
                     "refinement check %r could not run: %s", path, exc
                 )

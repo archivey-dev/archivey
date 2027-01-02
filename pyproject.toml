@@ -137,9 +137,8 @@ seekable = [
 # bzip3 reads .bz3 files, a format little else reads, so it is in neither [recommended]
 # nor [all]. Its wheels bundle libbzip3 (LGPL-3). 0.1.11 publishes wheels for CPython
 # 3.11 to 3.15 on Linux, macOS and Windows, and no sdist, so the extra does not install on
-# PyPy or free-threaded 3.13 (docs/install.md says so). archivey decodes it in a child
-# process unless process_isolation is NONE, as PPMd: libbzip3 had seven memory-safety CVEs
-# in 2023 (fixed in 1.2.3).
+# PyPy or free-threaded 3.13 (docs/install.md says so). archivey checks the
+# version at run time too (``codecs/deps.py``).
 # >=0.1.11: 0.1.10's libbzip3 (1.5.3) let a block declare more output than it holds, and
 # the rest of the output was uninitialized memory (dev-docs/formats/bzip3.md §4).
 bzip3 = [

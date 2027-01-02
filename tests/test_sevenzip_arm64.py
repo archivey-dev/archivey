@@ -27,7 +27,6 @@ from archivey.internal.backends.sevenzip.pipeline import plan_folder
 from archivey.internal.kernels.python import filters as twin
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64, arm64_decode
-from archivey.internal.streams.codecs.isolated import IN_PROCESS
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     BranchFilterDecoder,
     FilterStream,
@@ -51,9 +50,7 @@ def excluded(request: pytest.FixtureRequest) -> frozenset[OptionalLibrary]:
 def _decoder(
     excluded: frozenset[OptionalLibrary], start_offset: int, unpack_size: int
 ) -> BranchFilterDecoder:
-    make_branch = branch_maker(
-        FILTER_ARM64, start_offset, excluded=excluded, natives=IN_PROCESS
-    )
+    make_branch = branch_maker(FILTER_ARM64, start_offset, excluded=excluded)
     assert make_branch is not None
     python = OptionalLibrary.ARCHIVEY_SPEEDUPS in excluded
     assert isinstance(make_branch(), (twin.Arm64Decoder, twin.RiscvDecoder)) is python

@@ -1800,11 +1800,9 @@ One that your decoder refuses with `UnsupportedFeatureError` is still listed, wi
 A format that wraps xz streams in a framing of its own, as Apple's pbzx does, gets
 archivey's xz decoder from `call.core_decompressor(StreamFormat.XZ)`, one decoder per
 xz stream. It refuses a dictionary over `limits.max_decoder_memory` before allocating
-it, refuses a block that runs a filter the caller's `FormatPolicy` excludes, runs in a
-decoder child when the caller's process isolation asks for one, and raises archivey's own
-exceptions, so `translate_exception` need not know liblzma. Bytes fed
-after the end of its stream are in its `unused_data`. It gives back its decoder child
-when its xz stream ends, and archivey gives back one it still holds when the stream
+it, refuses a block that runs a filter the caller's `FormatPolicy` excludes, and raises
+archivey's own exceptions, so `translate_exception` need not know liblzma. Bytes fed
+after the end of its stream are in its `unused_data`. archivey closes it when the stream
 closes. No other stream format is served yet.
 
 ```python
@@ -1903,37 +1901,28 @@ before it raises (unless `recover_partial_data` is `OFF` for a stream).
 ### A native decoder library
 
 A codec whose decoder is a native library names its decoder object in `native`, as
-`"module:Name"`, and builds it with `call.native(...)`. archivey builds it in this
-process, or in a decoder child process when the caller's `process_isolation` asks for
-one; `native_isolation = "known_crashes"` asks for a child under the default setting
-too, for a library with a history of memory-safety bugs. The exception types listed in
-`native_errors` (a tuple of class names) reach `translate_exception` as one
-`NativeError(type_name, message)`, wherever the object ran. `register_codec` refuses a
-handler whose `native_errors` is not such a tuple, whose `native_isolation` is not one
-of its two values, or whose `metadata_head` is not a whole number of bytes. In a child,
-what the decoder prints is dropped: the child's standard output is not the pipe archivey
-reads its answers from. For a library that is not one decoder object, name a small
-class in a module of your package that imports only that library.
+`"module:Name"`, and builds it with `call.native(...)`. It runs in the caller's process,
+where a crash in it ends the program, so use a library that is safe on damaged and hostile
+data. The exception types listed in `native_errors` (a tuple of class names) reach
+`translate_exception` as one `NativeError(type_name, message)`. `register_codec` refuses a
+handler whose `native_errors` is not such a tuple, or whose `metadata_head` is not a whole
+number of bytes. For a library that is not one decoder object, name a small class in a
+module of your package.
 
 A library that only speeds up a decoder you also have in Python goes in `speedups`, not
 `requires`: without it the format stays readable and `format_availability` lists it in
 `faster_with`. `call.native(optional=True)` then returns `None` when none of the
-`speedups` is installed and allowed by the caller's library policy, or when the object
-must run in a decoder child and none can start, so the handler uses its Python decoder.
-Otherwise it builds the object with `libraries=`, the ones it may use, in the order the
-handler lists them. archivey finds them without importing them, so one may still fail to
-import (a broken build): the class imports each inside `try: ... except Exception` and
-skips the ones that fail, or that lack what it needs. Give it a `libraries_used()`
-method that returns the ones it imported and uses: archivey lists those in
-`backends_used`, and `call.native(optional=True)` returns `None` when it uses none (a
-library can import and still be unusable, such as a build without the algorithm).
-archivey asks once, right after building the object, so the answer must not change
+`speedups` is installed and allowed by the caller's library policy, so the handler uses its Python
+decoder. Otherwise it builds the object with `libraries=`, the ones it may use, in the order the
+handler lists them. archivey finds them without importing them, so one may still fail to import (a
+broken build): the class imports each inside `try: ... except Exception` and skips the ones that
+fail, or that lack what it needs. Give it a `libraries_used()` method that returns the ones it
+imported and uses: archivey lists those in `backends_used`, and `call.native(optional=True)` returns
+`None` when it uses none (a library can import and still be unusable, such as a build without the
+algorithm). archivey asks once, right after building the object, so the answer must not change
 afterwards. Without the method, every library passed is listed. A `libraries_failed()` method may
-also return a dict of each one that failed to import, to why: archivey warns about each
-once, in your caller's process (a decoder child's own log is not kept), and stops
-passing it for the rest of the process to objects that run where it failed. A library
-that failed in a decoder child is still passed to objects in the caller's process, and
-the other way round, so each place warns once:
+also return a dict of each one that failed to import, to why: archivey warns about each once, and
+stops passing it for the rest of the process:
 
 ```python
 class FastHandler(CodecHandler):
@@ -2403,9 +2392,6 @@ speedups = ["fast_toz"]
 `install_hint`, with the meaning they have on the handler and in the table above. Everything else
 (`concatenated`, `metadata_head`, `holds_back_errors`, `extra_keys` and so on) goes on the handler
 only. Don't call `register_codec()` for it.
-
-If the codec's `native` names a module of your own package, that module has to import only the
-library it decodes with. A decoder process runs that one file, without the rest of your package.
 
 The third table, `[[method]]`, is for archivey's own packages: a compression method that only
 archives use, such as ZIP's Shrink. archivey refuses it from any other package.

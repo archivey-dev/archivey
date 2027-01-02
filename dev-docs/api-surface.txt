@@ -875,7 +875,6 @@ method archivey.formats.CodecHandler.member_name(self, source_name: str | None, 
 attribute archivey.formats.CodecHandler.metadata_head = 0
 attribute archivey.formats.CodecHandler.native = None
 attribute archivey.formats.CodecHandler.native_errors = ()
-attribute archivey.formats.CodecHandler.native_isolation = 'native_decoders'
 attribute archivey.formats.CodecHandler.probe = None
 attribute archivey.formats.CodecHandler.requires = ()
 attribute archivey.formats.CodecHandler.restart_points = False

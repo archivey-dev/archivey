@@ -97,9 +97,9 @@ Atheris writes the crashing input as an artifact of the run.
    lz4, zstd), first check [Known issues](known-issues.md). A known signature needs
    nothing. A new one is an archivey bug, not a vulnerability: [`SECURITY.md`](../SECURITY.md)
    §Scope lists a crash inside an in-process native decoder as a documented limit. Record
-   the signature in Known issues and report it upstream. If the crash is in a decoder
-   that runs in the caller's process, the usual fix is to run that decoder in the child
-   process too ([process isolation](topics/process-isolation.md) §2).
+   the signature in Known issues and report it upstream. Until a fixed
+   release exists, archivey can refuse the versions that crash
+   ([process isolation](topics/process-isolation.md) §2.5).
    Use [A security report arrives](#a-security-report-arrives) only when the crash goes
    further than `SECURITY.md` §Scope says, for example memory corruption that the input
    can steer.
@@ -175,6 +175,7 @@ What to do per package if its upstream stops for good:
 | `google-crc32c` | none (dev group) | the CRC-32C of Snappy (`.sz`) chunks | nothing breaks: `crc32c` if installed, else archivey-speedups, else archivey's Python CRC (about 20 MB/s) | Nothing to do; `crc32c` (LGPL-2.1+) has the same use and wider wheels |
 | `tqdm` | recommended | CLI progress bars | no progress bars | Drop it; the CLI already works without it |
 | `compress-utils` | none (dev group) | Snappy blocks, and LZO1X without archivey-speedups | nothing breaks: archivey-speedups, else Python, decodes both | Nothing to do. `python-lzo` (GPL, no Linux wheels) was the accelerator before it, and stays a test oracle |
+| `bzip3` | bzip3 (not in recommended) | `.bz3` files; older than 0.1.11 is not used (`deps.bzip3`) | `.bz3` files raise `PackageNotInstalledError` | Leave the extra in place while its wheels install, then remove the format. Read [`formats/bzip3.md`](formats/bzip3.md) §4 before raising the minimum: the fuzzing was of 0.1.11 |
 | `rapidgzip` | seekable (not in recommended) | faster gzip, zlib, DEFLATE and bzip2 with random access; runs in a child process | nothing breaks: archivey uses the stdlib decoders and seeks get slower | Remove the accelerator, or leave the extra in place and let it go stale. Nothing depends on it for correctness |
 | `unrar` (external program) | none | compressed RAR members | `PackageNotInstalledError` naming `unrar` (or `unar`) | `unar` is the fallback backend. RAR listing and stored members do not need either program |
 

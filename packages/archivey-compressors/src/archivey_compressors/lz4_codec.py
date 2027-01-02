@@ -2,8 +2,7 @@
 
 A frame decodes in ``lz4.frame``; a legacy stream (``lz4 -l``), which ``lz4.frame``
 does not read, decodes block by block in ``lz4.block``. Both come from one native
-function (``lz4_worker.lz4_native``), and the caller's process isolation can put
-what it builds in a decoder child. Each stream gets its own decompressor; a frame or
+function (``lz4_worker.lz4_native``). Each stream gets its own decompressor; a frame or
 a legacy stream may follow another, and a skippable frame may come between them.
 
 The legacy format is the one the ``lz4`` command wrote before the frame format

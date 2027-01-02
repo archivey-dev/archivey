@@ -554,7 +554,7 @@ def _zisofs_refusal(entry: Zisofs) -> str | None:
 
 def _inflate_zisofs_block(context: ReaderContext, packed: bytes, most: int) -> bytes:
     """One zisofs block's zlib stream decoded, up to ``most`` bytes, through archivey's
-    block call (its limits and process isolation). The block is handed over whole, so
+    block call (its limits). The block is handed over whole, so
     a stream cut short, bytes after its end and a stream that decodes to more than
     ``most`` bytes all raise ``CorruptionError``."""
     return context.decompress_block(

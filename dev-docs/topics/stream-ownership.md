@@ -51,8 +51,7 @@ files, child processes. A backend constructor that opens something of its own cl
 before it lets an exception out, and does not leave that to garbage collection, which
 the exception's traceback holds up. `tests/test_refused_open_releases.py` takes one
 sample of each of 19 formats, fails each of the first and last eight reads or seeks of
-the file, cuts the file at five places, and looks for what is left. Idle
-decoder processes are the exception: they are kept for the next stream on purpose.
+the file, cuts the file at five places, and looks for what is left.
 
 `AesDecryptStream` is a `ReadOnlyIOStream`, so it is absent from the
 `DelegatingStream` inventory and from the leak oracle's pinned population

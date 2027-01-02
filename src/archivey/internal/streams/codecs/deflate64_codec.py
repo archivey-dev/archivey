@@ -52,7 +52,6 @@ class Deflate64Codec(StreamCodec):
             source,
             collector=config.collector,
             refuse_input_after_end=config.refuse_input_after_end,
-            natives=config.natives,
         )
 
     @override

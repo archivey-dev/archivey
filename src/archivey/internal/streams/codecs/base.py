@@ -20,7 +20,6 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, BinaryIO, ClassVar
 
-from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyError,
     PackageNotInstalledError,
@@ -32,6 +31,7 @@ from archivey.internal.config import (
     DEFAULT_STREAM_CONFIG,
     DecoderLimits,
     StreamConfig,
+    without_accelerators,
 )
 from archivey.internal.detection_workspace import DETECTION_LIMIT
 from archivey.internal.excluded_libraries import (
@@ -363,6 +363,8 @@ _SKIPPABLE_FRAME = (range(0x50, 0x60), b"\x2a", b"\x4d", b"\x18")
 # further in (measured: 7 of 800 ``/usr/share/perl`` modules detected as Brotli at 256,
 # none at 4096).
 _PROBE_PREFIX = DETECTION_LIMIT
+# A probe's decode: the standard library, on the calling thread.
+_PROBE_CONFIG = without_accelerators(DEFAULT_STREAM_CONFIG)
 # Output drain when the whole source is visible and completeness is checked. Caps
 # expansion bomb cost (a 4 KiB zlib sample can expand to ~4 MiB); large enough to
 # catch the small/medium truncations that dominate measured fabrications.
@@ -846,7 +848,6 @@ class StreamCodec:
         source_length: int | None = None,
         read_at: ProbeReadAt | None = None,
         charge_decode: ProbeChargeDecode | None = None,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
     ) -> ProbeVerdict:
         """The verdict on ``prefix`` as this codec's stream: ``REJECTED`` when it is
@@ -1049,7 +1050,6 @@ class StreamCodec:
         source_length: int | None = None,
         require_output: bool = False,
         sample_bytes: int = _PROBE_PREFIX,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
         excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> bool:
@@ -1091,7 +1091,6 @@ class StreamCodec:
             out_budget=out_budget,
             fully_visible=fully_visible,
             require_output=require_output,
-            isolation=isolation,
             decoder_limits=decoder_limits,
             excluded=excluded,
         )
@@ -1103,7 +1102,6 @@ class StreamCodec:
         out_budget: int,
         fully_visible: bool = False,
         require_output: bool = False,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
         excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> bool:
@@ -1121,11 +1119,10 @@ class StreamCodec:
         # whichever is smaller) is "can't tell".
         # The most output read below: the budget, then one byte past it.
         config = replace(
-            DEFAULT_STREAM_CONFIG,
+            _PROBE_CONFIG,
             decoder_limits=decoder_limits,
             probe_read_bound=out_budget + 1,
             excluded_libraries=excluded,
-            process_isolation=isolation,
         )
         try:
             with open_codec_stream(self.codec, source, config=config) as stream:
@@ -1163,8 +1160,7 @@ class StreamCodec:
             return not fully_visible
         except ResourceLimitError:
             # The decoder this probe needs is over the caller's ``max_decoder_memory``
-            # (or a probe ceiling), or its child could not run: "can't tell", which
-            # detection records and logs.
+            # (or a probe ceiling): "can't tell", which detection records and logs.
             raise
         except ArchiveyError:
             return False

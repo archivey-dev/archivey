@@ -31,9 +31,9 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
 
 - **A crash in native code can take your process with it.** Decoders written in C, such as the
   standard library's zlib, bz2 and lzma, run inside your process. Archivey runs rapidgzip, which is
-  known to crash on some damaged data, in a child process, and libbzip3 (every `.bz3` file) too, as
-  a precaution. A crash nobody has found yet in another decoder would still abort your process,
-  unless you read the archive in [a process of its own](#decoders-in-a-child-process).
+  known to crash on some damaged data, in a child process. A crash nobody has found yet in another
+  decoder would still abort your process, unless you read the archive in [a process of its
+  own](#decoders-in-a-child-process).
 
     ??? note "What about pyppmd?"
         pyppmd, which decodes PPMd, a method some 7z and ZIP archives use, could crash on damaged or
@@ -209,36 +209,22 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
 
 ## Decoders in a child process
 
-`ArchiveyConfig(process_isolation=...)` says which decoders run in a child process, where a crash
-costs only the member being read:
+Archivey runs one decoder, rapidgzip, in a child process, because it has crashed on some input. A
+crash there doesn't reach your program: the standard library's decoder reads on from the same place
+and says whether the data is damaged. A child process killed from outside, most often by the
+out-of-memory killer, raises `ResourceUnavailableError` or `ReadError`.
+`ArchiveyConfig(process_isolation=...)` says whether archivey may start that process:
 
-- **`ProcessIsolation.KNOWN_CRASHES`**, the default, isolates rapidgzip, which has crashed on some
-  input, and libbzip3 (`.bz3`), which fixed several memory-safety bugs in 2023. Every other decoder
-  runs in your process and costs nothing extra. Where no child process can start, such as in a
-  frozen application, rapidgzip gives way to the standard library's decoder with one warning, and a
-  `.bz3` file raises `ResourceUnavailableError`.
-- **`ProcessIsolation.NONE`** decodes everything in your process. It's for trusted files, tests,
-  and places that can't start processes. A crafted `.bz3` file can crash your process, and rapidgzip
-  isn't used.
+- **`ProcessIsolation.KNOWN_CRASHES`**, the default, allows it. Where no child process can start,
+  such as in a frozen application, rapidgzip gives way to the standard library's decoder with one
+  warning.
+- **`ProcessIsolation.NONE`** doesn't, and rapidgzip isn't used. It's for places that can't start
+  processes.
 
-If a crash in any decoder must not end your program, read the archive in a process of your own.
-
-A [plugin's](adding-a-format.md#a-native-decoder-library) native decoder follows this setting only
-if the plugin tells archivey about it. archivey can't see one that a plugin calls by itself, and
-that one runs in your process.
-
-AES and ZipCrypto decryption and checksums always run in your process. A child that crashes raises
-`CorruptionError`, and one killed from outside raises `ResourceUnavailableError` (SIGKILL, most
-often the out-of-memory killer) or `ReadError`. No setting limits how long a decoder takes; for that, see
-the time-limit recipe [above](#where-the-guarantees-stop).
-
-??? note "Why are processes reused, and what if a member damages one?"
-    Starting a process costs 12 to 18 ms, which on an archive of thousands of small members
-    would be minutes, so a process that finished a member cleanly decodes the next one. One that
-    reported an error isn't reused. A crash in a reused process
-    isn't blamed on the member being read, since an earlier member may have caused it: that member
-    is decoded again in a new process, and only a crash there counts. A process decodes at most 64
-    members before it's replaced.
+Every other decoder runs in your process, a [plugin's](adding-a-format.md#a-native-decoder-library)
+too, and so do AES and ZipCrypto decryption and checksums. If a crash in any of them must not end
+your program, read the archive in a process of your own. No setting limits how long a decoder takes;
+for that, see the time-limit recipe [above](#where-the-guarantees-stop).
 
 ## Hardening
 

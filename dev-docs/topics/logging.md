@@ -35,7 +35,7 @@ docstring gives the reason for each; a test holds the user page to that list.
 
 Other warnings are only logged, because they are about the machine, a package or the
 call: a scratch or staging file that could not be removed, a package that is installed
-but fails to import, a decoder child that cannot start, a bug in a plugin's probe or
+but fails to import, a rapidgzip child that cannot start, a bug in a plugin's probe or
 codec, a close that failed after another error (also a note on that error), and an
 `OpenFile` that fsspec decompresses.
 

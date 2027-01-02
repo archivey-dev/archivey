@@ -365,7 +365,7 @@ class LzopDecompressor:
     refuse it.
     """
 
-    # A block that fails (damage, a refused size, a decoder child that died) raises
+    # A block that fails (damage, a refused size) raises
     # only once the blocks before it are handed out (``_raise_after``), which the
     # codec declares (``holds_back_errors``).
 
@@ -439,9 +439,7 @@ class LzopDecompressor:
         try:
             self._fill()
         except Exception as exc:
-            # Any error, not only damage: a decoder child that died before this
-            # block raises ``ResourceUnavailableError``, and the output in hand is
-            # still good.
+            # Any error, not only damage: the output in hand is still good.
             if not out:
                 raise
             self._raise_after = exc

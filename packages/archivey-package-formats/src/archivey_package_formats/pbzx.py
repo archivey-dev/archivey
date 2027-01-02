@@ -16,7 +16,7 @@ multiple of ``C`` ends with the input. Apple writes ``C`` = 16 MiB.
 
 Each xz chunk is decoded by archivey's own xz decoder, which
 :meth:`~archivey.formats.CodecCall.core_decompressor` gives: under
-``DecoderLimits.max_decoder_memory``, under the caller's process isolation, and with the
+``DecoderLimits.max_decoder_memory``, and with the
 dictionary each chunk's first block declares counted as plain xz counts its own. Nothing
 is held whole: a stored chunk passes through as it arrives, and an xz chunk is fed to
 liblzma as it arrives, so a chunk size the header declares allocates nothing.

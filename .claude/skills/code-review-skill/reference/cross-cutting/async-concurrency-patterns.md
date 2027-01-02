@@ -21,9 +21,8 @@ and streaming passes stay single-owner.
 
 ## Child processes
 
-`internal/streams/child_process.py` starts and ends every child: the rapidgzip worker,
-the decoder worker (bzip3, and a plugin that asks for one), and the external programs
-(`unrar`, `unar`).
+`internal/streams/child_process.py` starts and ends every child: the rapidgzip worker
+and the external programs (`unrar`, `unar`).
 
 - [ ] A child starts through that module (`python_argv` passes `-P`, so a sibling module
   cannot shadow the standard library) and is always reaped, including on an exception

@@ -122,15 +122,15 @@ A plugin never sees `password=`. It hands over a `NeedsPassword`, and
   plugin may copy an offset from a damaged header; archivey's own indexes cannot give
   one.
 - **Why a block's state is limited to 256 bytes of plain values.** It is kept for each
-  block, compared between decodes, and sent to a decoder child. The charge is fixed and
+  block and compared between decodes. The charge is fixed and
   at least what CPython uses.
-- **What archivey lends is given back.** A decoder child behind `speedup()`,
-  `core_decompressor()` or `native()` returns when the stream closes, or the reader for
-  a reader's own `speedup()`. It also returns when `decompressor()` or the reader's
+- **What archivey lends, it closes.** An object from `speedup()`, `core_decompressor()`
+  or `native()` is closed when the stream closes, or the reader for a reader's own
+  `speedup()`. It is also closed when `decompressor()` or the reader's
   `open` raises. Each decompressor has a list of its own, so two that compare equal are
   not mixed up.
-- **A library that is found but broken** is remembered for each place it can run in, the
-  caller's process or a decoder child, because it can fail in one and work in the other.
+- **A library that is found but broken** is remembered for the process, so archivey
+  warns once and does not offer it again.
 - **What a call says about a ZIP member**: its method number and flags.
 - **A probe that decodes** is charged to detection's budget before the read. A
   `ResourceLimitError` from its `ProbeContext` means "cannot tell"
@@ -154,12 +154,12 @@ All are the maintainer's, from October to December 2026.
 - **No cipher functions.** A reader asks for `cryptography` with `require_library()` and
   uses it directly. Rejected: a name in archivey for each cipher, where the next format
   would need another.
-- **One `NativeError` for every native library**, the same in the caller's process and
-  from a child. Rejected: the library's own exception in one and a stand-in in the
-  other, and a subclass for each codec, which the child would have to know.
-- **A package's native code shares the pool of decoder children with archivey's own.**
-  Rejected: a pool for each library, which starts more processes. An installed package
-  already runs in the caller's process, so it protects nothing more.
+- **One `NativeError` for every native library.** The handler tells its library's errors
+  by name, so it need not import the library to translate them. Rejected: a subclass for
+  each codec.
+- **A package's native code runs in the caller's process**
+  ([ADR 0024](../decisions/0024-bzip3-in-process-no-decoder-child.md)). An installed
+  package already runs there, so a child for its decoder protected little.
 - **`speedup()` is for `archivey-speedups` only.** Most of its functions are no
   decoders (checksums, block functions), and each has a revision that archivey checks.
   Other native code goes through `native()`.

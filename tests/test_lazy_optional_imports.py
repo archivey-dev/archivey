@@ -11,6 +11,7 @@ fresh interpreter, because this pytest process has imported them already.
 from __future__ import annotations
 
 import bz2
+import importlib.metadata
 import importlib.util
 import io
 import logging
@@ -24,14 +25,15 @@ from pathlib import Path
 import pytest
 
 import archivey
-from archivey.exceptions import ResourceLimitError
+from archivey import open_stream
+from archivey.exceptions import PackageNotInstalledError, ResourceLimitError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams import codecs
 from archivey.internal.streams.codecs import Codec, deps
 from archivey.internal.streams.codecs.deps import LazyOptional
 from archivey.internal.streams.codecs.registry import stream_codec
-from archivey.types import OptionalLibrary
-from tests.conftest import has_package, importorskip, requires_for
+from archivey.types import ArchiveFormat, ContainerFormat, OptionalLibrary, StreamFormat
+from tests.conftest import has_package, importorskip, requires, requires_for
 
 _GIL_REENABLING = ("pyppmd", "inflate64", "brotli", "rapidgzip")
 
@@ -268,22 +270,63 @@ def test_lazy_optional_reads_an_older_release_as_absent(
     assert (lazy.load() is not None) is used
 
 
+def _old(
+    monkeypatch: pytest.MonkeyPatch, lazy: codecs.deps.LazyOptional, version: str
+) -> None:
+    """Make ``lazy`` find ``version`` installed."""
+    monkeypatch.setattr(lazy, "_present", False)
+    monkeypatch.setattr(lazy, "_too_old", version)
+    monkeypatch.setattr(lazy, "_module", None)
+
+
 def test_an_old_pyppmd_is_refused_with_its_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """It can crash the process, so PPMd data is refused and says what to upgrade."""
     if deps.unused_reason(OptionalLibrary.PYPPMD):
         pytest.skip("archivey does not use pyppmd here, whatever its version")
-    old = codecs.deps.LazyOptional("pyppmd", minimum=codecs.deps.PYPPMD_MINIMUM)
-    monkeypatch.setattr(old, "_too_old", "1.3.1")
-    monkeypatch.setattr(codecs.deps, "pyppmd", old)
+    _old(monkeypatch, codecs.deps.pyppmd, "1.3.1")
     excluded = frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
     codec = stream_codec(Codec.PPMD)
     assert not codec.available(excluded)
     missing = codec.requirement_under(excluded)
     assert missing is not None
-    assert "pyppmd 1.3.1" in missing.reason
-    assert "pip install 'pyppmd>=1.3.3'" in missing.reason
+    assert missing.reason == (
+        "archivey needs pyppmd 1.3.3 or newer, and pyppmd 1.3.1, which can crash on "
+        "damaged data, is installed: run pip install 'pyppmd>=1.3.3'"
+    )
+
+
+@requires("archivey_compressors")
+def test_an_old_bzip3_is_refused_with_its_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It can return uninitialized memory as file data. Its import name, ``bz3``, is not
+    its name on PyPI, which is where its version is read."""
+    _old(monkeypatch, codecs.deps.bzip3, "0.1.10")
+    codec = stream_codec(Codec.BZIP3)
+    assert not codec.available(frozenset())
+    missing = codec.requirement_under(frozenset())
+    assert missing is not None
+    assert missing.reason == (
+        "archivey needs bzip3 0.1.11 or newer, and bzip3 0.1.10, which can return "
+        "leftover memory as file data, is installed: run pip install 'bzip3>=0.1.11'"
+    )
+    with pytest.raises(PackageNotInstalledError, match=r"bzip3 0\.1\.10"):
+        open_stream(
+            io.BytesIO(b"BZ3v1" + bytes(20)),
+            format=ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("bz3")),
+        ).read()
+
+
+@requires("bz3")
+def test_bzip3s_version_is_read_by_its_name_on_pypi(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lazy = codecs.deps.LazyOptional(
+        OptionalLibrary.BZIP3, minimum=(99,), distribution="bzip3"
+    )
+    assert lazy.too_old() == importlib.metadata.version("bzip3")
 
 
 @pytest.fixture

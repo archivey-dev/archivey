@@ -39,7 +39,6 @@ from archivey.config import (
     ArchiveyConfig,
     DecoderLimits,
     FormatPolicy,
-    ProcessIsolation,
 )
 from archivey.detection import FormatInfo
 from archivey.detection_cost import (
@@ -1174,7 +1173,6 @@ def _detection_pass(workspace: PrefixWorkspace) -> _DetectionPass:
         always_probe=False,
         formats=FormatPolicy(),
         excluded_methods=frozenset(),
-        isolation=ProcessIsolation.KNOWN_CRASHES,
         decoder_limits=DecoderLimits(),
         salvage=False,
         notes=_ProbeNotes(),

@@ -4,14 +4,12 @@ short, followed by other bytes, or continue the block before it."""
 from __future__ import annotations
 
 import zlib
-from typing import Any
 
 import pytest
 
 from archivey import ArchiveyConfig, CorruptionError
 from archivey.config import ProcessIsolation
 from archivey.exceptions import PluginError
-from archivey.internal.streams.codecs import decoder_child
 from tests.test_format_api_limits import _context
 
 _PLAIN = b"a compressed table of contents " * 40
@@ -66,21 +64,6 @@ def _chain(blocks: int, seed: bytes) -> tuple[list[bytes], list[bytes]]:
         before.append(history)
         history = (history + plain)[-32768:]
     return made, before
-
-
-@pytest.fixture
-def streams_counted(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """How many streams each decoder child had served, at each block given back."""
-    counts: list[int] = []
-    give_back = decoder_child._Pool.give_back
-
-    def counting(pool: Any, process: Any, stream: object | None = None) -> None:
-        give_back(pool, process, stream)
-        counts.append(process.served)
-
-    monkeypatch.setattr(decoder_child._Pool, "give_back", counting)
-    decoder_child.POOL.close_idle()
-    return counts
 
 
 @pytest.mark.parametrize("size", [0, -1, True, 1.5])

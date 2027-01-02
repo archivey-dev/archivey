@@ -1,7 +1,7 @@
 """Errors a stream keeps and raises again on every later call.
 
 A stream that failed keeps its error, and every later read raises it again: a
-decoder's recorded death (``DecoderChild``), a decompressor's deferred end error
+child's recorded death (``RapidgzipChildStream``), a decompressor's deferred end error
 (``DecompressorStream``), the Adler-32 verdict of the zlib accelerator path
 (``zlib_codec``), a member stream's content verdict and its failed lazy open
 (``ArchiveStreamImpl``), a failed stream segment's decode error, raised again for a

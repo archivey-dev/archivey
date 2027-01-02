@@ -34,7 +34,8 @@ class CodecHint:
 
     ``requirement`` is the library it cannot decode without, ``present`` whether that
     library is installed and used here, and ``loads``, called when a stream opens and
-    not for a listing, whether it also imports. ``install_both`` is the command that
+    not for a listing, whether it also imports. ``too_old`` gives why the installed
+    version of it is not used, or ``""``. ``install_both`` is the command that
     installs the package and the library, for a listing where the package is missing.
     ``missing_speedups`` gives the absent libraries it would decode faster with.
     ``speedup_runs`` says whether archivey-speedups can decode it, for a codec that
@@ -49,6 +50,7 @@ class CodecHint:
     requirement: MissingComponent | None = None
     present: Callable[[], bool] | None = None
     loads: Callable[[], bool] | None = None
+    too_old: Callable[[], str] | None = None
     install_both: str | None = None
     missing_speedups: Callable[[LibrariesOff], tuple[MissingComponent, ...]] | None = (
         None
@@ -134,6 +136,8 @@ CODEC_HINTS: Mapping[Codec, CodecHint] = {
             OptionalLibrary.BZIP3, "pip install archivey[bzip3]", ("bzip3",)
         ),
         present=lambda: deps.bzip3.available(),
+        loads=lambda: deps.bzip3.load() is not None,
+        too_old=lambda: deps.bzip3.too_old_reason(),
         # The extra, for its floor on the library's version.
         install_both="pip install archivey[bzip3]",
         checks_content=True,

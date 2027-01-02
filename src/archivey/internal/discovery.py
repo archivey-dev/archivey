@@ -122,10 +122,9 @@ class PluginPackage:
             self._loaded.setdefault(target, self._load(target))
         return self._loaded[target]
 
-    def origin(self, target: str) -> str | None:
-        """The file of the module that ``target`` (``"module:name"``) names, when the
-        module is this package's own, or ``None`` when it is another package's (a
-        library's).
+    def owns(self, target: str) -> bool:
+        """Whether the module that ``target`` (``"module:name"``) names is this package's
+        own, for :meth:`load` to import, and not another package's (a library's).
 
         Raises:
             PluginRefusedError: The module is under this package's name and not among
@@ -133,15 +132,14 @@ class PluginPackage:
         """
         module = target.partition(":")[0]
         if module.partition(".")[0] != self.name:
-            return None
+            return False
         self.check_owner()
-        files = self._files_of(module)
-        if not files:
+        if not self._files_of(module):
             raise PluginRefusedError(
                 f"{self.provider} names the module {module!r}, and its list of "
                 "installed files has no such module"
             )
-        return files[0]
+        return True
 
     def check_owner(self) -> None:
         """Refuse a package that another installed distribution has too.

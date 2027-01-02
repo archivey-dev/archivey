@@ -70,7 +70,6 @@ from archivey.internal.streams.codecs.bcj2_filter import (
     _BLOCK as _BCJ2_BLOCK,
     Bcj2DecoderStream,
 )
-from archivey.internal.streams.codecs.isolated import IN_PROCESS
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     branch_maker,
 )
@@ -577,7 +576,6 @@ def test_branch_filters_use_the_kernel_unless_switched_off(
             filter_id,
             0x1000,
             excluded=excluded,
-            natives=IN_PROCESS,
         )
         assert make is not None
         return make()
@@ -589,17 +587,17 @@ def test_branch_filters_use_the_kernel_unless_switched_off(
 
 def test_an_old_branch_kernel_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake(monkeypatch, arm64=0, riscv=1)
-    make = branch_maker(FILTER_ARM64, 0, excluded=frozenset(), natives=IN_PROCESS)
+    make = branch_maker(FILTER_ARM64, 0, excluded=frozenset())
     assert make is not None
     assert isinstance(make(), TWIN_BRANCHES)
-    assert branch_maker(0x03, 0, excluded=frozenset(), natives=IN_PROCESS) is None
+    assert branch_maker(0x03, 0, excluded=frozenset()) is None
 
 
 def test_a_branch_filter_refuses_every_call_after_a_panic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _fake(monkeypatch, arm64=1)
-    make = branch_maker(FILTER_ARM64, 0, excluded=frozenset(), natives=IN_PROCESS)
+    make = branch_maker(FILTER_ARM64, 0, excluded=frozenset())
     assert make is not None
     branch = make()
     assert branch.decode(b"\x00" * 8) == b"\x00" * 8
@@ -1584,7 +1582,7 @@ def test_zipcrypto_kernel_matches_python_keys() -> None:
     "name", ["riscv_lzma2.7z", "riscv_offset_lzma2.7z", "riscv_special_lzma2.7z"]
 )
 def test_7z_riscv_uses_the_kernel_and_reads_the_same(name: str) -> None:
-    make = branch_maker(FILTER_RISCV, 0, excluded=frozenset(), natives=IN_PROCESS)
+    make = branch_maker(FILTER_RISCV, 0, excluded=frozenset())
     assert make is not None
     assert isinstance(make(), rust.BranchDecoder)
     results = []

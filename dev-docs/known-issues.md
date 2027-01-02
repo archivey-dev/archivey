@@ -181,9 +181,10 @@ process (`rapidgzip_child.py` running `rapidgzip_worker.py`). bzip2 does too, as
 precaution: its decoder has not been seen to abort, but it comes from the same library.
 The abort ends the child, and
 the parent reports it by how the child ended: an abort naming this truncation is
-`TruncatedError`, another crash `CorruptionError`, SIGKILL `ResourceLimitError`, anything
-else `ReadError`. `tests/test_accelerator_truncation_abort.py` pins the reporting and
-keeps a canary that raw rapidgzip raises, and does not abort, on every prebuilt wheel.
+`TruncatedError`, another crash `CorruptionError`, SIGKILL `ResourceUnavailableError`,
+anything else `ReadError`. `tests/test_accelerator_truncation_abort.py` pins the
+reporting and keeps a canary that raw rapidgzip raises, and does not abort, on every
+prebuilt wheel.
 
 A crash hands the read to the standard library, which starts at the last index point the
 reader passed, so a cut stream delivers the same bytes as without rapidgzip
@@ -282,7 +283,7 @@ check a newer run before assuming a later release still fails.
     call, segfault the interpreter; 900,000 bytes do not. 1,000,000 zero bytes or
     random bytes do not either.
 
-  A decoder child runs the same interpreter, so process isolation does not help.
+  A child process runs the same interpreter, so it would not help.
 
 **What archivey does.** It treats rapidgzip, python-lz4, pyppmd and inflate64 as absent under
 PyPy, whether installed or not (`deps.unused_reason` in `internal/streams/codecs/deps.py`;
@@ -363,16 +364,14 @@ the CI step split, the soak and A/B recipes, the recorded red runs and the 2026-
 **Symptom.** Under PyPy 3.11.17, a C extension's `bool` struct member (`Py_T_BOOL`) can read
 as an int. backports.zstd's `ZstdDecompressor.eof` reads `False` before a frame ends and the
 int `1` after it, where CPython gives `True`; `needs_input` read `False` in the same run.
-A check that wants `isinstance(value, bool)` drops it, which is how every zstd read in a
-decoder child failed with `AttributeError: eof`.
+A check that wants `isinstance(value, bool)` drops it, which is how every zstd read in
+the decoder child process that archivey had until 0.9.0 failed with
+`AttributeError: eof`.
 
-**What archivey does.** The decoder worker takes any int as a flag and sends `bool(value)`
-(`_state` in `internal/streams/codecs/decoder_worker.py`). Pinned by
-`test_a_flag_read_as_an_int_is_reported_as_a_bool` and
-`test_an_int_flag_reaches_the_parent_as_a_bool` in `tests/test_decoder_child.py`.
+**What archivey does.** It tests such a flag for truth and never for its type.
 
-**What remains.** Any other code that type-checks a flag read from a C extension for `bool`
-has the same gap. Truth tests (`if decoder.eof:`) are unaffected.
+**What remains.** Code that type-checks a flag read from a C extension for `bool`
+has this problem. Truth tests (`if decoder.eof:`) are unaffected.
 
 **Upstream.** Not filed with PyPy.
 
@@ -442,9 +441,9 @@ thousands of decoders keeps their dictionaries allocated, glibc grows its heap t
 them, and `gc.collect()` frees them without shrinking the heap. With heuristic overcommit,
 `fork` refuses once the private writable mappings outgrow RAM plus swap.
 
-**What archivey does.** `internal/streams/native_memory.py`. Each decoder `Natives` builds
-in-process reports its likely size with `__pypy__.add_memory_pressure`, as PyPy's own
-`LZMACompressor` does:
+**What archivey does.** `internal/streams/native_memory.py`. Each decoder that
+`codecs/natives.py` builds reports its likely size with `__pypy__.add_memory_pressure`,
+as PyPy's own `LZMACompressor` does:
 
 - liblzma: the filter chain's dictionary, else 8 MiB, capped by `memlimit`;
 - zstd: 8 MiB, capped by `window_log_max`;

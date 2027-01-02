@@ -333,14 +333,14 @@ _FIRST_OBJECT_LOCK = threading.Lock()
 class KernelLease:
     """The native objects one plugin call site was handed (``CodecCall.native``,
     ``CodecCall.core_decompressor``), so that :meth:`release` closes them when the
-    stream closes, not when the collector frees them: that gives back a decoder child,
-    and runs the object's own ``close``.
+    stream closes, not when the collector frees them: that runs the object's own
+    ``close``.
 
-    It keeps weak references: an object the plugin drops is freed, and its child given
-    back, as before (a native object's own ``close`` runs then too: the stand-in's
-    finalizer). The set is made at the first object, so a call site that makes none
-    costs nothing; a lock shared by every lease makes it once when two threads make
-    their first objects at once, so neither one's object is lost.
+    It keeps weak references: an object the plugin drops is freed as before (a native
+    object's own ``close`` runs then too: ``InProcessNative``'s finalizer). The set is
+    made at the first object, so a call site that makes none costs nothing; a lock
+    shared by every lease makes it once when two threads make their first objects at
+    once, so neither one's object is lost.
     """
 
     __slots__ = ("__weakref__", "_made")
@@ -369,7 +369,7 @@ class KernelLease:
         return made
 
     def release(self) -> None:
-        """Close every object still alive, giving back its decoder child. One close
+        """Close every object still alive. One close
         that raises (an interrupt included) does not stop the others: the first
         error is raised once all have run."""
         if self._made is None:
@@ -390,8 +390,7 @@ class CallSpeedups:
     """What :meth:`archivey.formats.CodecCall.speedup`,
     :meth:`~archivey.formats.CodecCall.native` and
     :meth:`~archivey.formats.CodecCall.core_decompressor` need for one
-    ``decompressor(call)``: the caller's excluded libraries and isolation (the
-    setting, which ``native`` weighs against the handler's floor), the handler's native
+    ``decompressor(call)``: the caller's excluded libraries, the handler's native
     object (``native``, or ``None``), what core's decoders refuse and report to
     (``excluded_methods``, the usage record they note what they declare to, the
     ``collector``, and ``reported_checks``, the xz check IDs already reported for this
@@ -405,12 +404,10 @@ class CallSpeedups:
         "collector",
         "excluded",
         "excluded_methods",
-        "isolation",
         "label",
         "lease",
         "native",
         "reported_checks",
-        "stream",
         "usage",
     )
 
@@ -419,27 +416,19 @@ class CallSpeedups:
         excluded: LibrariesOff,
         *,
         usage: ResourceUsageRecorder | None = None,
-        isolation: str = "KNOWN_CRASHES",
         native: NativeTarget | None = None,
         label: str = "",
         excluded_methods: frozenset[CompressionAlgorithm] = frozenset(),
         collector: DiagnosticCollector | None = None,
         reported_checks: set[int] | None = None,
-        stream: object | None = None,
     ) -> None:
         self.excluded = excluded
         self.excluded_methods = excluded_methods
         self.collector = collector
         self.reported_checks = set() if reported_checks is None else reported_checks
-        # Stands for the stream whose units one decode's decompressors read, so their
-        # decoder children count them as one decoder (``DecoderChild``'s ``stream``).
-        self.stream = object() if stream is None else stream
         # The stream's name, what ``backends_used`` says a speed-up was used for.
         self.label = label
         self.usage = usage
-        # ``ProcessIsolation``'s member name, a plain string so this module imports
-        # no config.
-        self.isolation = isolation
         self.native = native
         self.lease = KernelLease()
 
@@ -449,13 +438,11 @@ class CallSpeedups:
         return CallSpeedups(
             self.excluded,
             usage=self.usage,
-            isolation=self.isolation,
             native=self.native,
             label=self.label,
             excluded_methods=self.excluded_methods,
             collector=self.collector,
             reported_checks=self.reported_checks,
-            stream=self.stream,
         )
 
     @override
@@ -465,19 +452,17 @@ class CallSpeedups:
         # values.
         return (
             _call_speedups,
-            (self.excluded, self.isolation, self.native, self.excluded_methods),
+            (self.excluded, self.native, self.excluded_methods),
         )
 
 
 def _call_speedups(
     excluded: LibrariesOff,
-    isolation: str = "KNOWN_CRASHES",
     native: NativeTarget | None = None,
     excluded_methods: frozenset[CompressionAlgorithm] = frozenset(),
 ) -> CallSpeedups:
     return CallSpeedups(
         excluded,
-        isolation=isolation,
         native=native,
         excluded_methods=excluded_methods,
     )

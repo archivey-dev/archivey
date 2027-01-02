@@ -61,7 +61,7 @@ import itertools
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING
 
 from archivey.exceptions import CorruptionError, ResourceLimitError
 from archivey.internal.config import decoder_cap_error
@@ -599,9 +599,9 @@ class Bzip2BlockDecompressor:
         try:
             return self._feed_to(bit)
         except OSError as exc:
-            # ``bz2``'s error for data it refuses, in this process or in a child.
-            # Raised by name: on PyPy 7.3 a bare ``raise`` after ``_recover_block``, which
-            # catches errors of its own, finds no active exception.
+            # ``bz2``'s error for data it refuses. Raised by name: on PyPy 7.3 a bare
+            # ``raise`` after ``_recover_block``, which catches errors of its own, finds
+            # no active exception.
             out = self._recover_block()
             if out is None:
                 raise exc  # noqa: TRY201 (PyPy, see above)
@@ -639,10 +639,8 @@ class Bzip2BlockDecompressor:
         start = block[0]
         header = STREAM_HEADER + str(level).encode()
         data = header + self._bits(start, -(-(self._fed - start) // 8))
-        made: list[Decompressor] = []
         try:
             decomp = self._new_bz2()
-            made.append(decomp)
             for at in range(0, len(data), _RECOVER_SLICE):
                 try:
                     out = self._drain(decomp, data[at : at + _RECOVER_SLICE])
@@ -656,7 +654,6 @@ class Bzip2BlockDecompressor:
             else:
                 return None
             decomp = self._new_bz2()
-            made.append(decomp)
             if self._drain(decomp, data[:at]):
                 return None  # the block ended before the slice, and bz2 raised
             for i in range(at, min(at + _RECOVER_SLICE, len(data))):
@@ -668,12 +665,6 @@ class Bzip2BlockDecompressor:
             raise
         except Exception:  # noqa: BLE001 - not whole: the first error stands
             return None
-        finally:
-            # A decoder in a child process (``holds_decoder_child``) is given back
-            # now: PyPy frees a dropped one only at a later collection.
-            for made_one in made:
-                if getattr(type(made_one), "holds_decoder_child", False):
-                    cast("Any", made_one).close()
         return None
 
     def _refuses_to_the_end(self, start: int) -> bool:
@@ -703,9 +694,6 @@ class Bzip2BlockDecompressor:
                 piece = decomp.decompress(b"", _DRAIN_CALL)
         except OSError:
             return True
-        finally:
-            if getattr(type(decomp), "holds_decoder_child", False):
-                cast("Any", decomp).close()
         return False
 
     def _feed_to(self, bit: int) -> bytearray:

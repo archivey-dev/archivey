@@ -10,7 +10,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import BinaryIO
 
-from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.config import DecoderLimits
 from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
@@ -41,7 +41,6 @@ from archivey.internal.streams.codecs.base import (
 from archivey.internal.streams.codecs.deflate_decoder import ZlibDecompressorStream
 from archivey.internal.streams.codecs.deflate_family_codec import _DeflateFamilyCodec
 from archivey.internal.streams.codecs.deflate_resume import stream_end
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
 from archivey.internal.streams.codecs.stdlib_takeover import (
     _DRAIN_CHUNK,
     _drain_into,
@@ -104,7 +103,6 @@ def _stdlib_zlib(
         refuse_input_after_end=config.refuse_input_after_end,
         index=config.records_restart_points,
         file_index=config.seekable,
-        natives=config.natives,
         source_origin=config.source_origin,
     )
 
@@ -228,11 +226,9 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         *,
         views: _SourceViews,
         trailer: int | None,
-        natives: Natives = IN_PROCESS,
         refuse_after_end: bool = False,
     ) -> None:
         super().__init__(inner)
-        self._natives = natives
         self._refuse_after_end = refuse_after_end
         # The same object as ``_inner``, typed: the cut-stream handover calls it.
         self._takeover = inner
@@ -506,7 +502,7 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         """
         produced = 0
         adler = 1
-        decoder = self._natives.zlib_decompressobj()
+        decoder = zlib.decompressobj()
         pending = b""
         stopped_short = False
         first = True
@@ -535,7 +531,7 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
                         # The next of several zlib streams one after another.
                         pending = decoder.unused_data
                         release_decoder(decoder)
-                        decoder = self._natives.zlib_decompressobj()
+                        decoder = zlib.decompressobj()
                         continue
                     if not pending:
                         pending = f.read(1 << 16)
@@ -638,10 +634,8 @@ class _DeflateEndCheckStream(_EndCheckStream):
         *,
         views: _SourceViews,
         refuse_input_after_end: bool = False,
-        natives: Natives = IN_PROCESS,
     ) -> None:
         super().__init__(inner)
-        self._natives = natives
         # The same object as ``_inner``, typed: the handover calls it.
         self._takeover = inner
         self._views = views
@@ -717,7 +711,6 @@ class _DeflateEndCheckStream(_EndCheckStream):
                 point,
                 end,
                 check_input_after=self._refuse_input_after_end,
-                natives=self._natives,
             )
         if found is not None:
             if input_after:
@@ -771,9 +764,8 @@ class DeflateCodec(_ZlibErrorCodec):
         views: _SourceViews,
     ) -> Callable[[_StdlibOnAcceleratorError], BinaryIO] | None:
         refuse = config.refuse_input_after_end
-        natives = config.natives
         return lambda stream: _DeflateEndCheckStream(
-            stream, views=views, refuse_input_after_end=refuse, natives=natives
+            stream, views=views, refuse_input_after_end=refuse
         )
 
     @override
@@ -850,13 +842,11 @@ class ZlibCodec(_ZlibErrorCodec):
         # that back, since an AUTO open whose child cannot start decodes from it.
         with _restoring_position(source):
             trailer = _zlib_adler_trailer(accel_source)
-        natives = config.natives
         refuse = config.refuse_input_after_end
         return lambda stream: _ZlibAdlerCheckStream(
             stream,
             views=views,
             trailer=trailer,
-            natives=natives,
             refuse_after_end=refuse,
         )
 
@@ -868,7 +858,6 @@ class ZlibCodec(_ZlibErrorCodec):
         source_length: int | None = None,
         read_at: ProbeReadAt | None = None,
         charge_decode: ProbeChargeDecode | None = None,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
     ) -> ProbeVerdict:
         """Recognize a zlib stream: an RFC 1950 CMF/FLG header (fail-fast) that then decodes."""
@@ -877,7 +866,6 @@ class ZlibCodec(_ZlibErrorCodec):
             and self._decodes_sample(
                 prefix,
                 source_length=source_length,
-                isolation=isolation,
                 decoder_limits=decoder_limits,
             )
         )

@@ -43,12 +43,11 @@ install. The next section covers it.
 ### bzip3
 
 `.bz3` files need `pip install "archivey[bzip3]"`, which installs `archivey-compressors` and the
-`bzip3` package. `bzip3` is kept out of `[recommended]` and `[all]` for two reasons. The `bzip3`
-package publishes wheels only for CPython, and no source package, so the extra doesn't install on
-PyPy or on free-threaded Python 3.13. And libbzip3 is young: its 2023
-releases fixed several memory-safety bugs, so archivey decodes `.bz3` data in a child process unless
-you set `process_isolation=ProcessIsolation.NONE` ([Decoders in a child
-process](security.md#decoders-in-a-child-process)).
+`bzip3` package, version 0.1.11 or newer. An older `bzip3` can return leftover memory as file data,
+so archivey doesn't use one that's installed, and the error says how to upgrade it. `bzip3` is kept
+out of `[recommended]` and `[all]` because few people need it and because the package
+publishes wheels only for CPython, and no source package, so the extra doesn't install on
+PyPy or on free-threaded Python 3.13.
 
 ### Faster decoders: archivey-speedups
 
@@ -242,8 +241,8 @@ block it. One you still refer to does: unless you opened the archive with
 `concurrent_operations=True`, the next `open` raises `ArchiveyUsageError` because a member stream
 is already open, and an unfinished `stream_members` pass makes the archive's other calls raise. A
 RAR member read through `unrar` also keeps its `unrar` process running until the collection, and
-so does a decoder's child process where one is in use
-([Decoders in a child process](security.md#decoders-in-a-child-process)). Closing an XZ or LZMA
-stream also frees its decoder's dictionary at once. Dropped unclosed, the dictionary, as large as
+so does rapidgzip's child process ([Decoders in a child
+process](security.md#decoders-in-a-child-process)). Closing an XZ or LZMA stream also frees its
+decoder's dictionary at once. Dropped unclosed, the dictionary, as large as
 the data declares, stays allocated until that collection.
 [Reading once](reading.md#reading-once) shows the `with` form for a pass.

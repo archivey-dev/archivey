@@ -1,10 +1,6 @@
 """mozlz4's native decoder object: ``lz4.block.decompress``, which is a function, as a
-method of a class that :meth:`archivey.formats.CodecCall.native` can build in process
-or in a decoder child (``MozLz4Handler.native`` names it).
-
-It imports ``lz4.block`` and nothing else, no ``archivey`` module included: a decoder
-child loads this file by path (``decoder_worker._load_native``), and importing any
-``archivey`` module would import the whole package into every child.
+method of a class that :meth:`archivey.formats.CodecCall.native` can build
+(``MozLz4Handler.native`` names it).
 """
 
 from __future__ import annotations

@@ -59,7 +59,7 @@ from archivey.internal.logs import streams as logger
 from archivey.internal.overrides import override
 from archivey.internal.streams.child_process import mark_no_verdict
 from archivey.internal.streams.codecs.declared_memory import noting
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
+from archivey.internal.streams.codecs.natives import lzma_decompressor
 from archivey.internal.streams.decompressor_stream import (
     TRAILING_DATA_CANDIDATES,
     TRAILING_DATA_SEARCH,
@@ -630,7 +630,6 @@ _LIBLZMA_MEMLIMIT_MAX = 2**64 - 1
 def new_capped_decompressor(
     limits: DecoderLimits,
     format: int = lzma.FORMAT_XZ,
-    natives: Natives = IN_PROCESS,
 ) -> Decompressor:
     """A liblzma decompressor that refuses a dictionary over ``max_decoder_memory``.
 
@@ -646,10 +645,8 @@ def new_capped_decompressor(
     # liblzma's memlimit is a uint64. A cap whose allowance-padded value does not fit
     # refuses nothing liblzma could be asked for, so it is left off, as for no cap.
     if cap is None or cap + _LIBLZMA_OVERHEAD_ALLOWANCE > _LIBLZMA_MEMLIMIT_MAX:
-        return natives.lzma_decompressor(format=format)
-    return natives.lzma_decompressor(
-        format=format, memlimit=cap + _LIBLZMA_OVERHEAD_ALLOWANCE
-    )
+        return lzma_decompressor(format=format)
+    return lzma_decompressor(format=format, memlimit=cap + _LIBLZMA_OVERHEAD_ALLOWANCE)
 
 
 # A binding with no message for ``LZMA_MEMLIMIT_ERROR`` words it by its code, 6 (PyPy:
@@ -712,12 +709,11 @@ class XzStreamDecompressor:
     refused once the blocks before it are out. ``on_check`` is given the check ID of the
     stream's header before any of its data is decoded, and may raise.
 
-    Its decoder child goes back when the stream ends, as plain xz gives back each
-    stream's (``release_decoder`` at a stream's end): a codec that drops this object
-    then holds no child until the collector frees it, which PyPy does only at a later
-    collection. :meth:`close` gives it back before that; the call's lease runs it when
-    the member stream closes. ``__slots__`` hides the child from
-    ``release_decoder_children``, so those two are the only ways back."""
+    Its liblzma decoder ends when the stream ends, as plain xz ends each stream's
+    (``release_decoder`` at a stream's end): PyPy frees a dropped one only at a later
+    collection. :meth:`close` ends it before that; the call's lease runs it when the
+    member stream closes. ``__slots__`` hides the decoder from ``release_decoders``, so
+    nothing else ends it."""
 
     __slots__ = (
         "__weakref__",
@@ -735,7 +731,6 @@ class XzStreamDecompressor:
     def __init__(
         self,
         limits: DecoderLimits,
-        natives: Natives,
         usage: ResourceUsageRecorder | None,
         filters_off: frozenset[int] = frozenset(),
         on_check: Callable[[int], None] | None = None,
@@ -752,7 +747,7 @@ class XzStreamDecompressor:
         # ``None`` once the decoder went back: at the stream's end (``_ended``), or
         # at ``close()``.
         self._inner: Decompressor | None = noting(
-            new_capped_decompressor(limits, natives=natives),
+            new_capped_decompressor(limits),
             usage,
             header_size=STREAM_HEADER_SIZE + BLOCK_HEADER_MAX,
             declared=_stream_dictionary,
@@ -1370,7 +1365,6 @@ def decode_one_block(
     check: int,
     *,
     limits: DecoderLimits,
-    natives: Natives = IN_PROCESS,
     head: bytes | None = None,
     draw: Callable[[int], None] | None = None,
 ) -> tuple[str, int, int]:
@@ -1387,7 +1381,7 @@ def decode_one_block(
     liblzma does not know raises, as from the default decode. ``draw`` is given the
     size of each piece of output as liblzma hands it out, pass or fail, and may raise
     a limit error, which stops the decode and raises."""
-    dec = new_capped_decompressor(limits, natives=natives)
+    dec = new_capped_decompressor(limits)
     fed = 0
     out = 0
     padded_end = data_end + (-(data_end - start) % 4)
@@ -1714,7 +1708,6 @@ class _XzState:
         *,
         after_stream: bool = False,
         start_offset: int = 0,
-        natives: Natives = IN_PROCESS,
         walk_blocks: bool = False,
         usage: ResourceUsageRecorder | None = None,
         filters_off: frozenset[int] = _NO_FILTERS_OFF,
@@ -1751,7 +1744,6 @@ class _XzState:
         # The start of the current stream's first block header, while it is
         # collected for ``usage``; ``None`` once noted, or with no ``usage``.
         self._block_head: bytearray | None = None
-        self._natives = natives
         self._on_check = on_check
         self._state = self._NEED_HEADER
         self._buf = bytearray()
@@ -1954,9 +1946,7 @@ class _XzState:
                 )
                 del self._buf[:STREAM_HEADER_SIZE]
                 try:
-                    self._dec = new_capped_decompressor(
-                        self._limits, natives=self._natives
-                    )
+                    self._dec = new_capped_decompressor(self._limits)
                     remaining = max_length - len(output) if max_length >= 0 else -1
                     plain = self._dec.decompress(header, remaining)
                 except lzma.LZMAError as e:
@@ -2134,7 +2124,6 @@ class _XzBlockResume:
         inner: BinaryIO,
         limits: DecoderLimits,
         on_check: Callable[[int], None],
-        natives: Natives = IN_PROCESS,
         filters_off: frozenset[int] = _NO_FILTERS_OFF,
     ) -> None:
         self._limits = limits
@@ -2156,7 +2145,7 @@ class _XzBlockResume:
         self._out = 0
         self.failed: FailedUnit | None = None
         inner.seek(start.compressed_start)
-        self._dec: Decompressor = new_capped_decompressor(limits, natives=natives)
+        self._dec: Decompressor = new_capped_decompressor(limits)
         stream_flags = bytes([0x00, start.check])
         header_crc = zlib.crc32(stream_flags) & 0xFFFFFFFF
         synthetic_header = (
@@ -2411,7 +2400,6 @@ class _XzSegmentResume:
         inner: BinaryIO,
         limits: DecoderLimits,
         on_check: Callable[[int], None],
-        natives: Natives = IN_PROCESS,
         filters_off: frozenset[int] = _NO_FILTERS_OFF,
     ) -> None:
         check = token.check
@@ -2456,7 +2444,7 @@ class _XzSegmentResume:
         # stops cutting.
         self._blockwise = False
         inner.seek(offset)
-        self._dec: Decompressor = new_capped_decompressor(limits, natives=natives)
+        self._dec: Decompressor = new_capped_decompressor(limits)
         self._raw = self._dec
         try:
             self._dec.decompress(synthetic_stream_header(check))
@@ -2795,7 +2783,6 @@ class XzDecoder(BaseDecoder):
         limits: DecoderLimits,
         reported_checks: set[int],
         handoff: SeekPoint | None = None,
-        natives: Natives = IN_PROCESS,
         frame_checks: FrameChecks | None = None,
         walk_blocks: bool = False,
         usage: ResourceUsageRecorder | None = None,
@@ -2819,7 +2806,6 @@ class XzDecoder(BaseDecoder):
         self._usage = usage
         # Each stream's check, as its header (or a resumed block's footer) gives it.
         self.frame_checks = frame_checks if frame_checks is not None else FrameChecks()
-        self._natives = natives
         self._reported_checks = reported_checks
         self._limits = limits
         self._handoff = handoff
@@ -2849,7 +2835,6 @@ class XzDecoder(BaseDecoder):
         index_built: Callable[[], bool],
         limits: DecoderLimits,
         reported_checks: set[int],
-        natives: Natives = IN_PROCESS,
         walk_blocks: bool = False,
         usage: ResourceUsageRecorder | None = None,
         filters_off: frozenset[int] = _NO_FILTERS_OFF,
@@ -2892,7 +2877,6 @@ class XzDecoder(BaseDecoder):
                 # the position decides, since this engine has decoded no stream.
                 after_stream=point.compressed_offset > 0,
                 start_offset=origin + point.compressed_offset,
-                natives=natives,
                 walk_blocks=walk_blocks,
                 usage=usage,
                 filters_off=filters_off,
@@ -2905,14 +2889,11 @@ class XzDecoder(BaseDecoder):
                 inner,
                 limits,
                 on_check,
-                natives,
                 filters_off,
             )
         else:
             start: _XzBlockBounds = point.state
-            engine = _XzBlockResume(
-                start, inner, limits, on_check, natives, filters_off
-            )
+            engine = _XzBlockResume(start, inner, limits, on_check, filters_off)
             handoff = SeekPoint(
                 start.stream_decompressed_end, start.stream_compressed_end
             )
@@ -2927,7 +2908,6 @@ class XzDecoder(BaseDecoder):
             limits=limits,
             reported_checks=reported_checks,
             handoff=handoff,
-            natives=natives,
             frame_checks=frame_checks,
             walk_blocks=walk_blocks,
             usage=usage,
@@ -2946,7 +2926,6 @@ class XzDecoder(BaseDecoder):
             index_built=self._index_built,
             limits=self._limits,
             reported_checks=self._reported_checks,
-            natives=self._natives,
             walk_blocks=self._walk_blocks,
             usage=self._usage,
             filters_off=self._filters_off,
@@ -3040,7 +3019,6 @@ class XzDecoder(BaseDecoder):
             on_check,
             after_stream=True,
             start_offset=self._origin + point.compressed_offset,
-            natives=self._natives,
             walk_blocks=self._walk_blocks,
             usage=self._usage,
             filters_off=self._filters_off,
@@ -3109,7 +3087,6 @@ class XzDecoder(BaseDecoder):
                     data_end,
                     check,
                     limits=self._limits,
-                    natives=self._natives,
                 )
                 if verdict != "pass":
                     break
@@ -3276,7 +3253,6 @@ def XzDecompressorStream(
     report_trailing_data: bool = False,
     refuse_input_after_end: bool = False,
     initial_index: PrebuiltIndex | None = None,
-    natives: Natives = IN_PROCESS,
     file_index: bool = True,
     usage: ResourceUsageRecorder | None = None,
     filters_off: frozenset[int] = _NO_FILTERS_OFF,
@@ -3320,7 +3296,6 @@ def XzDecompressorStream(
             index_built=index_built,
             limits=decoder_limits,
             reported_checks=reported_checks,
-            natives=natives,
             usage=usage,
             filters_off=filters_off,
             origin=source_origin,
@@ -3571,7 +3546,6 @@ def _starts_next_stream(source: _HeadInput) -> bool:
 def _decode_xz_head(
     read: Callable[[int], bytes],
     size: int,
-    natives: Natives = IN_PROCESS,
     limits: DecoderLimits = DecoderLimits(),
     filters_off: frozenset[int] = _NO_FILTERS_OFF,
 ) -> bytes:
@@ -3599,7 +3573,7 @@ def _decode_xz_head(
         (stored,) = struct.unpack_from("<I", header, len(header) - 4)
         if zlib.crc32(header[:-4]) & 0xFFFFFFFF != stored:
             raise CorruptionError("XZ block header CRC32 mismatch")
-        dec = natives.lzma_decompressor(
+        dec = lzma_decompressor(
             format=lzma.FORMAT_RAW,
             filters=_head_filter_chain(header, size, limits, filters_off),
         )
@@ -3625,7 +3599,6 @@ def _decode_xz_head(
 def open_xz_head(
     source: BinaryIO,
     size: int,
-    natives: Natives = IN_PROCESS,
     limits: DecoderLimits = DecoderLimits(),
     *,
     filters_off: frozenset[int] = _NO_FILTERS_OFF,
@@ -3639,4 +3612,4 @@ def open_xz_head(
     at ``size``. ``source`` is the probe's bounded reader: nothing here limits how
     much input a block reads to reach ``size`` bytes.
     """
-    return io.BytesIO(_decode_xz_head(source.read, size, natives, limits, filters_off))
+    return io.BytesIO(_decode_xz_head(source.read, size, limits, filters_off))

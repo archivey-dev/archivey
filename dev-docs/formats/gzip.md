@@ -184,11 +184,10 @@ one within half the spacing of a point it holds is dropped, and of two at one of
 first is kept. Their memory is capped at `MAX_SNAPSHOT_BYTES` (32 MiB, about 800
 snapshots, one per MiB up to about 800 MiB of output). Past it only snapshots are thinned,
 to half of it, by doubling their spacing, silently: they are this library's own
-accelerator, not an index the file carries. A decompressor in a decoder child has no
-`copy()` and takes none. Nor does any decompressor where `native_memory.ZLIB_COPY_LEAKS`
-holds (every PyPy so far: each copy loses 7 KiB for good, `dev-docs/known-issues.md`
-§"PyPy: native decoder memory"); there a backward seek decodes again from the last
-member start, or from the start of the stream.
+accelerator, not an index the file carries. No snapshot is taken where
+`native_memory.ZLIB_COPY_LEAKS` holds (every PyPy so far: each copy loses 7 KiB for
+good, `dev-docs/known-issues.md` §"PyPy: native decoder memory"); there a backward seek
+decodes again from the last member start, or from the start of the stream.
 
 **Snapshots where the reader will seek.** A reader that knows where it will seek tells
 the stream (`expect_seek_to`), and the stream's decode ends a step at that offset, so

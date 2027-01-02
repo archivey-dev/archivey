@@ -1,8 +1,7 @@
 """compress-utils' LZO1X decoder, for the blocks of a ``.lzo`` file (``lzop_codec``).
 
 :class:`LzoNative` is what ``LzopHandler.native`` names, built by
-``call.native(optional=True)`` in this process or in a decoder child. It imports
-nothing from archivey, so a child loads it without archivey's package.
+``call.native(optional=True)``.
 """
 
 from __future__ import annotations
@@ -40,8 +39,8 @@ class LzoNative:
                     # or OSError): read as if it were absent, as
                     # ``LazyOptional.load`` does in core. Only a package found on
                     # disk reaches here, so this is never a plain "not installed".
-                    # ``libraries_failed`` hands it to archivey, which warns in the
-                    # caller's process: a decoder child's log is not kept.
+                    # ``libraries_failed`` hands it to archivey, which warns once per
+                    # process.
                     self._failed["compress_utils"] = repr(exc)
                     module = None
             if module is not None and _has_lzo(module):

@@ -146,9 +146,7 @@ def _use(monkeypatch: pytest.MonkeyPatch, *libraries: str) -> None:
     monkeypatch.setattr(SnappyHandler, "speedups", names)
     kept = codec_adapter._native_target(SnappyHandler)
     assert kept is not None
-    changed = native_codec.NativeTarget(
-        kept.path, kept.floor, kept.errors, names, kept.origin, kept._load
-    )
+    changed = native_codec.NativeTarget(kept.path, kept.errors, names, kept._load)
     monkeypatch.setitem(codec_adapter._NATIVE_TARGETS, SnappyHandler, changed)
 
 
@@ -171,7 +169,6 @@ def _chunks(
         excluded,  # type: ignore[arg-type]  # module names, as a policy holds them
         native=native_codec.NativeTarget(
             str(SnappyHandler.native),
-            "none",
             frozenset(),
             SnappyHandler.speedups,
         ),
@@ -721,10 +718,8 @@ def test_a_package_that_cannot_be_imported_is_skipped(
         offered: list[tuple[str, ...]] = []
         real = native_codec.usable_speedups
 
-        def spy(
-            names: tuple[str, ...], excluded: frozenset[str], *, in_child: bool
-        ) -> tuple[str, ...]:
-            offered.append(real(names, excluded, in_child=in_child))
+        def spy(names: tuple[str, ...], excluded: frozenset[str]) -> tuple[str, ...]:
+            offered.append(real(names, excluded))
             return offered[-1]
 
         monkeypatch.setattr(native_codec, "usable_speedups", spy)
@@ -738,7 +733,7 @@ def test_a_package_that_cannot_be_imported_is_skipped(
                 finally:
                     state.lease.release()
         assert caplog.text.count("broken compress_utils") == 1
-        assert [name for name, _ in native_codec._FAILED] == ["compress_utils"]
+        assert list(native_codec._FAILED) == ["compress_utils"]
         assert offered == [("compress_utils",), ()]
     finally:
         monkeypatch.undo()

@@ -39,8 +39,7 @@ LZOP = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lzo"))
 text."""
 
 BZIP3 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("bz3"))
-"""The ``.bz3`` files the ``bzip3`` tool writes. Needs ``bzip3``; the decoder runs in a
-child process unless ``process_isolation`` is ``NONE``."""
+"""The ``.bz3`` files the ``bzip3`` tool writes. Needs ``bzip3``."""
 
 SNAPPY = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("sz"))
 """Snappy's framing format (``.sz``), as ``snzip`` and the Snappy libraries write it:

@@ -51,9 +51,8 @@ page links them rather than repeating them:
 - **One switch for the caller.** `OptionalLibrary.ARCHIVEY_SPEEDUPS` in the call's
   `FormatPolicy` (`exclude_libraries` or `only_libraries`) turns the package off. No
   environment variable does.
-- **In the caller's process.** The kernels run there under every `process_isolation`
-  setting: they are Rust, whose checked accesses leave a panic as the worst case, not a
-  crash (§2.3).
+- **In the caller's process.** The kernels run there: they are Rust, whose checked
+  accesses leave a panic as the worst case, not a crash (§2.3).
 - **A Rust panic is `CorruptionError`.** The panic is its cause, and the kernel object
   that panicked refuses every later call (§2.3). A Snappy block is the exception: Python
   decodes it again (§2.7).
@@ -115,8 +114,7 @@ the Python twins. The rules come from the change's own spec
   does not: `flush()` (LZW, LZX, LZH) or `end_input()` (PPMd, the old ZIP methods).
   BCJ2 reads its four input streams itself, so it has `read(max_length)`. The
   CRC is shaped like a `hashlib`/`zlib.crc32` function. A call site that already drives
-  a standard-library decoder drives these the same way, and the decoder child can carry
-  them with the protocol it has.
+  a standard-library decoder drives these the same way.
 - **archivey imports the package, never the reverse.** The package's tests import
   archivey (for the twins), but the package itself has no Python dependency. Its
   releases are separate (`speedups-vX.Y.Z` tags), so archivey has to cope with an older
@@ -238,7 +236,7 @@ checklist](../release-checklist.md) §0).
 
 A PPMd decoder in Python would be slow and a second port to keep, and pyppmd is there
 already. So `kernels.ppmd` returns the kernel or `None`, and `PpmdCodec.open` decodes
-with pyppmd then ([`process-isolation.md`](process-isolation.md) §2.4). Either package
+with pyppmd then ([`process-isolation.md`](process-isolation.md) §2.5). Either package
 is enough to read PPMd (`PpmdCodec.available`), and `backends_used` names the one that
 decoded.
 
@@ -336,8 +334,8 @@ with the twin directly, messages included.
 - **LZO tries compress-utils between the package and Python,** because ours is tested
   against the Python twin message for message (design question 11).
 - **No kernel runs in a child process** (maintainer, 2026-12-30). Rejected: a stand-in
-  for each kernel in the decoder child under `ProcessIsolation.NATIVE_DECODERS`, which
-  0.9.0 removed: a second code path for decoders that cannot corrupt memory.
+  for each kernel in a decoder child process, which 0.9.0 removed: a second code path
+  for decoders that cannot corrupt memory.
 
 ## 6. Verify
 

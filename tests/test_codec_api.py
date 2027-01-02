@@ -1022,10 +1022,6 @@ class _NativeErrorsString(ToyHandler):
     native_errors = "error"  # type: ignore[assignment]
 
 
-class _NativeIsolationTypo(ToyHandler):
-    native_isolation = "known_crash"  # type: ignore[assignment]
-
-
 class _MetadataHeadNotInt(ToyHandler):
     metadata_head = 16.0  # type: ignore[assignment]
 
@@ -1039,7 +1035,6 @@ class _MetadataHeadNotInt(ToyHandler):
         (_ProbeNotCallable, "probe must be callable or None"),
         (_RequiresString, "requires must be a tuple of module names"),
         (_NativeErrorsString, "native_errors must be a tuple"),
-        (_NativeIsolationTypo, "native_isolation must be"),
         (_MetadataHeadNotInt, "metadata_head must be a non-negative int"),
         (_TakenMagic, "signature 0x1f8b at offset 0 is GZ's"),
         (_with_value(StreamFormat("z")), "archivey keeps the name 'Z'"),

@@ -3,22 +3,18 @@
 rapidgzip 0.16 aborted the whole process (``std::terminate``) when it decoded a gzip,
 zlib or raw DEFLATE stream that ends early; see ``dev-docs/known-issues.md`` and, for
 0.17 and why the child stays, ``rapidgzip_child``'s docstring. So
-archivey runs it in a child process that runs this file, and an abort costs the
-member and not the caller. Its bzip2 decoder (``IndexedBzip2File``) runs here too, as
+archivey runs it in a child process that runs this file, and an abort ends that process
+and not the caller's. Its bzip2 decoder (``IndexedBzip2File``) runs here too, as
 a precaution: it has not been seen to abort, but it comes from the same library.
 
-The child runs the shared decoder worker (``python -P decoder_worker.py rapidgzip
-[bzip2]``), which loads this file by path and calls :func:`run`: with the ``bzip2``
-argument it opens the source with ``rapidgzip.IndexedBzip2File``, and otherwise with
-``rapidgzip.open``. It imports nothing from ``archivey``: importing any ``archivey``
-module imports the whole package, which costs start-up time on every member. It
-depends on the standard library, ``rapidgzip``, and ``decoder_worker`` for the frame,
-the error payload and the start-up steps it shares with the other decoders.
+The child runs this file as a script (``python -P rapidgzip_worker.py [bzip2]``): with
+the ``bzip2`` argument it opens the source with ``rapidgzip.IndexedBzip2File``, and
+otherwise with ``rapidgzip.open``. It imports nothing from ``archivey``: importing any
+``archivey`` module imports the whole package, which costs start-up time on every
+member. It depends on the standard library and ``rapidgzip``.
 
-Protocol. Every frame in both directions is ``decoder_worker.FRAME`` (tag, argument,
-payload size) and then the payload. All integers are little-endian. The messages are
-rapidgzip's own: it reads its source through the parent and answers index queries, so
-it does not fit the generic worker's one-call-one-reply decoder protocol.
+Protocol. Every frame in both directions is ``FRAME`` (tag, argument, payload size) and
+then the payload. All integers are little-endian.
 
 Parent to child:
 
@@ -56,7 +52,7 @@ Parent to child:
 Child to parent:
 
 - ``OK`` (argument: a position or offset; payload: decoded bytes for ``READ``) or
-  ``ERR`` (payload: ``decoder_worker.error_payload``), one per request.
+  ``ERR`` (payload: ``error_payload``), one per request.
 - ``SRC_READ`` (argument: size), ``SRC_SEEK`` (argument: offset; payload: ``whence``),
   ``SRC_TELL``: rapidgzip reading the parent's stream. They can arrive before the reply
   to any request, since rapidgzip's own threads read ahead in the background.
@@ -87,20 +83,21 @@ import importlib
 import io
 import os
 import queue
+import signal
 import struct
 import sys
 import threading
 import time
 
 # Not ``typing.TYPE_CHECKING``, and not archivey.internal.overrides: in the child this
-# file is loaded by path, where importing ``typing`` costs a few ms per child start and
+# file runs as a script, where importing ``typing`` costs a few ms per child start and
 # an ``archivey`` import loads the whole library (about 0.3 s, which doubled an
 # accelerated .tar.gz read). tests/test_worker_scripts.py holds both. ``override`` is a
 # copy of archivey.internal.overrides' stand-in: change how one is obtained, change both.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from typing import Any, TypeVar
+    from typing import IO, Any, TypeVar
 
     from typing_extensions import override
 
@@ -112,15 +109,11 @@ else:
         return method
 
 
-if __package__:
-    from archivey.internal.streams.codecs import decoder_worker as shared
-else:
-    # Loaded by path from ``decoder_worker.py``, which is ``__main__`` in the child.
-    shared = sys.modules["__main__"]
+FRAME = struct.Struct("<BqQ")
+# The range of FRAME's integer argument, its signed 64-bit ``q``.
+ARG_MIN, ARG_MAX = -(1 << 63), (1 << 63) - 1
 
-FRAME = shared.FRAME
-ARG_MIN, ARG_MAX = shared.ARG_MIN, shared.ARG_MAX
-read_exact_or_none = shared.read_exact_or_none
+ERROR_SEPARATOR = "\n"
 
 OPEN, READ, SEEK, RESUME, POINTS, TELL_COMPRESSED, OFFSETS = 1, 2, 3, 4, 5, 6, 7
 RESET = 8
@@ -130,7 +123,7 @@ OFFSETS_AVAILABLE, OFFSETS_COMPLETE = 0, 1
 # The command-line argument that selects the bzip2 decoder.
 BZIP2_ARG = "bzip2"
 SRC_DATA, SRC_VALUE, SRC_FAIL = 10, 11, 12
-OK, ERR = shared.OK, shared.ERR
+OK, ERR = 1, 2
 SRC_READ, SRC_SEEK, SRC_TELL = 10, 11, 12
 # Child to parent, never answered: reads of an ``OPEN_RANGE_NOTED`` range.
 RANGE_READ = 13
@@ -151,6 +144,105 @@ _MEMORY_POLL_INTERVAL = 0.001
 
 # Put on both queues when the parent's pipe ends; no message uses tag 0.
 _EOF = (0, 0, b"")
+
+
+_READ_STEP = 1 << 20
+
+
+def read_exact_or_none(
+    stream: IO[bytes], size: int, *, step: int | None = _READ_STEP
+) -> bytes | None:
+    """``size`` bytes from ``stream``, or ``None`` if it ends first. Both ends of the
+    child's pipes read frames with it.
+
+    The parent reads a reply in ``step``-sized pieces: a buffered read allocates what it
+    is asked for up front, and a reply's size is only as true as the child that wrote
+    it. The pieces cost the parent one extra copy of each reply. A worker reads what
+    the trusted parent sent with ``step=None``, in one read, so its peak memory stays
+    one payload."""
+    if step is None:
+        data = stream.read(size) if size else b""
+        return data if len(data) == size else None
+    parts: list[bytes] = []
+    while size:
+        chunk = stream.read(min(size, step))
+        if not chunk:
+            return None
+        parts.append(chunk)
+        size -= len(chunk)
+    return b"".join(parts)
+
+
+def error_payload(exc: BaseException) -> bytes:
+    """The ``ERR`` payload for ``exc``: its type's module and qualified name, its
+    ``errno`` (or empty) and its message, joined by ``ERROR_SEPARATOR``."""
+    cls = type(exc)
+    module, name = cls.__module__, cls.__qualname__
+    message = str(exc)
+    if isinstance(exc, UnicodeDecodeError) and isinstance(exc.object, bytes):
+        # rapidgzip quotes an input byte in some messages ("... magic string 'BZh' ...
+        # with \xf2 ..."). When that byte is not UTF-8, the message fails to decode on
+        # its way to Python, and this error holds the message's bytes. The message is
+        # the decoder's error, so it is reported as one, readable.
+        module, name = "builtins", "RuntimeError"
+        message = exc.object.decode("utf-8", "replace")
+    errno = getattr(exc, "errno", None)
+    fields = (module, name, "" if errno is None else str(errno), message)
+    return ERROR_SEPARATOR.join(fields).encode("utf-8", "replace")
+
+
+def parse_error_payload(payload: bytes) -> tuple[str, str, int | None, str]:
+    """``(module, name, errno, message)`` from an ``ERR`` payload."""
+    text = payload.decode("utf-8", "replace")
+    module, _, rest = text.partition(ERROR_SEPARATOR)
+    name, _, rest = rest.partition(ERROR_SEPARATOR)
+    errno_text, _, message = rest.partition(ERROR_SEPARATOR)
+    try:
+        errno = int(errno_text) if errno_text else None
+    except ValueError:
+        errno = None
+    return module, name, errno, message
+
+
+def disable_core_dumps() -> None:
+    """Ask the system not to write a core dump when this process crashes.
+
+    A crash here is expected on corrupt or hostile input (the reason this process
+    exists), so a core is useless, and it is large: rapidgzip's whole address space of
+    several GB. ``RLIMIT_CORE`` of 0 stops a core file but not a core piped to a crash
+    handler (``core_pattern`` starting with ``|``: apport, systemd-coredump), which the
+    kernel feeds whatever the limit while this process stays alive with its pipes open
+    and the parent waits: measured, 2 to 4 s per rapidgzip abort with a handler that
+    only drains the pipe. Linux skips the dump entirely for a process that is not
+    dumpable.
+
+    Best effort: anything missing (no ``resource`` on Windows, a Python built without
+    ``ctypes``, no ``prctl``) is skipped.
+    """
+    try:
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (ImportError, ValueError, OSError):
+        pass
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+
+            pr_set_dumpable = 4
+            ctypes.CDLL(None).prctl(pr_set_dumpable, 0, 0, 0, 0)
+        except (ImportError, OSError, AttributeError):
+            pass
+
+
+def prepare_child() -> None:
+    """What the worker does first: no core dumps, and no reaction to Ctrl-C.
+
+    A terminal's Ctrl-C signals the whole foreground process group, this child too.
+    The parent decides what an interrupt means.
+    """
+    disable_core_dumps()
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
 class _Channel:
@@ -406,9 +498,9 @@ def _serve(
                 )
                 ok = send(OK, len(offsets), _offsets_payload(offsets))
             else:
-                ok = send(ERR, 0, shared.error_payload(ValueError(f"bad tag {tag}")))
+                ok = send(ERR, 0, error_payload(ValueError(f"bad tag {tag}")))
         except Exception as exc:  # noqa: BLE001 - reported to the parent, which raises
-            ok = send(ERR, 0, shared.error_payload(exc))
+            ok = send(ERR, 0, error_payload(exc))
         if not ok:
             return False
 
@@ -606,7 +698,7 @@ def _reset_peak(refs: int | None = None) -> bool:
 
     Only Linux can: writing 5 to ``/proc/self/clear_refs`` resets ``VmHWM``. The other
     systems' peak (``ru_maxrss``, ``PeakWorkingSetSize``) only grows. ``refs`` is a
-    descriptor of that file that ``decoder_worker.main`` opened; without one the file
+    descriptor of that file that :func:`main` opened; without one the file
     is opened here, which a worker that is not root cannot do (see there).
     """
     if not sys.platform.startswith("linux"):
@@ -622,11 +714,11 @@ def _reset_peak(refs: int | None = None) -> bool:
     return True
 
 
-def _main(argv: list[str], refs: int | None) -> None:
+def _serve_streams(argv: list[str], refs: int | None) -> None:
     """Serve one stream per ``OPEN``, until the parent stops sending, an ``OPEN`` fails
     (reported as ``ERR``), or a stream ends in a way that leaves this process unfit for
     another (no ``RESET``, or a ``RESET`` reply of 0)."""
-    # ``decoder_worker.prepare_child`` has run: no core dumps, and Ctrl-C ignored (it
+    # :func:`prepare_child` has run: no core dumps, and Ctrl-C ignored (it
     # would kill the process with rapidgzip's threads running, which aborts it and
     # reads as a decoder crash).
     channel = _Channel()
@@ -654,7 +746,7 @@ def _main(argv: list[str], refs: int | None) -> None:
                 source = _ParentSource(channel)
             stream = opener(source, parallelization=0)
         except Exception as exc:  # noqa: BLE001 - reported to the parent, which raises
-            channel.send(ERR, 0, shared.error_payload(exc))
+            channel.send(ERR, 0, error_payload(exc))
             return
         try:
             # Armed after the open, so the limit counts what the decode holds and not
@@ -705,7 +797,7 @@ def run(argv: list[str], refs: int | None = None) -> None:
     """
     status = 0
     try:
-        _main(argv, refs)
+        _serve_streams(argv, refs)
     except BaseException as exc:  # noqa: BLE001 - reported on stderr; the exit must run
         status = 1
         sys.excepthook(type(exc), exc, exc.__traceback__)
@@ -715,3 +807,22 @@ def run(argv: list[str], refs: int | None = None) -> None:
         except (OSError, ValueError):
             pass
         os._exit(status)
+
+
+def main() -> None:
+    refs = None
+    if sys.platform.startswith("linux"):
+        # For :func:`_reset_peak`. Opened before :func:`prepare_child`, which makes this
+        # process not dumpable: ``/proc/self`` files then belong to root, and a worker
+        # that is not root can no longer open this one (measured: EACCES). A
+        # descriptor opened before still writes.
+        try:
+            refs = os.open("/proc/self/clear_refs", os.O_WRONLY | os.O_CLOEXEC)
+        except OSError:
+            pass
+    prepare_child()
+    run(sys.argv[1:], refs)
+
+
+if __name__ == "__main__":
+    main()

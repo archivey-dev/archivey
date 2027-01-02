@@ -291,7 +291,7 @@ class LocalChunks:
 
 class NativeChunks:
     """A data chunk's decode and CRC-32C through the native packages
-    (``snappy_worker.SnappyNative``, here or in a decoder child): one call per chunk,
+    (``snappy_worker.SnappyNative``): one call per chunk,
     whichever of the two jobs has a package; ``local`` does the other.
 
     compress-utils matched Google Snappy on every input measured
@@ -303,7 +303,7 @@ class NativeChunks:
     """
 
     def __init__(self, native: Any, local: LocalChunks) -> None:
-        # An attribute, so that the stream finds a child to give back.
+        # An attribute, so that the stream finds an object to close.
         self._native = native
         self._chunk = native.chunk
         self._local = local

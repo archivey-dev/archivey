@@ -2105,8 +2105,7 @@ def test_lzx_a_block_header_fed_byte_by_byte_is_read_once() -> None:
 
 
 def test_the_python_decoder_has_close() -> None:
-    """``LzxDecompressor.close``, which gives back a kernel's decoder child: this one
-    holds none, so it does nothing."""
+    """``LzxDecompressor.close``: this one holds nothing, so it does nothing."""
     twin = lzx_decoder.Decompressor(16, output_size=1)
     twin.close()
     twin.close()

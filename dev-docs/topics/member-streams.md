@@ -76,8 +76,8 @@ describes how it is done today and may change.
   caught there too.
 - **`ArchiveStreamImpl`** translates errors, keeps the first verdict and raises a fresh
   copy of it each time (`streams/kept_errors.py`). Keeping the raised instance would
-  keep its traceback, and with it the stream and a decoder process, until a garbage
-  collection.
+  keep its traceback, and with it the stream and rapidgzip's child process, until a
+  garbage collection.
 - **One short read from below is the end.** Nothing at this level asks again, because
   that would pull a cut stream's error into the call that still has good bytes. The
   `ArchiveSource` supplies full reads from any caller's object ([the full-count
@@ -164,7 +164,7 @@ input.
 - **On a pipe**, each call gets input up to the next 64 KiB boundary and asks for at
   most 64 KiB, which is the most that can be lost. gzip, zlib and DEFLATE lose nothing:
   the decoder keeps a copy of its state from a little earlier and replays from it. That
-  needs `decompressobj.copy()`, so it is not done in a decoder process, nor on PyPy,
+  needs `decompressobj.copy()`, so it is not done on PyPy,
   where the copy leaks.
 - **Decoders written here, and bzip3 and bzip2**, return what they decoded and raise
   from the next call. The bzip2 decoder feeds `bz2` one block at a time and hands a

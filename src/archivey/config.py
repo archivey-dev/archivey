@@ -7,7 +7,7 @@ functions that open, detect or report on archives: :func:`~archivey.open_archive
 fields are grouped into the limit classes here (:class:`ExtractionLimits`,
 :class:`ListingLimits`, :class:`DecoderLimits`, :class:`SpoolLimits`,
 :class:`SalvageLimits`), the enums that pick an accelerator, an external program, or
-which decoders run in a child process (:class:`AcceleratorMode`,
+whether rapidgzip may start a child process (:class:`AcceleratorMode`,
 :class:`RarDecompressor`, :class:`ProcessIsolation`), and policies defined in their own
 modules (diagnostics, formats, detection budget). Every field is checked when the config
 is built, so a wrong value fails at the caller's line rather than deep inside a read.
@@ -118,11 +118,13 @@ AcceleratorModeStr = Literal["auto", "on", "off"]
 
 
 class ProcessIsolation(Enum):
-    """Which native decoders run in a child process, where a crash on hostile input
-    costs the member being read instead of the caller's process.
+    """Whether rapidgzip may run in a child process of its own, where a crash on hostile
+    input does not reach the caller's process. It is the only decoder archivey runs that
+    way.
 
-    A decoder in a child process whose process crashes raises
-    :class:`~archivey.CorruptionError`; one killed from outside raises
+    When that process crashes on the data, the standard library decodes the stream from
+    there, and its result stands: the data, or the error it finds in it. When the
+    process is killed from outside, the read raises
     :class:`~archivey.exceptions.ResourceUnavailableError` (SIGKILL, most often the
     out-of-memory killer) or :class:`~archivey.exceptions.ReadError`. Checksums, and AES
     and ZipCrypto decryption, always run in the caller's process, and no setting bounds
@@ -130,24 +132,17 @@ class ProcessIsolation(Enum):
     """
 
     KNOWN_CRASHES = "known_crashes"
-    """The default: rapidgzip (``use_rapidgzip``) and libbzip3 (every ``.bz3`` file, a
-    young library with memory-safety fixes in its 2023 releases) run in a child process,
-    and so does a plugin's native decoder that asks for it.
-    Every other decoder runs in the caller's process. Processes are reused for later
-    decoders. Where no child process can be started, a ``.bz3`` file raises
-    :class:`~archivey.exceptions.ResourceUnavailableError` and rapidgzip
-    under ``AUTO`` falls back to the standard library.
+    """The default: rapidgzip (``use_rapidgzip``) runs in a child process, and every
+    other decoder in the caller's process. Where no child process can be started,
+    rapidgzip under ``AUTO`` falls back to the standard library.
 
     Every decoder can have a crash nobody has found yet. To keep one out of your
     process, read the archive in a process of your own."""
     NONE = "none"
     """No child process at all: every decoder runs in the caller's process.
 
-    Not recommended for archives you do not trust: a crash in one of those decoders
-    takes the caller with it. It suits trusted files where speed matters, tests, and
-    environments that cannot start processes. ``.bz3`` files decode in-process, and
-    rapidgzip is not used: ``use_rapidgzip`` under ``AUTO`` uses the standard library,
-    and ``ON`` is refused
+    It suits environments that cannot start processes. rapidgzip is not used:
+    ``use_rapidgzip`` under ``AUTO`` uses the standard library, and ``ON`` is refused
     with :class:`~archivey.ArchiveyUsageError` when the config is built."""
 
 
@@ -1071,7 +1066,7 @@ class ArchiveyConfig:
     """
 
     process_isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES
-    """Which native decoders run in a child process. See :class:`ProcessIsolation`.
+    """Whether rapidgzip may run in a child process. See :class:`ProcessIsolation`.
 
     Accepts the member or its name (``"known_crashes"``, ``"none"``).
     """

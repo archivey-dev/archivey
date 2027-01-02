@@ -321,7 +321,7 @@ def test_an_lzop_compress_utils_that_raises_at_import_falls_back(
             with open_stream(_DATA / "text.txt.lzo") as stream:
                 assert stream.read() == _TEXT
     assert caplog.text.count("libstdc++") == 1
-    assert [name for name, _ in native_codec._FAILED] == ["compress_utils"]
+    assert list(native_codec._FAILED) == ["compress_utils"]
 
 
 # compress-utils builds each algorithm as a CMake option. A build without one says so
@@ -671,9 +671,8 @@ def test_raw_lzo1x_needs_a_size(tmp_path: Path) -> None:
 
 
 def test_a_later_blocks_failure_of_any_kind_waits_for_the_good_output() -> None:
-    """A decoder child that dies before the second block raises
-    ``ResourceUnavailableError``, not ``CorruptionError``: the first block's output
-    still comes out whole before it."""
+    """Whatever the second block raises, such as a shortage of memory and not only
+    damage, the first block's output still comes out whole before it."""
     from archivey.exceptions import ResourceUnavailableError
 
     data = (_DATA / "text.txt.lzo").read_bytes()  # compressed 256 KiB blocks
@@ -682,7 +681,7 @@ def test_a_later_blocks_failure_of_any_kind_waits_for_the_good_output() -> None:
     def decode_block(block: bytes, size: int) -> bytes:
         calls.append(size)
         if len(calls) == 2:
-            raise ResourceUnavailableError("the decoder process exited unexpectedly")
+            raise ResourceUnavailableError("no memory for the block")
         return lzo_decoder.lzo1x_decompress_python(block, size)
 
     decomp = lzo_decoder.LzopDecompressor(decode_block)
