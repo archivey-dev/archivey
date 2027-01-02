@@ -124,9 +124,10 @@ class BlockJobs(Generic[T]):
     dropped leaves no thread behind.
 
     ``max_bytes`` bounds what is held for them, in two parts that never borrow from each
-    other. ``max_input`` is for the input, which :class:`InputAhead` holds and alone
-    counts: a job only points into it. The rest is for the output, which is counted here
-    alone.
+    other. ``max_input`` is for the input, which :class:`InputAhead` holds and counts: a
+    job only points into it. ``input_left`` is part of that count: what the stream let
+    go of while a thread is in a dropped block. The rest is for the output, which is
+    counted here alone.
 
     Where the format says how large a block's output is (``size``), :meth:`add` counts
     that, and leaves out a block that does not fit. Where it does not say, each is taken
