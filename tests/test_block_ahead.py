@@ -41,6 +41,7 @@ from archivey.internal.streams.codecs.bzip2_blocks import (
 )
 from archivey.internal.streams.decode_pool import POOL
 from archivey.internal.streams.decompressor_stream import DecompressorStream
+from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO, insert_bits
 from tests.test_read_after_failure import _in_its_own_thread, _Interrupt, _interrupt_in
 
@@ -164,7 +165,7 @@ def test_a_cut_file_is_judged_within_the_memory_limit(
     taken: list[bool], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The last block decodes to exactly the limit, and is judged again for the cut."""
-    monkeypatch.setattr(bzip2_ahead, "_CALL", 1 << 16)
+    monkeypatch.setattr(bzip2_ahead, "_CALL", 1 << 13)
     rng = random.Random(3)
     # The first block packs to a quarter of its size, so a thread takes it within the
     # limit.
@@ -408,8 +409,8 @@ def test_small_blocks_are_not_read_far_ahead(before: int) -> None:
 
 def test_the_output_of_the_jobs_stays_within_its_own_limit() -> None:
     """800 bytes: 200 for the input, half of that once more for the decoder's copy of a
-    block, and 500 for the output. The first job alone may pass that."""
-    jobs = BlockJobs(2, 800, 1000)
+    block, and 500 for the output. No job may pass that, the first one neither."""
+    jobs = BlockJobs(2, 800)
     assert jobs.max_input == 200
     both = threading.Barrier(2)
     asked, first_may_end = threading.Event(), threading.Event()
@@ -420,7 +421,8 @@ def test_the_output_of_the_jobs_stays_within_its_own_limit() -> None:
         allowed["first"] = [reserve(300)]
         both.wait(10)
         assert asked.wait(10)
-        allowed["first"] += [reserve(1000), reserve(1001)]
+        _wait_until(lambda: jobs._held == 301)  # The second gave one byte.
+        allowed["first"] += [reserve(500), reserve(499)]
         assert first_may_end.wait(10)
         return b"1"
 
@@ -438,7 +440,7 @@ def test_the_output_of_the_jobs_stays_within_its_own_limit() -> None:
     first_may_end.set()
     assert (jobs.take("first"), jobs.take("second")) == (b"1", b"2")
     assert allowed == {
-        "first": [True, True, False],
+        "first": [True, False, True],
         "second": [False, True, True, False],
     }
     assert jobs.end_of("third") is None
@@ -476,6 +478,78 @@ def test_a_block_taken_counts_until_the_decoder_comes_to_the_next() -> None:
     jobs.clear()
 
 
+def test_a_dropped_block_counts_until_its_thread_lets_go() -> None:
+    """Of 800 bytes, 500 are for the output. A thread still has 400 of a block that the
+    decoder did not want."""
+    jobs = BlockJobs(2, 800)
+    began, go_on, asked = threading.Event(), threading.Event(), threading.Event()
+    allowed: list[bool] = []
+
+    def dropped(reserve: Any) -> bytes:
+        assert reserve(400)
+        began.set()
+        assert go_on.wait(10)
+        allowed.append(reserve(401))
+        return bytes(400)
+
+    def after(reserve: Any) -> bytes:
+        allowed.append(reserve(101))
+        asked.set()
+        return b""
+
+    jobs.add(0, 0, 1, dropped)
+    assert began.wait(10)
+    jobs.clear()
+    jobs.add(1, 1, 2, after)
+    assert asked.wait(10)
+    assert jobs._held == 400
+    go_on.set()
+    _wait_until(lambda: not _decoding())
+    assert allowed == [False, False]
+    assert jobs._held == 0
+
+
+def test_a_decoder_with_a_large_block_of_its_own_leaves_the_limit_whole() -> None:
+    """Blocks of 46 MB. A thread that finds no room for one leaves it to the ordinary
+    decoder, which holds it whole beside what the threads have."""
+    cap = block_ahead.MIN_MEMORY
+    rng = random.Random(1)
+    comp = bz2.BZ2Compressor()
+    parts = [comp.compress(rng.randbytes(1) * 255) for _ in range(4 * 180_000)]
+    blob = b"".join([*parts, comp.flush()])
+    limits = DecoderLimits(max_decoder_memory=cap)
+    sizes = []
+
+    def read() -> None:
+        with _open(blob, 4, decoder_limits=limits) as stream:
+            while piece := stream.read(1 << 16):
+                sizes.append(len(piece))
+
+    assert traced_peak(read) <= cap
+    assert sum(sizes) == 4 * 180_000 * 255
+
+
+def test_a_stream_that_failed_holds_nothing(taken: list[bool]) -> None:
+    """The caller may keep it, and only a seek makes it read on."""
+    blob = bytearray(_blob("one"))
+    blob[len(blob) // 3] ^= 0x55
+    with _open(bytes(blob), 3, seekable=True) as stream:
+        ahead = _engine(stream)._ahead
+        assert ahead is not None
+        with pytest.raises(CorruptionError) as first:
+            while stream.read(1000):
+                pass
+        assert True in taken
+        assert not ahead._pieces
+        assert not ahead.finder.jobs._jobs
+        with pytest.raises(CorruptionError) as second:
+            stream.read(1000)
+        assert str(second.value) == str(first.value)
+        stream.seek(0)
+        assert stream.read(50_000) == DATA[:50_000]
+    _wait_until(lambda: not _decoding())
+
+
 @pytest.mark.parametrize("size", [7, 1000, 65_536])
 def test_a_block_decodes_from_the_pieces_it_was_read_in(
     monkeypatch: pytest.MonkeyPatch, size: int
@@ -503,7 +577,7 @@ def test_a_block_decodes_from_the_pieces_it_was_read_in(
 def test_a_job_holds_no_copy_of_its_input() -> None:
     data = random.Random(4).randbytes(250_000)
     jobs = BlockJobs(2)
-    jobs._running = {1, 2}  # so none starts
+    jobs._running = {block_ahead._Turn(), block_ahead._Turn()}  # so none starts
     ahead = InputAhead(bzip2_ahead.Bzip2BlockFinder(jobs))
     ahead.start(0)
     blob = bz2.compress(data, 1)
@@ -1057,18 +1131,15 @@ def test_a_tar_pass_reads_the_same_with_threads(taken: list[bool]) -> None:
 def test_a_block_over_the_decoder_limit_is_refused_as_without_threads(
     taken: list[bool], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """decode-ahead.md §3 rules 1 and 4: a thread holds no more of the next block than
-    the ordinary decoder would, which then raises what it raises without threads. Each
-    block here decodes to 23 MB."""
+    """decode-ahead.md §3 rules 1 and 4: a thread gives the block up at the bound of the
+    output, and the ordinary decoder raises what it raises without threads. Each block
+    here decodes to 23 MB."""
     cap = 4 << 20
     held = 0
     reserve = BlockJobs._reserve
 
     def watch(self: BlockJobs, job: Any, size: int) -> bool:
         nonlocal held
-        # Only the first of the jobs may pass half the limit, and it is not the first
-        # until the reader has taken the ones before it.
-        _wait_until(lambda: next(iter(self._jobs.values()), job) is job or job.dropped)
         allowed = reserve(self, job, size)
         held = max(held, job.held)
         return allowed
@@ -1083,7 +1154,7 @@ def test_a_block_over_the_decoder_limit_is_refused_as_without_threads(
     assert "max_decoder_memory" in want[1][1]
     assert _outcome(blob, 4, decoder_limits=limits) == want
     assert True in taken
-    assert cap // 2 < held <= cap
+    assert 0 < held <= cap // 2
 
 
 def test_the_memory_of_the_jobs_is_half_of_the_decoder_limit_when_lower() -> None:
@@ -1095,13 +1166,14 @@ def test_the_memory_of_the_jobs_is_half_of_the_decoder_limit_when_lower() -> Non
                 source_seekable=True,
                 compressed_input_size=1000,
                 decoder_limits=DecoderLimits(max_decoder_memory=limit),
-            )
+            ),
+            dictionaries=True,
         )
         assert jobs is not None
         return jobs.max_input * 3 // 2 + jobs._max_output
 
     assert bound(None) == bound(1 << 40) == block_ahead.MAX_AHEAD_BYTES
-    assert bound(64 << 20) == 32 << 20
+    assert bound(block_ahead.MIN_MEMORY) == block_ahead.MIN_MEMORY // 2
 
 
 @pytest.mark.parametrize(
@@ -1121,8 +1193,8 @@ def test_which_configs_give_no_jobs(change: dict[str, Any]) -> None:
         source_seekable=True,
         compressed_input_size=1000,
     )
-    assert block_jobs(config) is not None
-    assert block_jobs(dataclasses.replace(config, **change)) is None
+    assert block_jobs(config, dictionaries=True) is not None
+    assert block_jobs(dataclasses.replace(config, **change), dictionaries=True) is None
 
 
 def test_input_ahead_gives_the_pieces_back_in_order() -> None:

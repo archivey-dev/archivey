@@ -1276,10 +1276,13 @@ def test_a_large_dictionary_of_a_small_file_is_not_held_beside_the_threads_decod
     assert beside == [False]
 
 
+@pytest.mark.parametrize("limit", [32, 96])
 def test_the_blocks_of_a_bzip2_folder_count_against_the_dictionaries(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, limit: int
 ) -> None:
-    # The threads' decoders leave 12 MiB, and the blocks may take 16 MiB.
+    # Under 32 MiB the threads' decoders leave 12, and the blocks ahead may take 16.
+    # Under 96 they leave 76: enough for the blocks ahead (48), or for the one that the
+    # reader holds (45), and not for both.
     decoders = _Decoders(monkeypatch)
     # Units get part of their input, so that their decoders wait between two steps.
     monkeypatch.setattr(decode_ahead, "_FEED", 20_000)
@@ -1290,7 +1293,7 @@ def test_the_blocks_of_a_bzip2_folder_count_against_the_dictionaries(
     config = ArchiveyConfig(
         use_rapidgzip="off",
         decode_threads=4,
-        decoder_limits=DecoderLimits(max_decoder_memory=32 * _MIB),
+        decoder_limits=DecoderLimits(max_decoder_memory=limit * _MIB),
     )
     with (
         open_archive(io.BytesIO(data), config=config) as reader,

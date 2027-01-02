@@ -22,6 +22,8 @@ from typing import Any, cast
 import pytest
 
 from archivey.config import DecoderLimits, FormatPolicy
+from archivey.exceptions import CorruptionError
+from archivey.internal.streams import block_ahead
 from archivey.internal.streams.block_ahead import BlockJobs, InputAhead
 from archivey.internal.streams.codecs import (
     lzip_ahead,
@@ -32,9 +34,12 @@ from archivey.internal.streams.codecs import (
 from archivey.types import CompressionAlgorithm
 from tests.streams_util import make_lzip_member, make_multi_member_lzip
 from tests.test_block_ahead import (
+    _decoding,
+    _engine,
     _Fails,
     _open,
     _outcome,
+    _wait_until,
     check_a_forked_child,
     check_interrupts_beside_the_lock,
     check_interrupts_on_any_line,
@@ -521,6 +526,54 @@ def test_the_threads_are_of_use_again_once_the_large_dictionary_is_gone() -> Non
     assert out(1) == b"x"
 
 
+def test_a_large_dictionary_leaves_no_block_beside_it() -> None:
+    """Of 200 bytes, 100 are for the blocks. The ordinary decoder takes 101."""
+    jobs: BlockJobs[bytes] = BlockJobs(2, max_bytes=100, max_memory=200)
+    jobs.add(0, 0, 10, lambda reserve: b"x", size=1)
+    _wait_until(lambda: jobs._jobs[0].done)
+    jobs.decoder_takes(100)
+    assert jobs._held == 1 and not jobs.full
+    jobs.decoder_takes(101)
+    assert jobs._held == 0 and jobs.full
+    jobs.add(1, 10, 20, lambda reserve: b"x", size=1)
+    assert not jobs._jobs
+    jobs.decoder_takes(0)
+    assert not jobs.full
+
+
+@pytest.mark.parametrize("cap", [1 << 30, None])
+def test_a_block_whose_dictionary_is_not_known_gets_no_job(
+    cap: int | None, taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As with an ARM64 filter, which liblzma 5.4 decodes and archivey does not read.
+    Without a limit nothing counts it."""
+    monkeypatch.setattr(xz_ahead, "_block_dictionary", lambda header: None)
+    limits = DecoderLimits(max_decoder_memory=cap)
+    assert _outcome(_blob("xz"), 4, decoder_limits=limits)[:2] == (DATA, None)
+    assert (True in taken) is (cap is None)
+    # Also before the ordinary decoder says that it does not know it either.
+    jobs: BlockJobs[bytearray] = BlockJobs(2, max_memory=cap)
+    _ahead("xz", jobs).add(_blob("xz"))
+    assert bool(jobs._jobs) is (cap is None)
+    jobs.clear()
+
+
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_a_stream_that_failed_holds_nothing(kind: str, taken: list[bool]) -> None:
+    blob = bytearray(_blob(kind))
+    blob[len(blob) // 3] ^= 0x55
+    with _open(bytes(blob), 3) as stream:
+        ahead = _engine(stream)._ahead
+        assert ahead is not None
+        with pytest.raises(CorruptionError):
+            while stream.read(1000):
+                pass
+        assert True in taken
+        assert not ahead._pieces
+        assert ahead.finder.jobs._held == 0 or ahead.finder.jobs._leaving
+    _wait_until(lambda: not _decoding())
+
+
 def _with_large_dictionaries(kind: str, which: tuple[int, ...]) -> bytes:
     """Blocks with a 1 MiB dictionary, but 16 MiB for ``which``."""
     if kind == "lzip":
@@ -598,11 +651,15 @@ def test_a_block_whose_output_does_not_fit_gets_no_job() -> None:
     """Under a bound of 800, 500 is for the output, and a third job with 200 does not
     fit. Its size is counted before it starts, and until its output is taken."""
     jobs = BlockJobs[bytes](1, 800)
-    wait = threading.Event()
+    begun, wait = threading.Event(), threading.Event()
+
+    def decode(reserve: Any) -> bytes | None:
+        begun.set()
+        return bytes(200) if wait.wait(10) else None
+
     for n in range(3):
-        jobs.add(
-            n, n, n, lambda reserve: bytes(200) if wait.wait(10) else None, size=200
-        )
+        jobs.add(n, n, n, decode, size=200)
+    assert begun.wait(10)
     assert [jobs.end_of(n) for n in range(3)] == [0, 1, None]
     assert jobs._held == 400
     wait.set()
@@ -658,7 +715,7 @@ def test_a_block_decodes_from_the_pieces_it_was_read_in(kind: str, size: int) ->
 @pytest.mark.parametrize("kind", ["lzip", "xz"])
 def test_a_job_holds_no_copy_of_its_input(kind: str) -> None:
     jobs: BlockJobs[Any] = BlockJobs(2)
-    jobs._running = {1, 2}  # so none starts
+    jobs._running = {block_ahead._Turn(), block_ahead._Turn()}  # so none starts
     ahead = _ahead(kind, jobs)
     blob = _blob(kind)
     for at in range(0, len(blob), 65_536):

@@ -174,7 +174,7 @@ class XzBlockFinder:
         packed, unpacked = sizes
         check_size = _check_size(self._check)
         whole = size + _padded(packed) + check_size
-        dictionary = _block_dictionary(header) or 0
+        dictionary = _block_dictionary(header)
         self._passing = not (
             whole >= _MIN_PACKED
             and unpacked

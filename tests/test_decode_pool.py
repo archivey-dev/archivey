@@ -26,6 +26,7 @@ from archivey.internal.streams.codecs import bzip2_ahead, lzip_ahead
 from archivey.internal.streams.decode_ahead import DecodeAhead, InflateAhead
 from archivey.internal.streams.decode_pool import POOL, DecodePool, Share
 from tests.streams_util import make_multi_member_lzip
+from tests.test_block_ahead import _wait_until
 
 _MIB = 1 << 20
 
@@ -334,7 +335,7 @@ def test_the_input_held_counts_in_the_pool(monkeypatch: pytest.MonkeyPatch) -> N
 def test_the_output_of_the_blocks_counts_in_the_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The first block may go past the pool's limit, and no other."""
+    """No block may go past the pool's limit, not even the one the reader needs next."""
     monkeypatch.setattr(POOL, "max_bytes", 1000)
     _wait_until_empty()
     others = Share(POOL)
@@ -357,7 +358,7 @@ def test_the_output_of_the_blocks_counts_in_the_pool(
     jobs.add(0, 0, 1, job(0, 400, 200))
     jobs.add(1, 1, 2, job(1, 101, 100))
     assert jobs.take(0) == bytes(100)
-    assert allowed == {0: [True, True], 1: [False, True]}
+    assert allowed == {0: [False, True], 1: [False, True]}
     assert sum(POOL._held.values()) == 900  # also the block that was taken
     assert not jobs.full  # the next one may take 100 more
     others.hold(701)
@@ -367,6 +368,27 @@ def test_the_output_of_the_blocks_counts_in_the_pool(
     jobs.clear()
     assert sum(POOL._held.values()) == 701
     others.hold(0)
+
+
+def test_a_dropped_block_counts_in_the_pool_until_its_thread_lets_go() -> None:
+    _wait_until_empty()
+    jobs: BlockJobs[bytes] = BlockJobs(2, 10_000)
+    begun, go_on = threading.Event(), threading.Event()
+
+    def decode(reserve: Any) -> bytes:
+        assert reserve(300)
+        begun.set()
+        assert go_on.wait(10)
+        return bytes(300)
+
+    jobs.add(0, 0, 1, decode)
+    assert begun.wait(10)
+    jobs.add(1, 1, 2, lambda reserve: None, size=200)
+    _wait_until(lambda: jobs._jobs[1].done)
+    jobs.clear()
+    assert sum(POOL._held.values()) == 300
+    go_on.set()
+    _wait_until(lambda: not POOL._held)
 
 
 def test_the_input_ahead_grows_with_what_was_read() -> None:
