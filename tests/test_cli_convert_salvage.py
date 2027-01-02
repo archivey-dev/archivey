@@ -629,12 +629,12 @@ def test_a_7z_goes_into_a_redirected_file(writes: bool, tmp_path: Path) -> None:
             tar.addfile(info, io.BytesIO(b"z" * info.size))
     source = tmp_path / "x.tar"
     source.write_bytes(out.getvalue()[: end + 1024 * writes])
-    argv = [sys.executable, "-m", "archivey", "convert", str(source), "-"]
+    argv = ["-m", "archivey", "convert", str(source), "-", "--salvage"]
     with open(tmp_path / "out", "wb") as file:
         file.write(b"before")
         file.flush()
         done = subprocess.run(
-            [*argv, "--salvage", "--format", "7z"],
+            [sys.executable, *argv, "--format", "7z"],
             stdout=file,
             stderr=subprocess.PIPE,
             check=False,
