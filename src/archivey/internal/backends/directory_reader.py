@@ -588,10 +588,9 @@ class DirectoryReader(BaseArchiveReader):
         # it is reported as the inode change time only on other platforms.
         ctime = unix_to_datetime(st.st_ctime) if os.name != "nt" else None
 
-        # os.stat_result always defines st_uid/st_gid (both 0 on Windows), so no
-        # getattr guard is needed.
-        uid = st.st_uid
-        gid = st.st_gid
+        # Python gives 0 for every file on Windows, which is root elsewhere.
+        uid = st.st_uid if os.name != "nt" else None
+        gid = st.st_gid if os.name != "nt" else None
 
         # The size of the member's own data (member-model.md §Data fields): a
         # symlink's is its target, counted from the text as on every platform (Windows
@@ -622,8 +621,8 @@ class DirectoryReader(BaseArchiveReader):
             mode=stat.S_IMODE(st.st_mode),
             uid=uid,
             gid=gid,
-            uname=self._lookup_uname(uid),
-            gname=self._lookup_gname(gid),
+            uname=self._lookup_uname(uid) if uid is not None else None,
+            gname=self._lookup_gname(gid) if gid is not None else None,
             link_target=link_target,
             extra=_link_extra(member_type, is_junction),
             _raw=identity,
