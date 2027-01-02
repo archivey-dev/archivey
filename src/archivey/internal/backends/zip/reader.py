@@ -3049,8 +3049,8 @@ class ZipReader(BaseArchiveReader):
            encryption flag and the creator's host.
         7. The diagnostics for whatever quirk the entry showed.
 
-        This runs once per member on the listing hot path, so each reporting helper
-        is called only when the entry has the quirk it reports.
+        This runs once per member on the listing hot path, so the reports are made only
+        for an entry with a quirk: one test, in step 7, guards ``_report_entry``.
         """
         # 1. Type and name.
         host = entry.version_made_by >> 8
@@ -3248,7 +3248,8 @@ class ZipReader(BaseArchiveReader):
             member.is_encrypted = True
         member.create_system = create_system
         # 7. Diagnostics, behind one test that a clean entry fails: every condition
-        # ``_report_entry`` reports under has its term here.
+        # ``_report_entry`` reports under has its term here. ``member_type`` is the type
+        # before that settles a reparse point, which has a term of its own.
         if (
             decoded_name.fallback_encoding is not None
             or decoded_name.unicode_extra_fault is not None
@@ -3718,7 +3719,8 @@ class ZipReader(BaseArchiveReader):
         member: ArchiveMember,
         field: Literal["name", "method", "offset", "size"],
     ) -> bool:
-        """Whether to report that the local header of ``member`` differs on ``field``.
+        """Whether to report that the local header of ``member`` differs on ``field``,
+        and mark it reported: call once, right before the report.
 
         On the member's first open only, so a password ladder that reads the header once
         per candidate counts it once; a policy that raises on the code raises on every
