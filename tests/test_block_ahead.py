@@ -87,6 +87,7 @@ def taken(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[bool]]:
     take = BlockJobs.take
 
     def record(self: BlockJobs, key: Any) -> Any:
+        _wait_until_begun(self, key)
         out = take(self, key)
         asked.append(out is not None)
         return out
@@ -462,6 +463,7 @@ def test_a_block_taken_counts_until_the_decoder_comes_to_the_next() -> None:
 
     jobs.add(0, 0, 1, lambda reserve: bytes(300) if reserve(300) else None)
     assert jobs.end_of(0) == 1
+    _wait_until_begun(jobs, 0)
     assert jobs.take(0) == bytes(300)
     # It waits for its turn behind a block that is not taken.
     jobs.add(1, 1, 2, lambda reserve: None)
@@ -565,6 +567,7 @@ def test_a_block_decodes_from_the_pieces_it_was_read_in(
     out = b""
     for bit, end in itertools.pairwise(starts):
         assert jobs.end_of((bit, 1)) == end
+        _wait_until_begun(jobs, (bit, 1))
         piece = jobs.take((bit, 1))
         assert piece is not None
         out += piece
@@ -1042,6 +1045,14 @@ def _wait_until(done: Callable[[], bool]) -> None:
     while not done():
         assert time.monotonic() < deadline
         time.sleep(0.005)
+
+
+def _wait_until_begun(jobs: BlockJobs[Any], key: Any) -> None:
+    """Call it before ``take`` where a thread has to have decoded the block: the decoder
+    decodes one itself when no thread has begun it, and a thread can start late."""
+    job = jobs._jobs.get(key)
+    if job is not None:
+        _wait_until(lambda: job.started or not jobs._running)
 
 
 def _decoding() -> list[threading.Thread]:
