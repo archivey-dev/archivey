@@ -1122,6 +1122,14 @@ class _Decoders:
         names = {**vars(lzma), "LZMADecompressor": Counted}
         monkeypatch.setattr(sevenzip_reader, "lzma", SimpleNamespace(**names))
 
+    def read_into_the_third_unit(self, stream: BinaryIO) -> None:
+        """Read until units wait for input with more than 16 MiB between them. The pass
+        has more than two units at a time from its third on. Each gets input only while
+        the pass reads, so with small feeds its decoder stays until then."""
+        assert len(stream.read(200_000)) == 200_000
+        assert stream.read(1000)
+        _wait_until(lambda: self.total() > 16 * _MIB)
+
     def total(self) -> int:
         return sum(list(self.alive.values()))
 
@@ -1204,8 +1212,8 @@ def test_a_large_dictionary_is_not_held_beside_the_threads_decoders(
     monkeypatch.setattr(sevenzip_reader, "MIN_UNIT_SIZE", 100_000)
     monkeypatch.setattr(lzma2_restarts, "MIN_RESTART_DISTANCE", 1)
     # Units get part of their input, so that their decoders wait between two steps.
-    monkeypatch.setattr(decode_ahead, "_FEED", 20_000)
-    monkeypatch.setattr(decode_ahead, "_FEED_AHEAD", 40_000)
+    monkeypatch.setattr(decode_ahead, "_FEED", 2000)
+    monkeypatch.setattr(decode_ahead, "_FEED_AHEAD", 4000)
     ahead, small, alone = (
         _content(str(size), size) for size in (900_000, 100_000, 899_999)
     )
@@ -1227,9 +1235,7 @@ def test_a_large_dictionary_is_not_held_beside_the_threads_decoders(
         for member, stream in members:
             assert stream is not None
             if member.name == "ahead" and ahead_is == "before":
-                # Each read gives the units ahead a little input.
-                while decoders.total() <= 16 * _MIB:
-                    assert stream.read(1000)
+                decoders.read_into_the_third_unit(stream)
             elif member.name == "alone":
                 got = stream.read(10)
                 for _ in range(20):
@@ -1251,8 +1257,8 @@ def test_a_large_dictionary_of_a_small_file_is_not_held_beside_the_threads_decod
     monkeypatch.setattr(sevenzip_reader, "MIN_UNIT_SIZE", 100_000)
     monkeypatch.setattr(lzma2_restarts, "MIN_RESTART_DISTANCE", 1)
     # Units get part of their input, so that their decoders wait between two steps.
-    monkeypatch.setattr(decode_ahead, "_FEED", 20_000)
-    monkeypatch.setattr(decode_ahead, "_FEED_AHEAD", 40_000)
+    monkeypatch.setattr(decode_ahead, "_FEED", 2000)
+    monkeypatch.setattr(decode_ahead, "_FEED_AHEAD", 4000)
     beside: list[bool] = []
 
     def spy(name: str) -> None:
@@ -1282,8 +1288,7 @@ def test_a_large_dictionary_of_a_small_file_is_not_held_beside_the_threads_decod
             assert stream is not None
             entered = member.name
             if entered == "ahead":
-                while decoders.total() <= 16 * _MIB:
-                    assert stream.read(1000)
+                decoders.read_into_the_third_unit(stream)
             else:
                 assert stream.read() == files["small"]
     assert beside == [False]
