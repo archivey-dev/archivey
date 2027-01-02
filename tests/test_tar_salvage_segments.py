@@ -1249,6 +1249,7 @@ def test_the_walk_crosses_every_damaged_xz_block() -> None:
 
 
 def _small_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    # In the module that reads each name while it runs, not the one that defines it.
     monkeypatch.setattr(tar_parser, "_FORWARD_HOLD", 4096)
     monkeypatch.setattr(tar_parser, "WINDOW_SIZE", 2048)
     monkeypatch.setattr(tar_parser, "SCAN_STEP", 2048)
