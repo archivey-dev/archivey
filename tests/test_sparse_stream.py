@@ -410,6 +410,9 @@ class _ForwardFailsOnceAt(_FailsOnceAt):
 
 
 class _ForwardFailsOnceWithoutTell(_ForwardFailsOnceAt):
+    """Forward-only, with no ``tell()`` for callers: it answers only inside ``read()``,
+    where ``_FailsOnceAt.read`` uses it to find where to fail."""
+
     def read(self, n: int | None = -1, /) -> bytes:
         self._reading = True
         try:

@@ -67,9 +67,11 @@ class SparseStream(DelegatingStream):
     (for example a stop the caller's own source raised). Without it, every such
     error waits.
 
-    ``position_lost``, when given, makes the error that a read raises when a
-    forward-only inner handed out bytes that an earlier, stopped read lost, so that
-    the bytes due next cannot be read again. Without it, a ``ValueError``.
+    ``position_lost``, when given, makes the error that a read raises when it cannot
+    get a forward-only inner to the bytes due next. Without it, a ``ValueError``. The
+    causes: an interrupt dropped bytes that the inner had handed out; a read of an
+    inner that has no ``tell()`` raised; a skip refused an over-read. Neither of the
+    last two happens with a TAR walk's member stream.
 
     A forward-only inner whose ``tell()`` counts the bytes it handed out is read on
     after a read of it raised, if none was lost. One that has no ``tell()`` is not.
