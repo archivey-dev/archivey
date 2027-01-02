@@ -164,10 +164,12 @@ runs the probes of the containers read inside a stream (binary CPIO, a sequentia
 plugin), not an indexed format's. A hit reports the combination (`TAR_GZ`, and so on) as
 `PROBABLE` / `content_probe`. A probe's weak match (`GUESS`) the name does not raise is
 no hit: the source stays the compressor, which surely opens, rather than a guessed
-container that may not. No inner container's probe answers `GUESS` today; revisit this
-rule when one does, ours or a third party's. It reads at most 1 MiB of compressed input
-and draws on the same decode allowance as the content probes (§4.1). A trailer hit is
-not a compressor, so it is not offered.
+container that may not. A name that says compressed TAR, over a first decoded block of
+zeros, gives that format as `GUESS` / `extension`: it is what an empty tar is, and what
+the same bytes uncompressed get from step 8 (ADR 0015). No inner container's probe
+answers `GUESS` today; revisit this rule when one does, ours or a third party's. It
+reads at most 1 MiB of compressed input and draws on the same decode allowance as the
+content probes (§4.1). A trailer hit is not a compressor, so it is not offered.
 
 The tables that drive steps 1, 2, 4, 5 and 6 come from the backends and the codec
 descriptors as data: `MAGIC`, `TRAILER`, `EXTENSIONS`, `SFX_MAGIC`, `SFX_HIT_VALIDATOR`,
@@ -208,10 +210,10 @@ This step runs only when the first bytes carry a cue (`MZ`, ELF, a Mach-O header
 parses, or `#!`). It searches up to 2 MiB for a ZIP, 7z or RAR needle, and a hit counts
 only once that format's validator passes it. The validator judges the candidate's whole
 header, which may run past the window end (§4.1). Each format whose own parser scans
-(RAR, 7z, LHA, ARJ and CAB; `stub_parser_scans`) may have 256 candidates rejected, the cap
-its parser stops at. Past that, the scan stops searching for that format's needles, so
-its later candidates are not judged, and it records `sfx_scan` as *budget exhausted*
-even when it answers. ZIP has no cap: the ZIP reader finds the end of
+(RAR, 7z, LHA, ARJ, CAB and SquashFS; `stub_parser_scans`) may have 256 candidates
+rejected, the cap its parser stops at. Past that, the scan stops searching for that
+format's needles, so its later candidates are not judged, and it records `sfx_scan` as
+*budget exhausted* even when it answers. ZIP has no cap: the ZIP reader finds the end of
 central directory from the tail and runs no scan, so a cap would refuse a file that
 `format=ZIP` opens. A window carpeted with ZIP decoys therefore pays one validation per
 decoy ([`prefixed-archives.md`](prefixed-archives.md) §7). The cue decides only whether to
@@ -278,7 +280,7 @@ source shorter than 512 bytes skips the read too.
 A hit is `DMG` / `CERTAIN` / `magic`, and [`formats/dmg.md`](../formats/dmg.md) is the
 reader. Encrypted images have signatures of their own (`encrcdsa` at the start,
 `cdsaencr` at the end). The `.dmg` suffix is not registered, so a ZIP with that name
-stays a ZIP, and a raw disk image with that name is judged by its own bytes.
+stays a ZIP, and a raw disk image with that name is judged by its own bytes (§2.5).
 
 The step is not the ZIP tail probe, which runs only behind a PE and is part of the SFX
 step. It looks at one fixed block for one signature. A ZIP
@@ -295,13 +297,19 @@ equal to the unsigned or signed sum of the block, with the field itself counted 
 spaces, every numeric field is octal or base-256, and the name is non-empty. A zero block
 is not a header.
 
+A Mac's raw disk or volume has a check too (`header_check` in the format table,
+`hint_checks.apple_disk`), although it has a signature: an uncompressed UDIF image
+starts as the volume in it does, and a disc for a Mac and a PC has an Apple partition
+map in front of its ISO 9660 volume. So it has to come after the trailer and after far
+magic.
+
 A hit is `PROBABLE` / `content_probe`, and it is its own corroboration (DR-7): a later
 read failure is not stamped `format_unconfirmed`, as a probe-only choice would be. A name
 that disagrees (a v7 tar named `.zip`) still raises `FORMAT_EXTENSION_CONFLICT`, and the
-error is still not stamped. With
-`max_prefix_bytes` under 512 the step cannot see a whole block, and `unavailable_tiers`
-records `header_check` (§4.1). It runs on every source, named or not, unlike the
-probes (§2.6):
+error is still not stamped. With `max_prefix_bytes` under 4096 the step cannot see all
+that its checks read (a TAR header is 512 bytes, and a Mac's partition map is in the
+first 4 KiB), and `unavailable_tiers` records `header_check` (§4.1). It runs on every
+source, named or not, unlike the probes (§2.6):
 - **The check is not a decoder.** It is arithmetic over the window already peeked, so it
   reads and decodes nothing.
 - **Arbitrary bytes do not pass it.** The checksum must equal the block's byte sum, and
@@ -389,7 +397,8 @@ refuses a file, so the bytes did not confirm the choice. Two things follow from 
 - A read that fails on an extension-only format sets `format_unconfirmed=True`, names the
   extension in its message, and emits `EXTENSION_FORMAT_UNCONFIRMED`. Without the stamp, a
   zero-filled `backup.gz` would fail as an ordinary corrupt gzip, which tells the caller the
-  wrong thing about the file.
+  wrong thing about the file. In an empty `.tar.gz` the content does show the gzip, so a
+  failure there doubts only the TAR inside.
 - A listing that completes with zero members also emits `EXTENSION_FORMAT_UNCONFIRMED`. 32
   KiB of zeros named `z.tar` opens as an empty TAR, and without that diagnostic nothing
   would say that the bytes never confirmed it. The open is not refused, because an empty tar
@@ -566,9 +575,10 @@ three reasons:
   gives `CAPABILITY_UNAVAILABLE` ahead of `BUDGET_EXHAUSTED`, since more budget would
   not help.
 - `BUDGET_EXHAUSTED`: it started or would have started, and the budget cut it short
-  (`header_check` with a `max_prefix_bytes` from 1 to 511, under its one block, and
-  `content_probe` with the same, unless those bytes are the whole source: a decoder
-  that is handed a few bytes finds nothing to refuse). The search is incomplete.
+  (`header_check` with a `max_prefix_bytes` from 1 to 4095, under the 4 KiB that the
+  check for a Mac's partition map reads, and `content_probe` with one from 1 to 511,
+  unless those bytes are the whole source: a decoder that is handed a few bytes finds
+  nothing to refuse). The search is incomplete.
 
 A content probe whose package is absent, or turned off by `ArchiveyConfig.formats`,
 records nothing: it answers no. Otherwise almost every unrecognized file would carry a

@@ -35,15 +35,18 @@ See [Opening an archive](opening.md).
 See [Choosing how to read](reading.md), in particular [Reading once](reading.md#reading-once).
 
 `open_archive` returns an `ArchiveReader` unless you pass `streaming=True`. Then its return type,
-like `open_pipe`'s, is `ForwardArchiveReader`, which leaves out `members`, `get`, `read` and `open`,
-so a type checker flags calls to them. The object is still an `ArchiveReader` at run time, and those
-calls raise `ArchiveyUsageError`. `stream_members()` is the way to read members.
+like `open_pipe`'s, is `ForwardArchiveReader`, which leaves out `members`, `get`, `read`, `open` and
+the other calls that need random access, so a type checker flags calls to them. The object is still
+an `ArchiveReader` at run time, and those calls raise `ArchiveyUsageError`. `stream_members()` is
+the way to read members.
 
 ::: archivey.ForwardArchiveReader
 ::: archivey.ArchiveReader
 ::: archivey.ArchiveStream
 ::: archivey.types.Verification
 ::: archivey.diagnostics.VerifyReport
+::: archivey.types.DataLayer
+::: archivey.types.DataSpan
 ::: archivey.reader.MemberPass
 ::: archivey.reader.MemberSelector
 ::: archivey.diagnostics.MemberListReport
@@ -110,6 +113,7 @@ See [Extracting](extracting.md).
 ::: archivey.OnProblem
 ::: archivey.types.MemberFilter
 ::: archivey.paths.sanitize_names
+::: archivey.paths.strip_components
 
 ## Configuration and passwords
 
@@ -282,13 +286,21 @@ once archivey is installed.
 
 ## Writing
 
-[Creating archives](writing.md) shows these in use. `archivey.writing` creates ZIP and TAR archives
-and compressed files. It is experimental: any release may change or remove it (see
+[Creating archives](writing.md) shows these in use. `archivey.writing` creates ZIP, 7z and TAR
+archives and compressed files. It is experimental: any release may change or remove it (see
 [Versioning](versioning.md)).
 
 ::: archivey.writing.create_archive
 ::: archivey.writing.create_stream
 ::: archivey.writing.ArchiveWriter
+
+## Hashing an archive
+
+`archivey.hashing` computes the id git gives an archive's files. It is experimental: any release may
+change or remove it (see [Versioning](versioning.md)). `archivey hash --git-tree` is [the same on
+the command line](cli.md#the-hash-git-gives-the-files).
+
+::: archivey.hashing.git_tree_hash
 
 ## Display and naming helpers
 

@@ -61,6 +61,7 @@ from __future__ import annotations
 import bisect
 import io
 import math
+import os
 import re
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -105,9 +106,11 @@ from archivey.internal.backends.tar.parser import (
     tar_header_search,
     validate_sparse_map,
 )
+from archivey.internal.backends.tar.plain import STORED_COMPRESSION, plain_member
 from archivey.internal.base_reader import (
     STREAMS_WITH_CHECKSUM,
     BaseArchiveReader,
+    pass_has_data,
 )
 from archivey.internal.callback_scope import is_own_refusal
 from archivey.internal.diagnostic_contexts import (
@@ -169,6 +172,7 @@ from archivey.internal.streams.streamtools import (
     SparseStream,
 )
 from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
+from archivey.internal.streams.streamtools.slice import FileRegion, file_region
 from archivey.internal.streams.verification import (
     ask_verification_proofs,
     mark_spanning_checksum,
@@ -184,8 +188,8 @@ from archivey.types import (
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
-    CompressionAlgorithm,
-    CompressionMethod,
+    DataLayer,
+    DataSpan,
     MemberExtra,
     MemberStreams,
     MemberType,
@@ -251,6 +255,9 @@ _FOUND_OFFSET_BYTES = 64
 # How many of the other fields one MEMBER_HEADER_AMBIGUOUS report names; it counts
 # the rest. A PAX header can hold a shape for thousands of keys.
 _AMBIGUOUS_FIELDS_NAMED = 3
+
+# Windows has no ``os.pread``: headers are read through the walk's stream there.
+_PREAD = hasattr(os, "pread")
 
 # How many followed damaged headers the end-of-pass error names; the rest it counts
 # (the same limit as rar.headers._NAMED_DAMAGES).
@@ -337,12 +344,6 @@ def _declared_span_end(span: TarSpan) -> int:
     there: a ``NO_DATA`` typeflag's ``data_offset`` is the block after its header and
     its ``stored_size`` is 0, so the span is measured from the declared ``size``."""
     return span.data_offset + (span.size + BLOCKSIZE - 1) // BLOCKSIZE * BLOCKSIZE
-
-
-# Shared across FILE/HARDLINK members — avoid per-member CompressionMethod construction.
-_STORED_COMPRESSION: tuple[CompressionMethod, ...] = (
-    CompressionMethod(algo=CompressionAlgorithm.STORED),
-)
 
 
 def _pax_text(entry: TarEntry, key: bytes) -> str | None:
@@ -1358,6 +1359,9 @@ class TarReader(BaseArchiveReader):
         The map can hold millions of entries from a few kilobytes of compressed
         archive, and it stays on the member's span for the life of the listing.
         """
+        # A run of plain members skips this method (``_plain_runs``): it has work for a
+        # sparse member, which is not plain, and for one of a compressed tar, whose runs
+        # are of one member.
         super()._register_member(idx, member)
         codec = self._owned_codec_stream
         if (
@@ -1381,7 +1385,7 @@ class TarReader(BaseArchiveReader):
             )
 
     @override
-    def _iter_members(self) -> Iterator[ArchiveMember]:
+    def _iter_members(self) -> Iterator[ArchiveMember | list[ArchiveMember]]:
         """The member walk (``_walk_members``). Damage that ends it before the codec's
         end leaves the codec's checksum unable to run; the members it would cover keep
         their ceiling and are failures of ``verify_all()``
@@ -1429,13 +1433,15 @@ class TarReader(BaseArchiveReader):
             "from where each size points, which the header there confirmed."
         )
 
-    def _walk_members(self) -> Iterator[ArchiveMember]:
-        """The member walk, one header per pull.
+    def _walk_members(self) -> Iterator[ArchiveMember | list[ArchiveMember]]:
+        """The member walk, one header per pull, or a run of plain ones
+        (:meth:`_plain_runs`).
 
-        Each member is registered (and counted against the listing limits) before the
-        next header is parsed, so a header bomb stops at the member that crosses a cap.
-        A random-access walk started over after a discarded failure walks again from
-        the start with a walker of its own.
+        Any other member is registered (and counted against the listing limits) before
+        the next header is parsed, so a header bomb stops at the member that crosses a
+        cap. A run never reads past ``max_members``; its headers hold no more than a
+        short name each. A random-access walk started over after a discarded failure
+        walks again from the start with a walker of its own.
         """
         if self._open_walk is not None:
             walker, first, salvage = self._open_walk
@@ -1457,6 +1463,8 @@ class TarReader(BaseArchiveReader):
         self._walker = walker
         index = 0
         last_member: ArchiveMember | None = None
+        # A salvage walk and one over a GNU ``tar -M`` set look at each header chain.
+        takes_plain = not self._salvage_mode.enabled and self._stitched_tar is None
         # The members the first salvage pass lists after its first gap, held until
         # the second pass has searched the gaps, so the listing keeps archive order.
         held: list[_Held] = []
@@ -1500,6 +1508,11 @@ class TarReader(BaseArchiveReader):
                     elif self._segments is None and salvage.default_end is None:
                         # Where _salvage_step only re-raises (no codec segments, the
                         # default walk still on): the step without it, once per member.
+                        if takes_plain:
+                            for run in self._plain_runs(walker, index):
+                                last_member = run[-1]
+                                index += len(run)
+                                yield run
                         with self._translated_errors():
                             entry = self._step(walker)
                     else:
@@ -1580,6 +1593,47 @@ class TarReader(BaseArchiveReader):
         assert isinstance(entry, TarEnd)
         self._verify_tar_eof(walker, entry, last_member=last_member, member_count=index)
         self._raise_members_the_codec_checked()
+
+    def _plain_runs(
+        self, walker: TarWalker, index: int
+    ) -> Iterator[list[ArchiveMember]]:
+        """The members from the walk's position whose headers are plain
+        (``tar/plain.py``), in runs, up to the first header that is not. ``index`` is
+        the first one's position in the listing.
+
+        A run is as long as the pull asks (``_walk_run_length``), so a pass that reads
+        each member's data gets one at a time, with the walk at its data. A streaming
+        walk's and a compressed tar's are of one member too: the first cannot start
+        over, and the second registers each member (``_register_member``).
+        """
+        single = self._streaming or self._compressed
+        assert single or self._owned_codec_stream is None
+        region: FileRegion | None = None
+        max_members = self._config.listing_limits.max_members
+        while True:
+            count = 1 if single else self._walk_run_length
+            if max_members is not None:
+                # No header is read past the member the limit refuses.
+                count = max(1, min(count, max_members - index))
+            if count > 1 and region is None and _PREAD:
+                region = file_region(self._stream)
+                if region is not None and region.reports:
+                    # Reads that ``on_source_read`` reports go through the source.
+                    region = None
+            with self._translated_errors(), self._walk_guard():
+                run = walker.plain_run(
+                    plain_member, count, region if count > 1 else None
+                )
+            if self._compressed:
+                # The walk decoded through the member before: its blocks may cover it.
+                self._refresh_member_levels()
+            if not run:
+                return
+            self._expect_member_at(walker.position)
+            yield run
+            index += len(run)
+            if len(run) < count:
+                return
 
     # Salvage (ArchiveyConfig(salvage=...)) --------------------------------------------
 
@@ -3219,7 +3273,7 @@ class TarReader(BaseArchiveReader):
         # or a directory that declares data (the same test as ``size`` below). A hard
         # link's bytes are its target's (member-model.md §Data fields).
         compression = (
-            _STORED_COMPRESSION
+            STORED_COMPRESSION
             if member_type == MemberType.FILE or _directory_has_data(entry)
             else ()
         )
@@ -3599,6 +3653,61 @@ class TarReader(BaseArchiveReader):
     def _open_member_handle(self, member: ArchiveMember) -> ArchiveStreamImpl:
         with self._translated_errors(member.name):
             return super()._open_member_handle(member)
+
+    def _offsets_unknown(self) -> bool:
+        """Whether an offset in the walk's stream is not one in the file the caller
+        opened: a compressed TAR, whose offsets count in the decompressed bytes, or a
+        TAR in several files."""
+        return self._compressed or self._volume_count > 1
+
+    @override
+    def _member_header_offset(self, member: ArchiveMember) -> int | None:
+        if self._offsets_unknown():
+            return None
+        span = member._raw
+        assert isinstance(span, TarSpan), "TAR member is missing its span"
+        return span.header_offset
+
+    def _last_data_offset(self) -> int:
+        """Where the last listed member's data starts: the walk read up to there."""
+        span = self._listed[-1]._raw
+        assert isinstance(span, TarSpan), "TAR member is missing its span"
+        return span.data_offset
+
+    @override
+    def _member_data_layers(
+        self, member: ArchiveMember
+    ) -> tuple[DataLayer, ...] | None:
+        span = member._raw
+        assert isinstance(span, TarSpan), "TAR member is missing its span"
+        if not pass_has_data(member):
+            return ()
+        if self._offsets_unknown() or span.sparse is not None:
+            return None
+        end = span.data_offset + span.stored_size
+        size = self._plain_source_size
+        if size is not None:
+            if end > size:
+                raise TruncatedError(
+                    f"TAR archive is truncated inside a member's data at offset {size}"
+                )
+        elif (
+            span.stored_size
+            and self._walk_error is not None
+            and end > self._last_data_offset()
+        ):
+            # Data that ends before the last listed member's header was read is in the
+            # source. Any other can be cut: the last member's, where damage ended the
+            # listing, and that of one salvage went on inside of. A source with no known
+            # size (a decompressing file object) cannot say so, so the last byte is
+            # read, as an open of its own: a default reader has no lock on the handle.
+            reservation = self._state.reserve_live_stream()
+            try:
+                self._independent_data(span, span.stored_size - 1).read(1)
+            finally:
+                self._state.release_reservation(reservation)
+        run = DataSpan(span.data_offset, span.stored_size)
+        return (DataLayer((run,), member.compression, member.size),)
 
     # A TAR stores no checksum of its members' data.
     _SMALL_MEMBER_LEVEL = Verification.LENGTH

@@ -43,6 +43,7 @@ from archivey.types import CompressionAlgorithm, StreamFormat
 from archivey_dmg.udif import (
     AppleDecode,
     apple_decoder,
+    check_volume_fits,
     detail_of,
     panic_of,
     read_one_past,
@@ -171,12 +172,7 @@ def read_volume_header(source: ReaderSource) -> VolumeHeader:
     block_size, total_blocks = fields[11], fields[12]
     if block_size < 512 or block_size > 1 << 16 or block_size & (block_size - 1):
         raise CorruptionError(f"the HFS+ block size {block_size} is not valid")
-    partition = source.size or 0
-    if total_blocks * block_size > partition:
-        raise CorruptionError(
-            f"the HFS+ volume declares {total_blocks} blocks of {block_size} bytes, "
-            f"more than its {partition}-byte partition"
-        )
+    check_volume_fits(source, "HFS+ volume", total_blocks, block_size)
     return VolumeHeader(
         signature,
         attributes,

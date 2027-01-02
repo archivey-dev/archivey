@@ -61,6 +61,8 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         "_reports_member_read": "Whether a read of the member reports something first.",
         "_report_member_read": "Emit what a read of the member reports before its bytes.",
         "_member_data_is_stream_bytes": "Whether member data is the stream's own bytes.",
+        "_member_header_offset": "Where a member's header is, for header_offset().",
+        "_member_data_layers": "How to get to a member's data, for data_layers().",
         "_will_read": "Tell the source which span is read next.",
         # --- Data passes ------------------------------------------------------------------
         "_iter_with_data": "The (member, stream) pairs behind stream_members().",
@@ -111,6 +113,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         # --- Listing ----------------------------------------------------------------------
         "_listing_work": "Count a block's decodes and emits as the listing's.",
         "_listed_named": "The members listed so far under one name.",
+        "_reindex_names": "Index the names again, after listed members were replaced.",
         "_own_member": "The listed object a member or its replace() copy stands for.",
         "_record_once": "Run listing work so a repeat emits nothing twice.",
         "_watch_provider_of": "Guard the walk against re-entry from given passwords.",
@@ -185,6 +188,7 @@ STATE: Mapping[str, str] = MappingProxyType(
         # --- The member walk --------------------------------------------------------------
         "_listed": "The members the walk has listed so far.",
         "_walk_done": "Whether the walk has ended.",
+        "_walk_error": "The damage that ended the walk, or None.",
         "_walk_lock": "The lock every walk step and link finalization holds.",
         "_walk_run_length": "The longest run _iter_members may yield at once.",
     }
