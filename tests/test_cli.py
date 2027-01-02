@@ -2656,6 +2656,48 @@ def test_a_root_takes_the_first_free_number(
     }
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs paths past 260 characters")
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+def test_a_taken_root_too_long_to_number_stays_in_the_new_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dry_run: bool,
+) -> None:
+    """``<name> (1)`` is past the filesystem's limit of 255: nothing can be moved there,
+    and the run succeeds, as the dry run says."""
+    monkeypatch.chdir(tmp_path)
+    root = "n" * 253
+    archive = _tar(tmp_path / "x.tar", {f"{root}/a": b"a"})
+    (tmp_path / root).mkdir()
+    args = ["x", str(archive)]
+    assert main([*args, "--dry-run"] if dry_run else args) == EXIT_OK
+    err = capsys.readouterr().err
+    prefix = "would keep in " if dry_run else "kept in "
+    assert _report_lines(err, prefix) == [
+        f"{prefix}x/: {root} already exists, and its name is too long to add a number to"
+    ]
+    assert list((tmp_path / root).iterdir()) == []
+    if not dry_run:
+        assert (tmp_path / "x" / root / "a").read_bytes() == b"a"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs paths past 260 characters")
+def test_a_long_name_has_room_for_one_number_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``<name> (1)`` is exactly 255 long, so the new folder ``<name> (1)`` cannot take
+    another number while its root of that name takes its place."""
+    monkeypatch.chdir(tmp_path)
+    root = "n" * 251
+    (tmp_path / "in").mkdir()
+    archive = _tar(tmp_path / "in" / f"{root}.tar", {f"{root}/a": b"a"})
+    for _ in range(2):
+        assert main(["x", str(archive)]) == EXIT_OK
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in", root, f"{root} (1)"]
+    assert (tmp_path / f"{root} (1)" / "a").read_bytes() == b"a"
+
+
 def test_dest_dot_still_merges_into_an_existing_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

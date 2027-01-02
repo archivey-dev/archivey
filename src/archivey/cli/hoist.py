@@ -19,7 +19,7 @@ from typing import TextIO
 
 from archivey import ExtractionReport
 from archivey.cli.format import escape_path, format_error_detail
-from archivey.cli.smart_dest import free_name, same_entry
+from archivey.cli.smart_dest import free_name, same_entry, spare_name
 
 
 @dataclass
@@ -123,9 +123,10 @@ def _rename(src: Path, dest: Path) -> None:
     _put_back(dest, mode)
 
 
-def _landing(wrapper: Path, name: str, *, is_dir: bool) -> Path:
+def _landing(wrapper: Path, name: str, *, is_dir: bool) -> Path | None:
     """Where the wrapper's sole entry ``name`` goes in the wrapper's parent: its own
-    name, or the next free ``name (N)`` when something is there.
+    name, or the next free ``name (N)`` when something is there. ``None`` when that
+    name is too long for the filesystem.
 
     The wrapper's own name counts as free, in any spelling the filesystem takes for it,
     because the wrapper moves aside first (:func:`maybe_hoist_single_root`): ``src.tar``
@@ -135,6 +136,14 @@ def _landing(wrapper: Path, name: str, *, is_dir: bool) -> Path:
     if not os.path.lexists(dest) or same_entry(dest, wrapper):
         return dest
     return free_name(dest, is_dir=is_dir, reuse=wrapper)
+
+
+def _no_name_reason(wrapper: Path, name: str) -> str:
+    """Why the hoist keeps an entry that :func:`_landing` has no name for."""
+    return (
+        f"{escape_path(wrapper.parent / name)} already exists, and its name is too long "
+        "to add a number to"
+    )
 
 
 def _report_rename(wrapper: Path, name: str, landing: Path, err: TextIO) -> int:
@@ -324,7 +333,8 @@ def maybe_hoist_single_root(wrapper: Path, *, err: TextIO) -> HoistResult:
     (:func:`_landing`). Under every ``--overwrite`` policy it replaces nothing and
     merges into nothing: the operator named no destination, so what is there stays as
     it is, and ``-d .`` is how to ask for a merge. The entry stays in the wrapper, and a
-    line says why, only for the reasons :func:`_keep_reason` gives.
+    line says why, only for the reasons :func:`_keep_reason` gives, or when its name is
+    taken and too long to number.
 
     A root that lands on the wrapper's own name (``src.tar.gz`` holding ``src/``) takes
     the wrapper's place: the wrapper steps aside first. When the move fails, the entry
@@ -343,10 +353,11 @@ def maybe_hoist_single_root(wrapper: Path, *, err: TextIO) -> HoistResult:
     reason = _keep_reason(
         child.is_symlink(), lambda: is_dir and not _disk_links_stay_inside(child)
     )
-    if reason is not None:
+    landing = None if reason else _landing(wrapper, child.name, is_dir=is_dir)
+    if landing is None:
+        reason = reason or _no_name_reason(wrapper, child.name)
         print(f"kept in {escape_path(wrapper)}/: {reason}", file=err)
         return HoistResult(wrapper)
-    landing = _landing(wrapper, child.name, is_dir=is_dir)
     # The label comes from the root's stored name, possibly numbered, so it is escaped.
     label = f"{escape_path(landing)}{'/' if is_dir else ''}"
     side = wrapper  # the wrapper, under the name it has during the move
@@ -358,7 +369,7 @@ def maybe_hoist_single_root(wrapper: Path, *, err: TextIO) -> HoistResult:
                 # The wrapper's name is free between the two renames: an empty directory
                 # another process makes there in that window is replaced (POSIX
                 # ``rename``); no portable rename refuses it.
-                aside = free_name(wrapper, is_dir=True)
+                aside = free_name(wrapper, is_dir=True) or spare_name(wrapper.parent)
                 wrapper.rename(aside)
                 side = aside
             _rename(side / child.name, landing)
@@ -449,10 +460,11 @@ def predict_hoist(
             links is None or (is_dir and not _recorded_links_stay_inside(name, links))
         ),
     )
-    if reason is not None:
+    landing = None if reason else _landing(wrapper, name, is_dir=is_dir)
+    if landing is None:
+        reason = reason or _no_name_reason(wrapper, name)
         print(f"would keep in {escape_path(wrapper)}/: {reason}", file=err)
         return HoistResult(wrapper)
-    landing = _landing(wrapper, name, is_dir=is_dir)
     renamed = _report_rename(wrapper, name, landing, err)
     label = f"{escape_path(landing)}{'/' if is_dir else ''}"
     if name == wrapper.name:  # by spelling, as in the hoist

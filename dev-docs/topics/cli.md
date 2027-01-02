@@ -122,6 +122,7 @@ merge.
   `top/k -> ../../.ssh/authorized_keys` from `.ssh.tar` is harmless there and leaves the
   current directory after a move.
 - A part of the entry could not be listed, since it could hold such a link.
+- Its name is taken and so long that no number fits after it.
 
 After a move the lines printed for each member name the place where it now is, as an
 extraction straight into the current directory would. The move is one rename, so it

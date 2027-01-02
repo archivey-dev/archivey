@@ -89,8 +89,8 @@ To add the files to folders that are already in the current directory, pass `-d 
     `photos/` first and moves the folder out at the end. It does the same for any archive whose
     single folder holds a link, or whose member names start with `/`, `\` or a drive letter. It
     leaves the folder in `photos/`, and prints why, if the move could change what a link points to
-    (the folder is a symlink, or holds one that leads outside it), or if part of it couldn't be
-    listed.
+    (the folder is a symlink, or holds one that leads outside it), if part of it couldn't be
+    listed, or if its name is taken and too long to add a number to.
 
 Extraction uses the `strict` policy by default: a member that would land outside the destination,
 or a link that points outside it, is refused and reported, and the rest are still extracted.
