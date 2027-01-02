@@ -684,7 +684,7 @@ def test_all_that_is_held_stays_within_the_bound(
         nonlocal peak
         with self._changed:
             allowed = reserve(self, job, size)
-            if allowed and job is not next(iter(self._jobs.values()), None):
+            if allowed:
                 peak = max(peak, inputs[-1].held + self._held)
         return allowed
 
