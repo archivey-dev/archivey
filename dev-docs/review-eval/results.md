@@ -5,6 +5,11 @@ One section per run worth keeping, newest first. `skill` is the tree hash of
 Score: `yes` = 1, `partial` = 0.5. The reviews themselves are kept outside the
 repository.
 
+The tool that ran these comparisons, `review_eval.py`, with its cases and the bodies of
+the pull requests they replay, left the repository on 2027-01-01: nothing ran it any
+more. It is in the tree at
+[`c8dfe5be`](https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/dev-docs/review-eval).
+
 ## 2026-12-03: invariant-proof pass vs focused contract pass
 
 Not the skill: two separate cold Opus passes (`claude-opus-5-5`, default effort, project
@@ -38,7 +43,8 @@ One run per arm, so the one-point gap is within noise. Both arms found #1889 C12
 Codex found in its round 3 after Opus's round 6 approved the commit before it. The
 proof prompt's two extra half-points are both state left after an interrupt or held by
 bookkeeping. It became the proof pass (step 2 of `review-loop.md` §Second-model
-reviews). These cases are not in `cases.toml`, which replays the skill.
+reviews). These cases were not in `cases.toml`, the
+replay set that has since left the tree.
 
 ## 2026-10-30: batching tool calls and Sonnet subagents, stated in the prompt
 
@@ -119,19 +125,18 @@ instead of the whole file; that text is skill `748b61d70ac4` (commit `2439fb32`)
 | Guide characters read | | 472 724 | 433 138 |
 | `CONTRIBUTING.md` characters read | | 138 888 | 108 107 |
 
-The guides (the paths `GUIDES` in `scripts/review/review_eval.py` lists: the skill, its
-references, `CONTRIBUTING.md`, the agent guides, `dev-docs/` and `openspec/`) were 18
-to 40 percent of what a review's tools returned; the rest is Bash output (the largest
-single item in every case), source and grep. A file read inside a longer shell command
-counts under Bash, so the guide figures are lower bounds. Reading three sections cut
-the guide reading by under a tenth and `CONTRIBUTING.md` by about a fifth. The score
-changed by one case and the cost by 4 percent, both inside the run-to-run noise, so
-one run each shows no saving and no loss; it does not show that the trim leaves the
-review as good. Review then showed that most of the file carries review rules (gate,
-CI, release and spec-discrepancy ones outside the three sections); the part that
-holds them is 30 KB of the 43 KB, so a read that keeps them saves about 3 000 tokens,
-some 2 percent of a review's input once cached over its turns. The skill kept the
-whole-file read. The input a review pays for is mostly what it runs and reads in the
+The guides (the skill, its references, `CONTRIBUTING.md`, the agent guides, `dev-docs/`
+and `openspec/`) were 18 to 40 percent of what a review's tools returned; the rest is
+Bash output (the largest single item in every case), source and grep. A file read inside
+a longer shell command counts under Bash, so the guide figures are lower bounds. Reading
+three sections cut the guide reading by under a tenth and `CONTRIBUTING.md` by about a
+fifth. The score changed by one case and the cost by 4 percent, both inside the
+run-to-run noise, so one run each shows no saving and no loss; it does not show that the
+trim leaves the review as good. Review then showed that most of the file carries review
+rules (gate, CI, release and spec-discrepancy ones outside the three sections); the part
+that holds them is 30 KB of the 43 KB, so a read that keeps them saves about 3 000
+tokens, some 2 percent of a review's input once cached over its turns. The skill kept
+the whole-file read. The input a review pays for is mostly what it runs and reads in the
 code, at about 150 000 tokens of context per turn over 45 to 60 turns.
 
 ## 2026-10-29: Sonnet with the project installed, and at xhigh effort

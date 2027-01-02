@@ -951,13 +951,16 @@ def _add_output_args(parser: argparse.ArgumentParser) -> None:
         "--format",
         default=None,
         metavar="FORMAT",
-        help="output format, such as zip or tar.gz (default: from the output's name)",
+        help="output format, such as zip, 7z or tar.gz (default: from the output's name)",
     )
     parser.add_argument(
         "--compression",
         default=None,
         metavar="METHOD",
-        help="a ZIP's method: deflate (default), stored, bzip2, lzma or zstd",
+        help=(
+            "a ZIP's method: deflate (default), stored, bzip2, lzma or zstd; "
+            "or a 7z's: lzma2 (default) or stored"
+        ),
     )
     parser.add_argument(
         "--level",

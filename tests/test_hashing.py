@@ -435,9 +435,9 @@ def test_a_zip_symlink_is_the_same_however_it_is_read(
         reader = archivey.open_archive(
             io.BytesIO(source), streaming=way == "stream", config=config
         )
-    # A pipe says what a member is after its data, so a plain target has been read. The
-    # target inside a Windows link's data is not given to the caller there.
-    unread = windows if way == "pipe" else not read_link_targets
+    # A pipe says what a member is after its data, so a plain target has been read
+    # whatever the option says. The one inside a Windows link's data has not.
+    unread = not read_link_targets and (windows or way != "pipe")
     with reader:
         if expected is None or (unread and data):
             with pytest.raises(LinkTargetNotFoundError):

@@ -1,7 +1,7 @@
 # Creating archives
 
-`archivey.writing` creates ZIP and TAR archives, converts other archives into them, and compresses
-single files. It's experimental: any release may change it.
+`archivey.writing` creates ZIP, 7z and TAR archives, converts other archives into them, and
+compresses single files. It's experimental: any release may change it.
 
 ## Packing files and folders
 
@@ -45,7 +45,7 @@ with create_archive("report.zip") as archive:
 ```
 
 A TAR stores each file's size before its data, so for a TAR `add_stream` also needs `size`. A ZIP
-doesn't need it.
+or a 7z doesn't need it.
 
 Folders, links, and files with an owner or several times go through `add_member`, which takes an
 [`ArchiveMember`][archivey.ArchiveMember]:
@@ -61,7 +61,7 @@ with create_archive("links.tar") as archive:
 ```
 
 A TAR stores each file's user and group from disk, so one you publish shows your login name.
-`archive.add_path("project", owners=False)` leaves them out.
+`archive.add_path("project", owners=False)` leaves them out. A 7z has no place for them.
 
 Names use `/` on every system. An absolute name, a name with a `..` part, or one that is already in
 the archive raises `ArchiveyUsageError`.
@@ -149,9 +149,30 @@ The format comes from the file name, or from the second argument, which a stream
 | Format | Names | Compression |
 |---|---|---|
 | ZIP | `.zip` | `compression=` is `"deflate"` (default), `"stored"`, `"bzip2"`, `"lzma"` or `"zstd"`, for the whole archive or for one member. Older tools read only the first two |
+| 7z | `.7z` | `compression=` is `"lzma2"` (default) or `"stored"`, for the whole archive or for one member |
 | TAR | `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.tar.zst` | Part of the format |
 
 `level` is `"fast"`, `"default"`, `"max"` or the method's own number.
+
+A 7z is about as small as a `.tar.xz`, because it too compresses files together, and its members can
+be listed without reading the whole file. It does so in blocks: to read one file, a tool first
+decompresses what comes before it in its block. A block holds up to 32 MiB at the default level, and
+`block_size` changes that: smaller blocks make reading one file faster, and the archive larger. A
+file with another `compression` or `level` than the one before it starts a new block. So does one
+from `add_stream` without `size`, because it may not fit in the current block. A stored file is
+always on its own. Use `"stored"` for files that don't compress, such as photos or videos:
+
+```python
+with create_archive("album.7z", block_size=4 * 2**20) as archive:
+    archive.add_bytes("notes.txt", b"Summer\n")
+    with open("photo.jpg", "rb") as photo:
+        archive.add_stream("photo.jpg", photo, compression="stored")
+```
+
+The last step of writing a 7z is to fill in its first bytes. That works at a path, or in a stream
+that can seek, such as a file you opened with `"wb"`. A pipe can't, so it raises
+`StreamNotSeekableError` before anything is written. Python's `GzipFile` says it can seek but
+can't go back: it raises the same error, after the first 32 bytes are written.
 
 `reproducible=True` gives the same bytes for the same files on another machine. Every member gets
 one fixed time, no owner and plain permissions. A different version of the compression library can
@@ -170,8 +191,8 @@ stream still accepts data.
 
 ## What was left out
 
-Some things don't fit in every format, such as a hard link in a ZIP or a socket in a TAR. Archivey
-writes what it can and records the rest in `archive.diagnostics`:
+Some things don't fit in every format, such as a hard link in a ZIP or a 7z, or a socket in a TAR.
+Archivey writes what it can and records the rest in `archive.diagnostics`:
 
 ```python
 with create_archive("home.zip") as archive:
@@ -188,6 +209,10 @@ for diagnostic in archive.diagnostics.retained:
 | `MEMBER_METADATA_DROPPED` | A member's data is there, but some of its details aren't |
 | `MEMBER_NAME_UNSAFE` | A converted member kept an absolute name, or one with a `..` part. Here a `\` counts as a separator, as it does on Windows |
 | `MEMBER_NAME_DUPLICATE` | A converted member has a name that is already in the archive |
+
+A 7z holds no owners. That's reported once, for the first member that has one. Where a member has
+both a creation time and a `ctime`, only the first is stored, without a report. It can't hold a name
+with a `\` in it either, because tools would read that as a folder, so such a member is an error.
 
 A ZIP loses two more details, which aren't reported because nearly every file has them: the names of
 a file's owner, where it keeps the numbers, and `ctime`, which no tool can restore. `add_path`
@@ -234,5 +259,5 @@ a TAR you have already listed. The listing itself still reads the whole file.
 
 ## What it can't write yet
 
-Archivey doesn't write 7z, RAR or ISO archives, encrypt anything, or add to an archive that already
+Archivey doesn't write RAR or ISO archives, encrypt anything, or add to an archive that already
 exists.

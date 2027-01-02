@@ -391,6 +391,12 @@ def normalize_member_name(
     return name
 
 
+may_need_normalizing = re.compile(rb"^/|//|^\./|/\./|/\.$|^\.$|\\|\0").search
+"""A match in a stored ASCII name that :func:`normalize_member_name` may change, in any
+format, or that holds a NUL. The readers' short paths for plain members take a name
+only when there is none; a final ``/`` is theirs to check."""
+
+
 def normalize_hardlink_target(target: str) -> str:
     """A hard link's stored target in the form of the member name it refers to.
 
