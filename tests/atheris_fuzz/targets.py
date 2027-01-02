@@ -89,6 +89,11 @@ from tests.atheris_fuzz.seeds import (
     zoo_seeds,
     zstd_seeds,
 )
+from tests.atheris_fuzz.speedups import (
+    available as speedups_available,
+    speedups_one,
+    speedups_seeds,
+)
 from tests.detection_cost_util import within_budget
 from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe, open_mode
 
@@ -755,7 +760,7 @@ def stream_per_input_timeout() -> float:
 
 
 def accel_libfuzzer_args() -> list[str]:
-    """libFuzzer sandbox flags for the accelerator targets.
+    """libFuzzer sandbox flags for the accelerator targets and ``speedups``.
 
     ``-timeout`` is a C-level alarm that kills the process even while the main thread is
     inside native code; ``-rss_limit_mb`` is checked from a libFuzzer thread. Either breach
@@ -1098,6 +1103,16 @@ def iter_target_specs() -> list[dict]:
             "seeds": filter_seeds,
             "fixup": None,
             "per_input_timeout": stream_timeout,
+        },
+        {
+            "name": "speedups",
+            "fn": speedups_one,
+            "seeds": speedups_seeds,
+            "fixup": None,
+            # A Python alarm cannot stop a loop in native code.
+            "per_input_timeout": None,
+            "libfuzzer_args": accel_libfuzzer_args(),
+            "skip_unless": speedups_available,
         },
     ]
 

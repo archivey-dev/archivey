@@ -27,6 +27,7 @@ on:
       - PPMd native stress
       - fsspec consumers
       - DMG against hdiutil
+      - Rust dependencies
       - Real archives
     types: [completed]
 

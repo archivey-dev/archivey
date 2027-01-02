@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import zipfile
 from dataclasses import replace
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ from tests.atheris_fuzz import (
     TARGET_NAMES,
     salvage as fuzz_salvage,
     seeds as fuzz_seeds,
+    speedups as fuzz_speedups,
 )
 from tests.atheris_fuzz.oracles import (
     ORACLE_TARGETS,
@@ -56,6 +58,11 @@ from tests.atheris_fuzz.seeds import (
     filter_seeds,
     open_detected_seeds,
     uncompressed_header_spec_names,
+)
+from tests.atheris_fuzz.speedups import (
+    CASES as SPEEDUPS_CASES,
+    speedups_one,
+    speedups_seeds,
 )
 from tests.atheris_fuzz.targets import (
     filters_one,
@@ -190,6 +197,73 @@ def test_a_7z_probe_that_does_not_finish_is_reported(
 def test_filter_seeds_stay_inside_the_typed_error_contract() -> None:
     for seed in filter_seeds():
         filters_one(seed)
+
+
+@requires("archivey_speedups")
+def test_the_speedups_target_has_every_kernel_and_reads_its_seeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import archivey_speedups
+
+    assert set(SPEEDUPS_CASES) == set(archivey_speedups.KERNELS)
+    seeds = speedups_seeds()
+    # The decoders read through ``_push``: each has a seed it reads to the end.
+    push = fuzz_speedups._push
+    finished = set()
+
+    def recorded(*args: object) -> tuple[bytes, str]:
+        outcome = push(*args)  # type: ignore[arg-type]
+        if outcome[0] and not outcome[1]:
+            finished.add(list(SPEEDUPS_CASES)[seed[0]])
+        return outcome
+
+    monkeypatch.setattr(fuzz_speedups, "_push", recorded)
+    for seed in seeds:
+        speedups_one(seed)
+    # Three of them need a package that makes their seeds.
+    encoders = {"brotli": "brotli", "lzw": "ncompress", "ppmd": "pyppmd"}
+    made = {name for name, package in encoders.items() if find_spec(package)}
+    assert finished == {"lzh", "lzx", "zip_legacy"} | made
+
+
+def test_the_speedups_target_reports_a_panic_and_a_change_with_the_splits() -> None:
+    class PanicException(BaseException):
+        pass
+
+    def panic() -> None:
+        raise PanicException("index out of bounds")
+
+    with pytest.raises(AssertionError, match="panicked: index out of bounds"):
+        fuzz_speedups._rust(panic)
+    agree = fuzz_speedups._agree
+    agree((b"ab", "CorruptDataError"), (b"a", "CorruptDataError"))
+    for whole, split in (
+        ((b"ab", ""), (b"a", "")),
+        ((b"ab", "unfinished"), (b"a", "unfinished")),
+        ((b"ab", "CorruptDataError"), (b"b", "CorruptDataError")),
+        ((b"ab", "TruncatedDataError"), (b"ab", "")),
+    ):
+        with pytest.raises(AssertionError):
+            agree(whole, split)
+
+
+def test_the_speedups_target_bounds_a_decoder_that_takes_no_size() -> None:
+    """Brotli has no size to stop at, and a small input can ask for gigabytes."""
+    asked = []
+
+    class Endless:
+        eof = False
+        needs_input = False
+
+        def decompress(self, data: bytes, max_length: int) -> bytes:
+            asked.append(max_length)
+            return bytes(max_length)
+
+    for seed in range(20):
+        outcome = fuzz_speedups._push(Endless, b"x", seed, 5000, "")
+        assert outcome == (bytes(5000), "limit")
+    assert 0 <= min(asked)
+    assert max(asked) <= 5001
 
 
 def test_open_detected_seeds_stay_inside_the_typed_error_contract() -> None:

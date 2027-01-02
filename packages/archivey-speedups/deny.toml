@@ -1,0 +1,33 @@
+# cargo-deny's rules for the Rust crates this package is built from
+# (.github/workflows/rust-dependencies.yml). Run it here: cargo deny check
+#
+# The dependency bans are left at cargo-deny's defaults: they only warn.
+
+[graph]
+all-features = true
+
+[advisories]
+# A crate with a known vulnerability, an unsound one or an unmaintained one fails; so
+# does a version its author withdrew.
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+
+[licenses]
+# The licences of the crates in Cargo.lock, each of which allows what the package does:
+# a wheel with the crate compiled in, under MIT. A new one is a decision, so it fails.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "deny"
+
+[sources]
+# Crates come from crates.io, or from vendor/.
+unknown-registry = "deny"
+unknown-git = "deny"
