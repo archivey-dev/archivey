@@ -1565,7 +1565,7 @@ Each one decodes one format's variant of a method, so check that yours is the sa
 | `"crc16_arc"` | The CRC-16/ARC checksum, as LHA uses |
 | `"crc32c"` | The CRC-32C checksum (Castagnoli), as framed Snappy uses |
 | `"lzfse"`, `"lzvn"` | Apple's LZFSE and raw LZVN |
-| `"lzh"` | The LHA and ARJ methods |
+| `"lzh"` | The LHA, ARJ and Zoo methods, Zoo's LZW included |
 | `"lzo1x"` | One LZO1X block |
 | `"lzw"` | Unix `compress` (`.Z`) |
 | `"lzx"` | Microsoft LZX as CAB stores it, not as WIM does |
@@ -1668,6 +1668,51 @@ plugin through `ReaderContext.options(RarOptions)`; honouring them is the plugin
 with `NeedsPassword`, as any plugin does, and `fallback_encoding` reaches it through
 `ReaderContext.decode_name()`. A missing module in `requires` raises
 `PackageNotInstalledError` naming the plugin, without falling back to the built-in reader.
+
+### Choosing between two packages
+
+`replace=` also takes the name of an [installed package](#a-package-archivey-finds-by-itself).
+Use it when two packages read the same format and you want the one that isn't the default, or to
+read a format of archivey's own with a package:
+
+```python
+DWARFS = ContainerFormat("dwarfs")
+config = ArchiveyConfig(
+    formats=FormatPolicy(replace={DWARFS: "archivey-extra-formats-experimental"})
+)
+```
+
+On the command line it's `--reader dwarfs=archivey-extra-formats-experimental`.
+
+The key is a `ContainerFormat`, not a plain string. Any archive format can be one, TAR included. For
+an archive format, the package has to read the format in one pass exactly when the default reader
+does: an indexed reader for TAR, or a one-pass reader for ZIP, is left out, and `list_providers()`
+says so. The file is still found by the default reader's signatures and probe. So if you also set
+`providers=`, list both the default package and the one you chose there, and if the chosen package
+reads a variant with another signature, pass `format=` as well. If the package isn't installed, or
+doesn't have the format, opening a file of that format raises `PackageNotInstalledError`, and never
+falls back to the default reader.
+
+For a type of compressed file, the key is a `StreamFormat`, and the package's codec decodes it:
+
+```python
+config = ArchiveyConfig(
+    formats=FormatPolicy(replace={StreamFormat.GZIP: "archivey-extra-formats-experimental"})
+)
+```
+
+On the command line that's `--reader gz=archivey-extra-formats-experimental`. The codec then decodes
+the compression around the whole file, so a `.gz` file and the gzip of a `.tar.gz`. A compressed
+member of an archive, such as a bzip2 member of a ZIP, is decoded as usual. What archivey reads from
+the file's header or index itself, such as the name and time in a `.gz`, stays on the member; what
+the chosen codec's `stored_metadata()` returns goes on top. If the package that has the type by
+default fails to load, the file is read without its metadata. Here too the file is found as it is
+without `replace=`, so if you also set `providers=`, list the package that has the type by default
+as well as the one you chose. In salvage mode, only archivey's own codecs look for more data after
+damage, so a file read by a chosen codec ends there.
+
+`list_providers()` and `archivey --version -v` say which packages have a format they aren't the
+default for.
 
 ## Adding a compression format
 
@@ -2208,8 +2253,9 @@ out with `providers={"archivey"}`, as `FormatPolicy.COMMON` does. A format whose
 listed is not detected either, so its code does not run. The rule holds inside an archive too: a
 `ReaderContext.decompress` or `ForwardStream.decompress` call that asks for such a codec raises
 `UnsupportedFeatureError`, and so does a `ReaderContext.open_nested` call for such a format. A
-[replacement](#replacing-a-built-in-reader) runs whatever `providers=` says, and only in a call
-whose config names it in `replace=`.
+[replacement](#replacing-a-built-in-reader) class runs whatever `providers=` says, and only in a
+call whose config names it in `replace=`. A package that `replace=` names has to be listed in
+`providers=`, or the policy is refused.
 
 Neither call refuses a signature that another format or codec has: the one registered first is the
 one detection finds.
@@ -2290,6 +2336,14 @@ archivey 0.8.0, and is for a package that uses one of these: a `refines` check's
 0.8.0, and is for a package that uses `ReadStream`, `WrapperStream`, `decoder_stream()`,
 `read_at_stream()`, `prefixed_stream()` or `resolve_seek()`.
 
+`"1.3"` is archivey 0.9.0, and is for a package that says `experimental`.
+
+Write `experimental = true` below the `api` line if your package is a trial, such as a new reader
+for a format that a stable package already has. It then takes no format from another package:
+where both are installed, the other one reads the file, unless the call [asks for
+yours](#choosing-between-two-packages). Without that line, the package whose name comes first in
+the alphabet is the default for a format that two packages have.
+
 The other keys of a format are optional:
 
 | Key | Type | The handler's attribute |
@@ -2359,9 +2413,10 @@ then. The reader's module is imported when a file of its format is opened, and t
 file has to be identified by it, and neither in a call whose `providers=` leaves the package out.
 The name to list there is the package's own.
 
-A plugin adds formats and takes nothing over. A format whose name or signature another format has is
-refused, and an extension another format has is dropped. The same holds for a format that archivey
-knows and a package of its own reads, even where that package isn't installed.
+A plugin adds formats and takes nothing over. A format whose name another format has is kept for the
+calls that [name the package](#choosing-between-two-packages). One whose signature another format
+has is refused, and an extension another format has is dropped. The same holds for a format that
+archivey knows and a package of its own reads, even where that package isn't installed.
 When two installed packages contain the same top-level package,
 neither one's code runs.
 

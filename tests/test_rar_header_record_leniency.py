@@ -881,7 +881,7 @@ def _no_rar_binaries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     empty = tmp_path / "empty_path"
     empty.mkdir(exist_ok=True)
     monkeypatch.setenv("PATH", str(empty))
-    monkeypatch.setattr(rar_unrar, "_cached_unrar", {})
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_cache", {})
 
 
 def test_a_surviving_checksum_settles_a_cut_short_stored_member(

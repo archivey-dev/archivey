@@ -601,16 +601,19 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # A raw view of the source for a plain tar's streaming buffer: below every
         # seek-point table, like the source it reads.
         source_mod._ArrivedView,
-        # pipe=True's forward-only view of the caller's object, below the archive
+        # ``open_pipe()``'s forward-only view of the caller's object, below the archive
         # source and so below every seek-point table.
         source_mod.PipeView,
         # Decrypt stages below the codec: compressed-side offsets, no table.
         zip_aes.WinZipAesDecryptStream,
         zipcrypto.ZipCryptoDecryptStream,
         # A ZIP member read from a pipe: its stored bytes, and the check of its decoded
-        # data against sizes that come after it. Both only read forward.
+        # data against sizes that come after it, or its data looked at for a Windows
+        # link's target. All only read forward.
         zip_pipe_reader._EntryStream,
         zip_pipe_reader._LateCheck,
+        zip_pipe_reader._Inflating,
+        zip_pipe_reader._Scanned,
         zip_pipe_reader._Lent,
         detection._BoundedPeekReader,
         # Under a solid RAR pass's SolidBlockReader, which only reads forward.

@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 import archivey_speedups
 from archivey_compressors.lzo_decoder import lzo1x_decompress_python
 from archivey_dmg.lzfse_decoder import lzfse_decompress
+from archivey_legacy_formats.lzh_decoder import decompressor as lzh_decompressor
 from archivey_package_formats import lzx_decoder as lzx
 
 from archivey.internal.kernels.python import filters, zipcrypto
@@ -31,6 +32,7 @@ PYTHON = types.SimpleNamespace(
     lzo1x=types.SimpleNamespace(
         decompress=lambda data, *, out_size: lzo1x_decompress_python(data, out_size)
     ),
+    lzh=types.SimpleNamespace(Decompressor=lzh_decompressor),
     lzx=lzx,
     zipcrypto=zipcrypto,
 )
@@ -75,6 +77,17 @@ def corpus(size: int) -> bytes:
     while len(out) < size:
         out += out[: size - len(out)]
     return bytes(out[:size])
+
+
+def zoo_stored(path: Path, name: str) -> bytes:
+    """The stored bytes of a member with an 8.3 name or a long one."""
+    archive = path.read_bytes()
+    at = int.from_bytes(archive[24:28], "little")
+    while name.encode() not in archive[at : at + 90]:
+        at = int.from_bytes(archive[at + 6 : at + 10], "little")
+    offset = int.from_bytes(archive[at + 10 : at + 14], "little")
+    size = int.from_bytes(archive[at + 24 : at + 28], "little")
+    return archive[offset : offset + size]
 
 
 def main() -> None:
@@ -129,11 +142,28 @@ def main() -> None:
     py, rs = both(lambda c: c.zipcrypto.Decryptor(b"secret").decrypt(data))
     row("ZipCrypto decrypt", len(data), py, rs)
 
+    # Zoo's two methods: the largest members of zoo 2.10's sample.
+    from archivey import open_archive
+
+    zoo = Path(__file__).resolve().parents[3] / "tests/fixtures/external/zoo_210"
+    with open_archive(zoo / "multiblock.zoo", concurrent_operations=True) as reader:
+        for name, method in (("lzw_13bit.dat", "zoo_lzw"), ("lzh_multi.dat", "-lh5-")):
+            member = reader.get(name)
+            content = reader.read(member)
+            stored = zoo_stored(zoo / "multiblock.zoo", name)
+
+            def decode(c):
+                d = c.lzh.Decompressor(method, len(content))
+                out = d.decompress(stored) + d.flush()
+                assert out == content
+
+            py, rs = both(decode)
+            row(f"Zoo {method}", len(content), py, rs)
+
     # Snappy's Python side lives with its codec.
     import compress_utils
+    from archivey_compressors import snappy_framed
     from archivey_speedups import crc32c, snappy
-
-    from archivey.internal.streams.codecs import snappy_framed
 
     blocks = [data[i : i + 65536] for i in range(0, len(data), 65536)]
     stored_blocks = [compress_utils.compress(b, "snappy", 1) for b in blocks]

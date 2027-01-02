@@ -110,15 +110,14 @@ def report_extraction(
     """Print rename notices + a closing summary from the library report.
 
     Per-member paths are named relative to ``target``, the directory extracted into.
-    ``moves`` is what the hoist did to the entries it moved out of ``target``
-    (:class:`Moves`): a path under one is named where the move put it, relative to
+    ``moves`` is where the hoist put the sole root it lifted out of ``target``
+    (:class:`Moves`): a path under it is named where it is now, relative to
     ``target``'s parent.
 
-    ``extra_renamed`` folds in collisions the post-extract hoist renamed (the library
-    report covers only the wrapper extraction, which is collision-free by
-    construction). ``dest_label`` is the hoist's own account of where the content
-    landed, which the report — written before the hoist moved anything — cannot
-    know.
+    ``extra_renamed`` adds the root the post-extract hoist renamed, as its name was
+    taken (the library report covers only the extraction into the wrapper).
+    ``dest_label`` is the hoist's own account of where the content landed, which the
+    report, written before the hoist moved anything, cannot know.
 
     Under ``dry_run`` the per-member lines are the same, since they say what the
     extraction decided, and the summary says that nothing was written. Its destination
@@ -482,4 +481,4 @@ def _hoist_renamed(
     relative = _in_target(path, target)
     if relative is None or moves is None:
         return False
-    return moves.names.get(relative, relative) != relative
+    return relative == moves.root and moves.landed not in (None, relative)
