@@ -17,6 +17,7 @@ import pytest
 from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_archive
 from archivey.config import DecoderLimits
 from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.config import StreamConfig
 from archivey.internal.diagnostic_contexts import (
@@ -58,6 +59,13 @@ def archive() -> bytes:
     return write_7z(_FILES, solid=True, block_size=_BLOCK)
 
 
+@pytest.fixture
+def not_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave a small folder to its decoder, as a large one is, rather than to
+    ``KeptBlock``."""
+    monkeypatch.setattr(sevenzip_reader, "_KEPT_BLOCK_SIZE", 0)
+
+
 def _restart(offset: int) -> int:
     return offset // _BLOCK * _BLOCK
 
@@ -68,6 +76,126 @@ def test_a_late_member_decodes_from_the_last_restart(archive: bytes) -> None:
         assert reader.read(_NAMES[11]) == _FILES[_NAMES[11]]
         decoded = cast(SevenZipReader, reader).bytes_decompressed
     assert decoded == offset - _restart(offset) + _SIZE
+
+
+class _Failing(io.BytesIO):
+    """A source that raises, once ``how`` is set: for a read that goes past ``bad``, or
+    for one that takes that byte, each time or only the first."""
+
+    how: str | None = None
+    bad = 0
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        at = self.tell()
+        end = len(self.getbuffer()) if n is None or n < 0 else at + n
+        if self.how and end > self.bad and (self.how == "past" or at <= self.bad):
+            if self.how == "once":
+                self.how = None
+            raise OSError(5, "unreadable")
+        return super().read(n)
+
+
+@pytest.mark.parametrize(
+    ("how", "bad", "errors"),
+    [
+        # Before the restart that the later members are read from.
+        ("at", 40_000, {"m00"}),
+        ("once", 40_000, {"m00"}),
+        # In the 64 KiB slice that a decode from the folder's start reads last for
+        # m03, and one from the restart does not read. The other way round for m08.
+        ("past", 1_032_192, {"m08", "m11"}),
+        ("past", 2_310_144, {"m08", "m11"}),
+        # Just after a restart, in a slice that counted from the folder's start would
+        # begin before it.
+        ("once", 710_000, {"m03"}),
+    ],
+)
+def test_a_failing_source_costs_what_a_decode_from_the_restart_reads(
+    archive: bytes,
+    how: str,
+    bad: int,
+    errors: set[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Also where the folder is small enough to be decoded from its start and kept. In a
+    pass, both decode it from its start."""
+
+    def outcome() -> tuple[set[str], list[str]]:
+        by_name: set[str] = set()
+        passes: list[str] = []
+        for name in (_NAMES[i] for i in (0, 3, 8, 11)):
+            source = _Failing(archive)
+            with open_archive(source) as reader:
+                reader.members()
+                source.how, source.bad = how, bad
+                try:
+                    assert reader.read(name) == _FILES[name]
+                except OSError:
+                    by_name.add(name[:3])
+            source = _Failing(archive)
+            with open_archive(source) as reader:
+                reader.members()
+                source.how, source.bad = how, bad
+                try:
+                    for _, stream in reader.stream_members([name]):
+                        assert stream is not None
+                        assert stream.read() == _FILES[name]
+                except OSError:
+                    passes.append(name[:3])
+        return by_name, passes
+
+    fast = outcome()
+    if how != "past" or io.DEFAULT_BUFFER_SIZE <= 65_536:
+        # Python 3.15 reads the source in slices of 128 KiB.
+        assert fast[0] == errors
+    monkeypatch.setattr(sevenzip_reader, "_KEPT_BLOCK_SIZE", 0)
+    assert fast == outcome()
+
+
+@pytest.mark.parametrize("seekable", [False, True])
+@pytest.mark.parametrize("how", ["past", "at", "once"])
+@pytest.mark.parametrize(
+    ("first", "then", "bad", "fails"),
+    [
+        # The decoder of the read before goes on, in the slices it began: from the
+        # folder's start, and from a restart.
+        ((2,), 3, 1_033_192, True),
+        ((2,), 4, 1_295_336, True),
+        ((7,), 8, 2_311_144, False),
+        ((5, 6, 7), 8, 2_311_144, False),
+        # A read back, which the kept data serves, leaves a decoder of its own.
+        ((7, 0), 8, 2_311_144, True),
+    ],
+)
+def test_a_failing_source_costs_what_a_decoder_that_reads_on_reads(
+    archive: bytes,
+    how: str,
+    first: tuple[int, ...],
+    then: int,
+    bad: int,
+    fails: bool,
+    seekable: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def outcome() -> bool:
+        source = _Failing(archive)
+        with open_archive(source, seekable_members=seekable) as reader:
+            reader.members()
+            for i in first:
+                assert reader.read(_NAMES[i]) == _FILES[_NAMES[i]]
+            source.how, source.bad = how, bad
+            try:
+                assert reader.read(_NAMES[then]) == _FILES[_NAMES[then]]
+            except OSError:
+                return True
+            return False
+
+    failed = outcome()
+    if not seekable and io.DEFAULT_BUFFER_SIZE <= 65_536:
+        # Python 3.15 reads the source in slices of 128 KiB.
+        assert failed is fails
+    monkeypatch.setattr(sevenzip_reader, "_KEPT_BLOCK_SIZE", 0)
+    assert failed is outcome()
 
 
 @pytest.mark.parametrize("seekable", [False, True])
@@ -97,7 +225,7 @@ def test_a_restart_past_the_kept_decoder_is_used(archive: bytes) -> None:
 
 
 def test_reading_in_order_reads_each_chunk_header_once(
-    archive: bytes, monkeypatch: pytest.MonkeyPatch
+    archive: bytes, monkeypatch: pytest.MonkeyPatch, not_kept: None
 ) -> None:
     walks: list[tuple[int, int]] = []
     real = lzma2_restarts._walk_on
@@ -138,7 +266,9 @@ def test_what_was_read_before_does_not_change_the_outcome(before: int | None) ->
 
 
 @pytest.mark.parametrize("seekable", [False, True])
-def test_only_bytes_decoded_again_are_reported(archive: bytes, seekable: bool) -> None:
+def test_only_bytes_decoded_again_are_reported(
+    archive: bytes, seekable: bool, not_kept: None
+) -> None:
     policy = DiagnosticPolicy(raise_on={DiagnosticCode.SOLID_OPEN_REDECOMPRESSES})
     with open_archive(
         io.BytesIO(archive),

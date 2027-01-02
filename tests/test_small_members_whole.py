@@ -12,6 +12,7 @@ import gc
 import gzip
 import io
 import random
+import re
 import shutil
 import struct
 import sys
@@ -27,20 +28,24 @@ from typing import Any
 import pytest
 
 from archivey import (
+    ArchiveFormat,
     ArchiveMember,
     ArchiveReader,
     ArchiveyConfig,
     ArchiveyUsageError,
+    DiagnosticCode,
     DiagnosticPolicy,
     ResourceLimitError,
     open_archive,
 )
 from archivey.config import AcceleratorMode, DecoderLimits, PartialDataRecovery
 from archivey.exceptions import SourceChangedError
+from archivey.internal.backends.sevenzip.pipeline import KeptBlock
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.reader_state import LifecycleState
+from archivey.internal.solid_opens import SolidRun
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.small_member_stream import (
     _ORDINARY_STATE,
@@ -59,12 +64,18 @@ _FILES = {
     "large": random.Random(8).randbytes(1_050_000),
     "last": b"the last file",
 }
-_KINDS = ["zip", "tar", "7z"]
+_FILE_BY_FILE = ["zip", "tar", "7z"]
+_KINDS = [*_FILE_BY_FILE, "7z solid", "7z stored"]
 
 
 def _archive(kind: str, files: dict[str, bytes] = _FILES) -> bytes:
     if kind == "7z":
         return write_7z(files, stored=("d/one", "last"))
+    if kind.startswith("7z"):
+        # "large" is over the limit for one file, which would rule its folder out.
+        alone = [name for name in ("large", "last") if name in files]
+        stored = tuple(files) if kind == "7z stored" else ()
+        return write_7z(files, solid=True, alone=alone, stored=stored)
     buf = io.BytesIO()
     if kind == "zip":
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -118,7 +129,12 @@ def _outcome(data: bytes, config: ArchiveyConfig | None = None) -> list[object]:
         def attempt() -> None:
             with open_archive(io.BytesIO(data), config=config) as ar:
                 use(ar)
-                counts = ar.diagnostics.counts
+                counts = dict(ar.diagnostics.counts)
+                if ar.format is ArchiveFormat.SEVEN_Z:
+                    # ``by_name`` goes back in a folder, which is no second decode for
+                    # one kept in memory. ``test_a_second_decode_is_reported``
+                    # compares the reports where it is one.
+                    counts.pop(DiagnosticCode.SOLID_OPEN_REDECOMPRESSES, None)
                 seen.append(sorted((c.value, n) for c, n in counts.items()))
 
         seen.append(_attempt(attempt))
@@ -167,7 +183,7 @@ def test_the_step_reads_small_files_only(
 
 
 @pytest.mark.parametrize("content", ["random", "text"])
-@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("kind", _FILE_BY_FILE)
 def test_files_of_the_limit_itself_are_read_in_one_step(
     kind: str, content: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -298,7 +314,7 @@ def test_reads_near_the_ratio_limit_are_the_same(
             _without(m)
             assert fast == _outcome(data, config)
     # A TAR's own bytes are never more than the archive.
-    assert refused == 0 if kind == "tar" else 0 < refused < 4
+    assert (refused == 0) is (kind == "tar")
 
 
 @pytest.mark.parametrize("kind", _KINDS)
@@ -590,16 +606,257 @@ def test_a_member_past_the_directory_is_refused_by_every_read(
     assert fast == _outcome(data)
 
 
-def test_a_7z_folder_of_several_files_is_left_to_the_ordinary_stream(
-    monkeypatch: pytest.MonkeyPatch,
+def _count_decoders(m: pytest.MonkeyPatch) -> list[KeptBlock]:
+    """The small solid folders read into memory, filled as they are."""
+    made: list[KeptBlock] = []
+    real = KeptBlock.of.__func__  # type: ignore[attr-defined]
+
+    def of(cls: type[KeptBlock], *args: Any, **kwargs: Any) -> KeptBlock | None:
+        block = real(cls, *args, **kwargs)
+        if block is not None:
+            made.append(block)
+        return block
+
+    m.setattr(KeptBlock, "of", classmethod(of))
+    return made
+
+
+def test_a_small_solid_folder_is_decoded_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {f"f{i}": random.Random(i).randbytes(10_000) for i in range(50)}
+    made = _count_decoders(monkeypatch)
+    with open_archive(io.BytesIO(write_7z(files, solid=True))) as ar:
+        members = ar.members()
+        assert ar.read("f0") == files["f0"]
+        # Not far past what the read needed.
+        assert len(made[0]._data) <= 2 * KeptBlock._STEP
+        random.Random(1).shuffle(members)
+        for member in members:
+            assert ar.read(member) == files[member.name]
+        for member, stream in ar.stream_members():
+            assert stream is not None
+            assert stream.read(3) == files[member.name][:3]
+        with ar.open("f3") as stream:
+            assert stream.read() == files["f3"]
+        assert len(made) == 1
+        # Nothing was decoded again, so nothing says so.
+        assert ar.diagnostics.total_count == 0
+        assert made[0]._decoder is None
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"a": b"small", "b": bytes(BaseArchiveReader._SMALL_MEMBER_SIZE + 1)},
+        {f"{i}": random.Random(i).randbytes(1024 * 1024) for i in range(9)},
+    ],
+    ids=["a large file", "a large folder"],
+)
+def test_a_solid_folder_over_a_limit_is_left_to_the_ordinary_stream(
+    files: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Its files share one decoder: a read of each from the start would decode the ones
     before it again."""
     served = _served(monkeypatch)
-    with open_archive(io.BytesIO(write_7z(_FILES, solid=True))) as ar:
-        assert [s.read() for _, s in ar.stream_members() if s] == list(_FILES.values())
-        assert [ar.read(name) for name in _FILES] == list(_FILES.values())
+    with open_archive(io.BytesIO(write_7z(files, solid=True))) as ar:
+        assert [s.read() for _, s in ar.stream_members() if s] == list(files.values())
+        assert [ar.read(name) for name in files] == list(files.values())
     assert served == []
+
+
+def test_a_solid_folder_damaged_midway_is_decoded_once_from_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The files before the damage are served, and the rest left to the ordinary stream
+    without a new try for each."""
+    files = {f"f{i:02}": random.Random(i).randbytes(20_000) for i in range(20)}
+    # Random bytes are stored in LZMA2 chunks, so a bit of data harms one file only. A
+    # chunk header of 0x70 is refused.
+    data = bytearray(write_7z(files, solid=True, block_size=50_000))
+    at = data.index(files["f10"][:50], 32)
+    chunk = data.rindex(b"\x01", 32, at)
+    data[chunk] = 0x70
+    made = _count_decoders(monkeypatch)
+    served = _served(monkeypatch)
+    fast = _outcome(bytes(data))
+    assert "f00" in served and "f19" not in served
+    assert len(made) <= 6  # One for each reader of ``_outcome``.
+    _without(monkeypatch)
+    assert fast == _outcome(bytes(data))
+
+
+def _open_and_read(ar: ArchiveReader, name: str) -> bytes:
+    with ar.open(name) as stream:
+        return stream.read()
+
+
+_TWO_FOLDERS = {f"{f}{i}": bytes([i]) * 10_000 for f in "ab" for i in range(4)}
+
+
+@pytest.mark.parametrize("raises", [False, True])
+@pytest.mark.parametrize("call", ["read", "open"])
+@pytest.mark.parametrize(
+    ("order", "again"),
+    [
+        ("a1 b1 a2 b2 a3 b3", True),
+        ("a1 b1 a1", True),
+        ("a0 b0 a0 b0", False),
+        ("a0 a1 a2 a3 b0 b1 b2 b3 a0 a1 a2 a3", False),
+        ("a0 a1 b0 a2 a3", True),
+        ("pass a2 b2", False),
+        ("a2 pass b2", False),
+        ("a1 pass a2", True),
+        # Kept a second time, and read on where the first time a file was skipped.
+        ("a0 a2 b0 a0 a1", True),
+        ("a0 a2 b0 a0 a2", True),
+        ("a0 a1 b0 a0 a1 a2", False),
+        ("a1 b0 a0", True),
+    ],
+)
+def test_a_second_decode_is_reported(
+    order: str, again: bool, call: str, raises: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only one folder is kept, so a read of the one before it decodes that again. It is
+    reported, and refused, as for the ordinary stream."""
+    data = write_7z(_TWO_FOLDERS, folder_of=lambda name: name[0])
+    code = DiagnosticCode.SOLID_OPEN_REDECOMPRESSES
+    policy = DiagnosticPolicy(raise_on={code} if raises else set())
+
+    def outcome() -> list[object]:
+        seen: list[object] = []
+        with open_archive(
+            io.BytesIO(data), config=ArchiveyConfig(diagnostic_policy=policy)
+        ) as ar:
+            ar.members()
+            for name in order.split():
+                if name == "pass":
+                    seen.append([s.read() for _, s in ar.stream_members() if s])
+                elif call == "read":
+                    seen.append(_attempt(lambda n=name: ar.read(n)))
+                else:
+                    seen.append(_attempt(lambda n=name: _open_and_read(ar, n)))
+            seen.append(ar.diagnostics.counts.get(code, 0))
+        return seen
+
+    served = _served(monkeypatch)
+    fast = outcome()
+    assert served
+    assert (fast[-1] == 1) is again
+    _without(monkeypatch)
+    # How much is decoded again can differ: the ordinary open that takes over from the
+    # block has no decoder to go on from.
+    amount = re.compile(r"\d+ bytes")
+    assert amount.sub("N bytes", repr(fast)) == amount.sub("N bytes", repr(outcome()))
+
+
+def test_a_second_decode_is_reported_after_a_race(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another thread's read drops the block just after it served this one's."""
+    data = write_7z(_TWO_FOLDERS, folder_of=lambda name: name[0])
+    real = KeptBlock.read
+    with open_archive(io.BytesIO(data), concurrent_operations=True) as ar:
+        ar.members()
+
+        def read(self: KeptBlock, *args: Any, **kwargs: Any) -> bytes | None:
+            monkeypatch.setattr(KeptBlock, "read", real)
+            got = real(self, *args, **kwargs)
+            other = threading.Thread(target=ar.read, args=("b0",))
+            other.start()
+            other.join(30)
+            return got
+
+        monkeypatch.setattr(KeptBlock, "read", read)
+        assert ar.read("a1") == _TWO_FOLDERS["a1"]
+        assert ar.diagnostics.total_count == 0
+        assert ar.read("a0") == _TWO_FOLDERS["a0"]
+        assert ar.diagnostics.counts == {DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: 1}
+
+
+def test_a_second_decode_is_reported_when_the_block_goes_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another thread's read drops the block as this one's read starts."""
+    data = write_7z(_TWO_FOLDERS, folder_of=lambda name: name[0])
+    with open_archive(io.BytesIO(data), concurrent_operations=True) as ar:
+        assert isinstance(ar, SevenZipReader)
+        ar.members()
+        ar.read("a0")
+        real = ar._solid_opens.decodes_again
+        judged: list[bool] = []
+
+        def judge(run: SolidRun) -> bool:
+            judged.append(True)
+            if len(judged) == 1:
+                other = threading.Thread(target=ar.read, args=("b0",))
+                other.start()
+                other.join(30)
+            return real(run)
+
+        monkeypatch.setattr(ar._solid_opens, "decodes_again", judge)
+        assert ar.read("a1") == _TWO_FOLDERS["a1"]
+        reported = ar.diagnostics.counts
+        # Its block still served it, so nothing was decoded again. The next one's is
+        # new.
+        assert not reported
+        assert ar.read("a2") == _TWO_FOLDERS["a2"]
+        assert ar.diagnostics.counts == {DiagnosticCode.SOLID_OPEN_REDECOMPRESSES: 1}
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_one_decoder_is_kept(held: bool) -> None:
+    """A block that is not decoded to its end goes when another folder is decoded, and
+    when the stream of another folder leaves its decoder."""
+    small = {f"a{i}": random.Random(i).randbytes(100_000) for i in range(8)}
+    files = {**small, "c0": bytes(2 << 20), "c1": b"c"}
+    data = write_7z(files, folder_of=lambda name: name[0])
+    with open_archive(io.BytesIO(data), concurrent_operations=held) as ar:
+        assert isinstance(ar, SevenZipReader)
+        ar.members()
+        if not held:
+            ar.read("a0")
+            assert ar._kept_block is not None and ar._kept_block.block.has_decoder
+        with ar.open("c0") as stream:
+            assert ar._kept_block is None
+            stream.read(10)
+            if held:
+                ar.read("a0")
+                assert ar._kept_block is not None
+        assert ar._kept_block is None
+        assert ar._kept_folder is not None
+        ar.read("a7")
+        assert ar._kept_folder is None
+        assert ar.diagnostics.total_count == 1  # a0 was decoded again.
+
+
+def test_a_closed_reader_keeps_no_solid_folder() -> None:
+    with open_archive(io.BytesIO(_archive("7z solid"))) as ar:
+        assert isinstance(ar, SevenZipReader)
+        ar.members()
+        ar.read("a.txt")
+        assert ar._kept_block is not None
+    assert ar._kept_block is None
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_source_the_caller_closed_is_refused_from_memory_too(kind: str) -> None:
+    source = io.BytesIO(_archive(kind))
+    with open_archive(source) as ar:
+        ar.members()
+        assert ar.read("a.txt") == _FILES["a.txt"]
+        source.close()
+        with pytest.raises(ArchiveyUsageError, match="has been closed"):
+            ar.read("d/one")
+        with (
+            pytest.raises(ArchiveyUsageError, match="has been closed"),
+            ar.open("d/one") as opened,
+        ):
+            opened.read()
+        # The pass is the last use: the error ends it.
+        for _, stream in ar.stream_members():
+            assert stream is not None
+            with pytest.raises(ArchiveyUsageError, match="has been closed"):
+                stream.read()
+            break
 
 
 def test_a_7z_file_alone_ends_the_decode_another_folder_left(
@@ -608,6 +865,8 @@ def test_a_7z_file_alone_ends_the_decode_another_folder_left(
     """A read of a file in a folder of its own closes the decoder kept for a solid one,
     however it is read: the next file of the solid folder starts it over, and says so."""
     files = {name: random.Random(name).randbytes(20_000) for name in ("a1", "a2")}
+    # One file over the limit leaves the solid folder to its decoder.
+    files["a3"] = bytes(BaseArchiveReader._SMALL_MEMBER_SIZE + 1)
     data = write_7z({**files, "y": b"alone"}, solid=True, alone=("y",))
 
     def outcome() -> tuple[list[bytes], dict[str, int]]:
@@ -824,7 +1083,7 @@ def test_a_remote_member_in_doubt_is_requested_once(
         assert with_step == requested()
 
 
-@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("kind", _FILE_BY_FILE)
 def test_open_serves_a_small_file_from_memory(
     kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1368,7 +1627,7 @@ def test_a_call_from_a_callback_inside_the_read_changes_nothing(
     assert (b"", 40_000) in fast
 
 
-@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("kind", _FILE_BY_FILE)
 def test_progress_after_each_file_is_the_same(
     kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1571,7 +1830,8 @@ def test_seekable_after_the_close_answers(ordinary: bool) -> None:
 @pytest.mark.parametrize("ordinary", [False, True])
 @pytest.mark.parametrize("how", ["open", "pass"])
 @pytest.mark.parametrize(
-    ("kind", "volumes"), [("zip", 1), ("zip", 2), ("tar", 1), ("7z", 1), ("7z", 2)]
+    ("kind", "volumes"),
+    [(kind, 1) for kind in _KINDS] + [("zip", 2), ("7z", 2), ("7z solid", 2)],
 )
 def test_a_kept_file_is_refused_once_the_caller_closed_the_source(
     kind: str, how: str, ordinary: bool, volumes: int
@@ -1683,7 +1943,7 @@ class _FailsPast(io.BytesIO):
     ],
 )
 @pytest.mark.parametrize("call", ["read", "readline", "readinto"])
-@pytest.mark.parametrize("kind", ["tar", "zip-stored", "zip", "7z"])
+@pytest.mark.parametrize("kind", ["tar", "zip-stored", "zip", "7z", "7z solid"])
 def test_an_unreadable_end_does_not_cost_the_caller_the_start(
     kind: str,
     call: str,
@@ -1701,7 +1961,7 @@ def test_an_unreadable_end_does_not_cost_the_caller_the_start(
             zf.writestr("f", content)
         data = buf.getvalue()
     else:
-        data = _archive(kind, {"f": content})
+        data = _archive(kind, {"f": content, "g": b"next"})
     calls: dict[str, Callable[[Any], object]] = {
         "read": lambda stream: stream.read(2),
         "readline": lambda stream: stream.readline(),
@@ -1744,6 +2004,47 @@ def test_an_unreadable_end_does_not_cost_the_caller_the_start(
         kind == "tar" or (kind == "zip-stored" and seekable)
     ) and call != "readline":  # which reads ahead
         assert fast[:2] == [2 if call == "readinto" else b"a\n", 2]
+    _without(monkeypatch)
+    assert fast == outcome()
+
+
+@pytest.mark.parametrize("how", ["read", "open", "pass"])
+def test_an_unreadable_end_of_a_solid_block_costs_only_the_files_in_it(
+    how: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A small solid block is read at once, for all its files. One whose end cannot be
+    read still gives the files before that, as the ordinary stream does."""
+    files = {"a": b"abc", "b": random.Random(1).randbytes(900_000), "c": b"end"}
+    data = _archive("7z solid", files)
+
+    def outcome() -> dict[str, object]:
+        source = _FailsPast(data)
+        seen: dict[str, object] = {}
+        with open_archive(source) as ar:
+            ar.members()
+            source.bad = 500_000
+            if how == "pass":
+                for member, stream in ar.stream_members():
+                    assert stream is not None
+                    seen[member.name] = _attempt(stream.read)
+                    if member.name == "b":
+                        break
+                return seen
+
+            def opened(name: str) -> bytes:
+                with ar.open(name) as stream:
+                    return stream.read()
+
+            for name in files:
+                get = ar.read if how == "read" else opened
+                seen[name] = _attempt(partial(get, name))
+            source.bad = None
+            seen["a again"] = ar.read("a")
+        return seen
+
+    fast = outcome()
+    assert fast["a"] == b"abc"
+    assert isinstance(fast["b"], tuple)
     _without(monkeypatch)
     assert fast == outcome()
 

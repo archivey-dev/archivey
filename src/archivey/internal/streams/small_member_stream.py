@@ -275,7 +275,7 @@ class SmallMemberStream(ArchiveStreamImpl):
         bytes here, before anything else can read."""
         reader, member = self._reader, self._small_member
         if not everything and (
-            member.size is None or member.size > reader._SMALL_MEMBER_KEEP
+            member.size is None or member.size > reader._small_member_keep(member)
         ):
             return None
         data = reader._whole_small_member(

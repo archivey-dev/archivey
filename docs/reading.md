@@ -24,14 +24,15 @@ default. RAR archives are solid only when created with that option. On a solid a
 reading members by name can decompress the same data again and again. `stream_members`
 decompresses it once. In most 7z archives, reading members in archive order is nearly as fast:
 archivey keeps the decompressor where the last read stopped, and starts again only for a member
-before that point ([exceptions](formats.md#7z)). A 7z archive written by 7-Zip with several
-threads, its default, also has restart points inside a large block, so a read there starts at the
-last one before the member. archivey tells you when it decompresses data again:
-on a solid 7z or RAR archive, the first open that decompresses data an earlier open already
-decompressed records the diagnostic `SOLID_OPEN_REDECOMPRESSES`, once per reader. Reading the same
-member twice counts only the data before it in the archive. The diagnostic is in
-`reader.diagnostics` and logged at INFO on the `archivey.backends` logger, so the message shows only
-if your application turns logging on. To make it an error instead, pass
+before that point ([exceptions](formats.md#7z)). A block of up to 8 MiB of small files is kept
+decompressed instead, until you read from another block, so any order is fast within it. A 7z
+archive written by 7-Zip with several threads, its default, also has restart points inside a large
+block, so a read there starts at the last one before the member. archivey tells you when it
+decompresses data again: on a solid 7z or RAR archive, the first open that decompresses data an
+earlier open already decompressed records the diagnostic `SOLID_OPEN_REDECOMPRESSES`, once per
+reader. Reading the same member twice counts only the data before it in the archive. The diagnostic
+is in `reader.diagnostics` and logged at INFO on the `archivey.backends` logger, so the message
+shows only if your application turns logging on. To make it an error instead, pass
 `DiagnosticPolicy(raise_on={"solid_open_redecompresses"})`: every open that would decompress data
 again then raises `DiagnosticRaisedError`.
 

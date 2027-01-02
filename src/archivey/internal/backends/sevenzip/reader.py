@@ -90,6 +90,8 @@ from archivey.internal.backends.sevenzip.parser import (
 )
 from archivey.internal.backends.sevenzip.pipeline import (
     LZMA2_GROWTH,
+    FailedBeforeStart,
+    KeptBlock,
     aes_tail_confirms,
     check_aes_tail_sizes,
     decode_encoded_header,
@@ -183,7 +185,7 @@ from archivey.internal.password_confirm import (
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.reader_state import refuse_reentered_read
 from archivey.internal.salvage import HeaderSearch, search_forward
-from archivey.internal.solid_opens import SolidRun
+from archivey.internal.solid_opens import SolidDecoded, SolidOpens, SolidRun
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
@@ -207,6 +209,7 @@ from archivey.internal.streams.decompressor_stream import retire_decoder_childre
 from archivey.internal.streams.helper_streams import PrefixedStream
 from archivey.internal.streams.kept_errors import without_frames
 from archivey.internal.streams.resume import ask_seek_resume_offset
+from archivey.internal.streams.small_member_stream import SmallMemberStream
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     ReadableStream,
@@ -988,6 +991,41 @@ class _FolderEndCheck(DelegatingStream):
         return data
 
 
+class _KeptOutput:
+    """The :class:`KeptBlock` of the folder ``index``, and what ``read()`` and ``open()``
+    had it decode, as ``SolidOpens`` records it of ordinary opens. The record gets it
+    when the block is dropped: until then nothing is decoded again."""
+
+    __slots__ = ("_dropped", "_lock", "_opened", "_solid_opens", "block", "index", "to")
+
+    def __init__(self, index: int, block: KeptBlock, solid_opens: SolidOpens) -> None:
+        self.index = index
+        self.block = block
+        #: How far opens had it decode: where an ordinary open's kept decoder would be.
+        #: The block itself decodes in larger steps, and for passes.
+        self.to = 0
+        self._opened = SolidDecoded()
+        self._solid_opens = solid_opens
+        self._dropped = False
+        self._lock = threading.Lock()
+
+    def note_open(self, run: SolidRun) -> None:
+        end = run.offset + run.size
+        with self._lock:
+            if end <= self.to:
+                return
+            self._opened.add(run._replace(start=self.to))
+            self.to = end
+            if self._dropped:
+                # Another thread's read took the block's place during this one.
+                self._solid_opens.add_decoded(self.index, self._opened)
+
+    def drop(self) -> None:
+        with self._lock:
+            self._dropped = True
+            self._solid_opens.add_decoded(self.index, self._opened)
+
+
 class _LazyFolder:
     """A folder's ``SolidBlockReader``, opened on the first read into it.
 
@@ -1129,6 +1167,11 @@ class _FoldersAhead:
         self.decode_ahead.close()
 
 
+#: The largest solid folder whose small files are read from memory (``KeptBlock``): what
+#: the reader then holds until it reads another such folder or is closed.
+_KEPT_BLOCK_SIZE = 8 * 1024 * 1024
+
+
 class SevenZipReader(BaseArchiveReader):
     """Reads 7z archives using the native parser and shared codec streams."""
 
@@ -1200,6 +1243,13 @@ class SevenZipReader(BaseArchiveReader):
         # decoder for each stream still open. With the folder's index.
         self._kept_folder: tuple[int, SolidBlockReader] | None = None
         self._kept_folder_lock = threading.Lock()
+        # The last small solid folder that small files were read from, replaced under
+        # the lock above: two threads that both miss it decode it twice.
+        self._kept_block: _KeptOutput | None = None
+        # ``into``: where a read() or open() on this thread learns which block served
+        # it.
+        self._block_served = threading.local()
+        self._one_step_folders: dict[int, bool] = {}
         # A member's or coder's compressed data is the codec's whole input, so a
         # byte its codec leaves unread is refused (``StreamConfig.refuse_input_after_end``).
         self._stream_config = stream_config_from_archivey(
@@ -2741,17 +2791,23 @@ class SevenZipReader(BaseArchiveReader):
 
     def _restart_before(self, folder_index: int, prefix: int) -> int:
         """The last restart of the folder at or before ``prefix``, else 0."""
+        return self._restart_point(folder_index, prefix)[0]
+
+    def _restart_point(self, folder_index: int, prefix: int) -> tuple[int, int]:
+        """:meth:`_restart_before`, and where it lies in the packed folder."""
         if prefix < MIN_RESTART_DISTANCE:
-            return 0
+            return 0, 0
         restarts = self._folder_restarts(folder_index)
         if restarts is None:
-            return 0
+            return 0, 0
         (view,) = self._folder_pack_views(folder_index)
         try:
             point = restarts.nearest(view, prefix)
         finally:
             view.close()
-        return 0 if point is None else point.decompressed_offset
+        if point is None:
+            return 0, 0
+        return point.decompressed_offset, point.compressed_offset
 
     def _folder_start(self, folder_index: int, prefix: int) -> int:
         """Where a forward read at ``prefix`` starts decoding: where the kept decoder
@@ -2835,14 +2891,32 @@ class SevenZipReader(BaseArchiveReader):
             ):
                 # The latest wins: under ``concurrent_operations`` two can come back.
                 done, self._kept_folder = self._kept_folder, done
+                self._drop_unfinished_block()
         if done is not None:
             done[1].close()
 
     def _close_kept_folder(self) -> None:
+        """Before any folder decode, so that one decoder is kept at most: a kept block
+        that has not decoded all of its folder goes too."""
         with self._kept_folder_lock:
             kept, self._kept_folder = self._kept_folder, None
+            self._drop_unfinished_block()
         if kept is not None:
             kept[1].close()
+
+    def _drop_unfinished_block(self) -> None:
+        """Called with ``_kept_folder_lock`` held."""
+        kept = self._kept_block
+        if kept is not None and kept.block.has_decoder:
+            self._kept_block = None
+            kept.drop()
+
+    def _replace_kept_block(self, block: _KeptOutput | None) -> None:
+        with self._kept_folder_lock:
+            old, self._kept_block = self._kept_block, block
+            # Under the lock too: whoever finds it gone finds its opens recorded.
+            if old is not None:
+                old.drop()
 
     def _watch_folder_checks(self, folder_index: int, stream: BinaryIO) -> BinaryIO:
         """Wrap a folder decode in the checks that span its members (``_FolderChecks``).
@@ -3496,23 +3570,96 @@ class SevenZipReader(BaseArchiveReader):
         )
 
     def _is_one_step_folder(self, folder_index: int) -> bool:
-        """Whether the folder may be decoded by :meth:`_small_member_data`: one file with
-        a CRC-32, packed by LZMA2 or stored, and nothing else. A folder of several files
-        is read through the decoder they share."""
+        """Whether the folder may be decoded by :meth:`_small_member_data`: files with a
+        CRC-32, packed by LZMA2 or stored, and nothing else. Of several files, all must
+        be small, and so must the folder, or a part of it would be decoded both there
+        and by the decoder that the other files share."""
+        known = self._one_step_folders.get(folder_index)
+        if known is None:
+            known = self._judge_one_step_folder(folder_index)
+            self._one_step_folders[folder_index] = known
+        return known
+
+    def _judge_one_step_folder(self, folder_index: int) -> bool:
         members = self._folder_members.get(folder_index, ())
         folder = self._archive.folders[folder_index]
         return (
-            len(members) == 1
-            and members[0].is_file
-            and len(folder.coders) == 1
+            len(folder.coders) == 1
             # With one coder, a pair ties one of its own outputs to one of its own
             # inputs: a coder of several outputs, which ``plan_folder`` refuses.
             and not folder.bind_pairs
             and len(folder.packed_indices) == 1
             and lookup(folder.coders[0].method) in (METHOD_LZMA2, METHOD_COPY)
-            and _member_crc(members[0]) is not None
             and self._folder_pack_starts[folder_index] < len(self._archive.pack_sizes)
+            and all(m.is_file and _member_crc(m) is not None for m in members)
+            and (
+                len(members) == 1
+                or (
+                    len(members) > 1
+                    and folder_unpack_size(folder) <= _KEPT_BLOCK_SIZE
+                    and all((m.size or 0) <= self._SMALL_MEMBER_SIZE for m in members)
+                )
+            )
         )
+
+    def _is_stored_folder(self, folder_index: int) -> bool:
+        """Whether a folder that :meth:`_is_one_step_folder` accepts is stored."""
+        coders = self._archive.folders[folder_index].coders
+        return lookup(coders[0].method) is METHOD_COPY
+
+    @override
+    def _small_member_keep(self, member: ArchiveMember) -> int:
+        # Reading a part of one file saves nothing where the files share a decode.
+        raw = member._raw
+        if (
+            type(raw) is _MemberRaw
+            and raw.folder_index is not None
+            and len(self._folder_members.get(raw.folder_index, ())) > 1
+            and self._is_one_step_folder(raw.folder_index)
+        ):
+            return self._SMALL_MEMBER_SIZE
+        return super()._small_member_keep(member)
+
+    @override
+    def _whole_small_member(
+        self,
+        member: ArchiveMember,
+        *,
+        hold_to_ratio: bool,
+        everything: bool = True,
+        stream: SmallMemberStream | None = None,
+    ) -> bytes | None:
+        """As in the base class, and what a ``read()`` or ``open()`` had a
+        :class:`KeptBlock` decode is noted. A pass (``stream``) notes nothing, as for
+        ordinary opens."""
+        raw, size = member._raw, member.size
+        if (
+            stream is not None
+            or size is None
+            or type(raw) is not _MemberRaw
+            or raw.folder_index is None
+            or len(self._folder_members.get(raw.folder_index, ())) <= 1
+            or not self._is_one_step_folder(raw.folder_index)
+            # Read in place, so nothing is decoded.
+            or self._is_stored_folder(raw.folder_index)
+        ):
+            return super()._whole_small_member(
+                member,
+                hold_to_ratio=hold_to_ratio,
+                everything=everything,
+                stream=stream,
+            )
+        served: list[_KeptOutput] = []
+        self._block_served.into = served
+        try:
+            data = super()._whole_small_member(
+                member, hold_to_ratio=hold_to_ratio, everything=everything
+            )
+        finally:
+            self._block_served.into = None
+        if data is not None and served:
+            served[0].note_open(SolidRun(raw.folder_index, raw.folder_prefix, size))
+        return data
 
     @override
     def _small_member_data(self, member: ArchiveMember) -> bytes | None:
@@ -3528,7 +3675,16 @@ class SevenZipReader(BaseArchiveReader):
         folder = self._archive.folders[raw.folder_index]
         pack_index = self._folder_pack_starts[raw.folder_index]
         packed_size = self._archive.pack_sizes[pack_index]
-        if folder_unpack_size(folder) != size or packed_size > size + LZMA2_GROWTH:
+        total = folder_unpack_size(folder)
+        if packed_size > total + LZMA2_GROWTH:
+            return None
+        start = self._archive.pack_pos + self._archive.pack_positions[pack_index]
+        if len(self._folder_members[raw.folder_index]) > 1:
+            data = self._shared_folder_data(raw, size, start, packed_size, total)
+            if data is None or zlib.crc32(data) != _member_crc(member):
+                return None
+            return data
+        if total != size:
             return None
         if size == 0:
             # The ordinary read does not touch the source for it either. It is also the
@@ -3536,7 +3692,6 @@ class SevenZipReader(BaseArchiveReader):
             return b"" if _member_crc(member) == 0 else None
         # As every folder decode does first (``_open_folder_stream``).
         self._close_kept_folder()
-        start = self._archive.pack_pos + self._archive.pack_positions[pack_index]
         with self._view(start, packed_size) as view:
             packed = view.read(packed_size)
         if len(packed) != packed_size:
@@ -3545,6 +3700,68 @@ class SevenZipReader(BaseArchiveReader):
         if data is None or zlib.crc32(data) != _member_crc(member):
             return None
         return data
+
+    def _shared_folder_data(
+        self, raw: _MemberRaw, size: int, start: int, packed_size: int, total: int
+    ) -> bytes | None:
+        """The data of one file of a small solid folder, its CRC-32 not checked."""
+        index = raw.folder_index
+        assert index is not None
+        folder = self._archive.folders[index]
+        if self._is_stored_folder(index):
+            if packed_size != total:
+                return None
+            with self._view(start + raw.folder_prefix, size) as view:
+                data = view.read(size)
+            return data if len(data) == size else None
+        with self._kept_folder_lock:
+            kept = self._kept_block
+        if kept is not None and kept.index != index:
+            kept = None
+        served: list[_KeptOutput] | None = getattr(self._block_served, "into", None)
+        if served is not None:
+            # A read() or open(). One that would decode again what an earlier one did is
+            # left to the ordinary open, which reports that (``SolidOpens.note``) or is
+            # refused. A block may be kept a second time, so each read further into it
+            # is judged too.
+            reached = 0 if kept is None else kept.to
+            run = SolidRun(index, raw.folder_prefix, size, reached)
+            if run.offset + size > reached and self._solid_opens.decodes_again(run):
+                return None
+        if kept is None:
+            # One decoder at a time, as for the kept one of ``_take_folder``.
+            self._close_kept_folder()
+            self._replace_kept_block(None)
+            block = KeptBlock.of(folder, packed_size, config=self._stream_config)
+            if block is None:
+                return None
+            kept = _KeptOutput(index, block, self._solid_opens)
+            self._replace_kept_block(kept)
+        elif self._source is None or self._source.caller_closed:
+            return None
+        if served is not None:
+            served.append(kept)
+
+        def fetch(offset: int, length: int) -> bytes:
+            with self._view(start + offset, length) as view:
+                return view.read(length)
+
+        # A pass decodes the folder from its start.
+        restart = (
+            None if served is None else functools.partial(self._restart_point, index)
+        )
+        try:
+            return kept.block.read(
+                raw.folder_prefix,
+                size,
+                fetch,
+                restart,
+                reads_on=self._keeps_folders(),
+            )
+        except FailedBeforeStart:
+            # Each file after this one would decode up to the failure again.
+            self._one_step_folders[index] = False
+            return None
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:
@@ -3574,6 +3791,7 @@ class SevenZipReader(BaseArchiveReader):
 
     @override
     def _close_archive(self) -> None:
+        self._kept_block = None
         try:
             self._close_kept_folder()
         finally:
