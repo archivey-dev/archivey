@@ -1005,7 +1005,7 @@ class Bzip2Codec(StreamCodec):
 
     @override
     def block_finder(self, config: StreamConfig) -> BlockFinder | None:
-        jobs = block_jobs(config)
+        jobs = block_jobs(config, dictionaries=False)
         return None if jobs is None else Bzip2BlockFinder(jobs)
 
     @override

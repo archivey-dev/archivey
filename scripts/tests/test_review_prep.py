@@ -215,8 +215,8 @@ def test_tier_is_light_only_when_every_path_is_maintainer_prose_or_tests() -> No
         assert prep.tier([user_docs]).name == "standard", user_docs
     assert prep.tier(["src/archivey/core.py", "tests/test_x.py"]).name == "standard"
     # The scripts' own tests are tests too; the script they test is not.
-    assert prep.tier(["scripts/tests/test_review_tally.py"]).name == "light"
-    assert prep.tier(["scripts/review/review_tally.py"]).name == "standard"
+    assert prep.tier(["scripts/tests/test_review_shape.py"]).name == "light"
+    assert prep.tier(["scripts/review/conflict_notice.py"]).name == "standard"
     assert prep.tier([]).name == "standard"
     # Gates and contracts inside the light folders are taken back out.
     for gate in ("tests/conftest.py", "dev-docs/threat-model.md"):

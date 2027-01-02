@@ -181,7 +181,7 @@ from archivey.internal.password_confirm import (
     run_password_confirm_plan,
 )
 from archivey.internal.reader_state import refuse_reentered_read
-from archivey.internal.salvage import ARCHIVE_LAYER, HeaderSearch, search_forward
+from archivey.internal.salvage import HeaderSearch, search_forward
 from archivey.internal.solid_opens import SolidRun
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
@@ -1486,7 +1486,7 @@ class SevenZipReader(BaseArchiveReader):
         archive.files = kept
         if first > source_start:
             self._salvage_mode.record_region(
-                layer=ARCHIVE_LAYER, offset=source_start, length=first - source_start
+                offset=source_start, length=first - source_start
             )
 
     def _walk_packed_area(

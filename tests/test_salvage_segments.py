@@ -26,7 +26,7 @@ from archivey.internal.diagnostic_contexts import (
     SalvageScanContext,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
-from archivey.internal.salvage import SalvageState
+from archivey.internal.salvage import SalvageState, SearchPlace
 from archivey.internal.streams.codecs import (
     Codec,
     open_codec_stream,
@@ -538,15 +538,19 @@ def test_trial_output_is_drawn_from_the_decode_budget() -> None:
 def test_segment_cursors_are_their_own() -> None:
     """Each segment of a decoded layer is its own offset space (design §7)."""
     state, _ = _state()
-    state._examined("bzip2", 0, 500, None, segment=2)
-    assert state.position("bzip2", None, segment=2) == 500
-    assert state.position("bzip2", None, segment=3) == 0
-    assert state.position("bzip2") == 0
-    with state.revisiting("bzip2", 100, 400, segment=2):
-        assert state.position("bzip2", None, segment=2) == 100
-        state._examined("bzip2", 100, 400, None, segment=2)
-    assert state.position("bzip2", None, segment=2) == 500
-    assert state.position("bzip2", None, segment=3) == 0
+    two = SearchPlace("bzip2", segment=2)
+    state._examined(two, 0, 500)
+    assert state.position(two) == 500
+    # What is known of the segment's offsets does not make it another space.
+    unknown = SearchPlace("bzip2", segment=2, decoded_offset_known=False)
+    assert state.position(unknown) == 500
+    assert state.position(SearchPlace("bzip2", segment=3)) == 0
+    assert state.position(SearchPlace("bzip2")) == 0
+    with state.revisiting(two, 100, 400):
+        assert state.position(two) == 100
+        state._examined(two, 100, 400)
+    assert state.position(two) == 500
+    assert state.position(SearchPlace("bzip2", segment=3)) == 0
 
 
 # -- the diagnostics -----------------------------------------------------------------------
@@ -802,7 +806,9 @@ def test_records_past_the_cap_keep_the_segment_and_its_offset_basis() -> None:
         format_name="bzip2",
     )
     state.record_region(
-        layer="bzip2", offset=20, length=5, segment=2, decoded_offset_known=False
+        offset=20,
+        length=5,
+        place=SearchPlace("bzip2", segment=2, decoded_offset_known=False),
     )
     state.finish()
     [capped] = _regions(collector)
@@ -828,9 +834,7 @@ def test_records_past_the_cap_keep_the_segment_and_its_offset_basis() -> None:
         _reader(b"\x00" * 64),
         nothing,
         start=0,
-        layer="bzip2",
-        segment=2,
-        decoded_offset_known=False,
+        place=SearchPlace("bzip2", segment=2, decoded_offset_known=False),
     )
     [skipped] = _regions(collector)
     assert skipped.reason == "no_header"

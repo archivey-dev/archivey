@@ -2,10 +2,10 @@
 """Keep one "PR dashboard" issue listing where every open pull request stands.
 
 `.github/workflows/pr-dashboard.yml` runs this on pull request and comment events,
-after each review-loop or risk-label run, and every 30 minutes as a backstop. It reads
-all open pull requests with one GraphQL query (paged) and rewrites the body of the open
-issue whose body carries `MARKER`, creating the issue when there is none. Pin it once
-by hand.
+after each review-loop, risk-label or CI run, and every two hours as a backstop. It
+reads all open pull requests with one GraphQL query (paged) and rewrites the body of the
+open issue whose body carries `MARKER`, creating the issue when there is none. Pin it
+once by hand.
 
 One row per pull request:
 
