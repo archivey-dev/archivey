@@ -90,6 +90,7 @@ from archivey.internal.backends.sevenzip.parser import (
 )
 from archivey.internal.backends.sevenzip.pipeline import (
     LZMA2_GROWTH,
+    FailedBeforeStart,
     KeptBlock,
     aes_tail_confirms,
     check_aes_tail_sizes,
@@ -2790,17 +2791,23 @@ class SevenZipReader(BaseArchiveReader):
 
     def _restart_before(self, folder_index: int, prefix: int) -> int:
         """The last restart of the folder at or before ``prefix``, else 0."""
+        return self._restart_point(folder_index, prefix)[0]
+
+    def _restart_point(self, folder_index: int, prefix: int) -> tuple[int, int]:
+        """:meth:`_restart_before`, and where it lies in the packed folder."""
         if prefix < MIN_RESTART_DISTANCE:
-            return 0
+            return 0, 0
         restarts = self._folder_restarts(folder_index)
         if restarts is None:
-            return 0
+            return 0, 0
         (view,) = self._folder_pack_views(folder_index)
         try:
             point = restarts.nearest(view, prefix)
         finally:
             view.close()
-        return 0 if point is None else point.decompressed_offset
+        if point is None:
+            return 0, 0
+        return point.decompressed_offset, point.compressed_offset
 
     def _folder_start(self, folder_index: int, prefix: int) -> int:
         """Where a forward read at ``prefix`` starts decoding: where the kept decoder
@@ -3739,15 +3746,18 @@ class SevenZipReader(BaseArchiveReader):
             with self._view(start + offset, length) as view:
                 return view.read(length)
 
+        def starts() -> int:
+            if served is None:
+                # A pass decodes the folder from its start.
+                return 0
+            return self._restart_point(index, raw.folder_prefix)[1]
+
         try:
-            return kept.block.read(raw.folder_prefix, size, fetch)
-        except Exception:
-            if self._source is None or self._source.caller_closed:
-                raise
-            if kept.block.decoded < self._restart_before(index, raw.folder_prefix):
-                # The ordinary decoder starts past the bytes that failed.
-                return None
-            raise
+            return kept.block.read(raw.folder_prefix, size, fetch, starts)
+        except FailedBeforeStart:
+            # Each file after this one would decode up to the failure again.
+            self._one_step_folders[index] = False
+            return None
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:
