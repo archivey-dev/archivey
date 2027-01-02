@@ -21,8 +21,8 @@ package is found is on a page of its own, [`plugin-packages.md`](plugin-packages
 | **A plugin's own code is trusted.** It runs in the caller's process, and no limit of archivey covers what its parser does by itself. `FormatPolicy(providers=)` chooses whose code runs | archivey can check only what it is handed |
 | `password=` works as for a built-in format: the same order of passwords, the same errors, and one prompt for each part. A plugin that takes no passwords is named in a `PASSWORD_ARGUMENT_UNUSED` report when a password is given. A callback given as `password=` is not called, and not reported | The user is asked in the same way, whoever wrote the reader |
 | An archive read inside another by `open_nested` has no limits of its own. Its members, memory and decoded bytes count with those of the archive that the caller opened, its reports go to that archive's reader, and it may be at most 8 levels below the outermost one | Nesting must not be a way around a limit |
-| `FormatPolicy(replace=)` changes one call and is checked when the policy is built. Detection stays archivey's own | A replacement is something the caller asked for by name |
-| `format_info.provider` says who ships the reader, and it is `None` for a plugin that was registered without a name. For a replaced format it stays archivey's | A program can show it, or decide on it |
+| `FormatPolicy(replace=)` changes one call. A handler class is checked when the policy is built. A package given by name is looked up when a file of the format is opened, and one that cannot read it raises `PackageNotInstalledError` and never falls back. Detection stays archivey's own | A replacement is something the caller asked for by name |
+| `format_info.provider` says who ships the reader, and it is `None` for a plugin that was registered without a name. For a replaced format it stays that of the reader used without `replace=`, which for ZIP is archivey's | A program can show it, or decide on it |
 
 **For the author of a plugin**
 
@@ -139,7 +139,40 @@ A plugin never sees `password=`. It hands over a `NeedsPassword`, and
   records no usage, and what needs an open archive is refused or does nothing, as each
   docstring says.
 
-## 5. Where the tests are
+## 5. Decisions
+
+All are the maintainer's, from October to December 2026.
+
+- **A plugin is a small class that archivey calls, not a subclass of its own reader.**
+  Rejected: making `BaseArchiveReader` public. Every internal hook would become a
+  promise, and a plugin that overrides one could break a guarantee without an error.
+- **The password loop is archivey's.** Rejected: giving the plugin the candidates. Who
+  is asked, how often, and which password goes first would be each plugin's job.
+- **archivey builds every stream.** A codec gives a decoder, and may tell where it can
+  start again. Rejected: a public hook that returns a whole stream, since a plugin could
+  then leave out the limits and the checks at the end.
+- **No cipher functions.** A reader asks for `cryptography` with `require_library()` and
+  uses it directly. Rejected: a name in archivey for each cipher, where the next format
+  would need another.
+- **One `NativeError` for every native library**, the same in the caller's process and
+  from a child. Rejected: the library's own exception in one and a stand-in in the
+  other, and a subclass for each codec, which the child would have to know.
+- **A package's native code shares the pool of decoder children with archivey's own.**
+  Rejected: a pool for each library, which starts more processes. An installed package
+  already runs in the caller's process, so it protects nothing more.
+- **`speedup()` is for `archivey-speedups` only.** Most of its functions are no
+  decoders (checksums, block functions), and each has a revision that archivey checks.
+  Other native code goes through `native()`.
+- **A codec reports what a file's header stores as a record**, and archivey decodes the
+  name and fills the member. Rejected: a hook that writes the member, since names would
+  then be decoded by more than one rule.
+- **A plugin has no diagnostic codes of its own.** The codes name problems that any
+  format can have, and any reader may report them. It can change when a format needs
+  one.
+- **Options of a format are one typed object in `format_options=`.** Rejected: a mapping
+  of names and values, where a typing mistake shows late.
+
+## 6. Where the tests are
 
 `test_format_api*.py` and `test_codec_api*.py`, one file for each area of the interface.
 `test_open_nested.py`, `test_nested_archives.py` and `test_nested_random_access.py` have

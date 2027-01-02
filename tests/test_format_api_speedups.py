@@ -39,6 +39,7 @@ from archivey.formats import (
 )
 from archivey.internal import kernels
 from archivey.internal.format_adapter import registration_scope
+from archivey.internal.kernels._select import MIN_REVISIONS
 from archivey.internal.streams.codecs import deps
 from archivey.speedups import SpeedupName
 from archivey.types import OptionalLibrary
@@ -90,6 +91,13 @@ def _toy_stream() -> bytes:
     )
 
 
+def _installed(name: SpeedupName) -> bool:
+    """Whether the installed archivey-speedups has the ``name`` kernel at a revision this
+    archivey uses. The released package can be older than that."""
+    package = deps.archivey_speedups.load()
+    return package is not None and package.KERNELS.get(name, 0) >= MIN_REVISIONS[name]
+
+
 @pytest.fixture
 def plugins() -> Iterator[None]:
     with registration_scope():
@@ -104,9 +112,8 @@ def test_a_reader_gets_a_kernel_only_when_it_can_run(
 ) -> None:
     with open_archive(_toya(tmp_path), config=config) as archive:
         archive.members()
-    runs = config is None and deps.archivey_speedups.available()
     for name, got in _AskingReader.asked.items():
-        assert (got is not None) is runs, name
+        assert (got is not None) is (config is None and _installed(name)), name
         assert got is None or callable(got)
 
 
@@ -116,9 +123,8 @@ def test_a_codec_gets_a_kernel_only_when_it_can_run(
 ) -> None:
     with open_stream(io.BytesIO(_toy_stream()), format=TOY, config=config) as stream:
         assert stream.read() == b"hello"
-    runs = config is None and deps.archivey_speedups.available()
     for name, got in _AskingToyHandler.asked.items():
-        assert (got is not None) is runs, name
+        assert (got is not None) is (config is None and _installed(name)), name
 
 
 def test_an_unknown_kernel_name_is_a_usage_error() -> None:
