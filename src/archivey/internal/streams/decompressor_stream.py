@@ -2651,7 +2651,8 @@ class DecompressorStream(ReadOnlyIOStream):
         trailing = self._decoder.trailing_bytes or 0
         end = self._compressed_read
         ahead = self._ahead
-        # Reading ahead moves the source past what was fed, and a seek can be due.
+        # Reading ahead moves the source past what was fed, and a seek can be due: a
+        # scan for the index whose last seek failed left it elsewhere.
         if (
             self._inner.seekable()
             and self._source_due is None
