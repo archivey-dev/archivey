@@ -249,9 +249,10 @@ archivey convert old.7z new.zip
 ```
 
 `create` (or `c`) packs files and folders, each under the path you typed. The format comes from the
-name: `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` or `.tar.zst`, or `--format`. A `.gz`,
-`.bz2`, `.xz` or `.zst` name without `.tar` compresses one file. `convert` writes the members of an
-archive that archivey can read into a new one, and takes the same patterns as `extract`.
+name: `.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` or `.tar.zst`, or `--format`. A
+`.gz`, `.bz2`, `.xz` or `.zst` name without `.tar` compresses one file. `convert`
+writes the members of an archive that archivey can read into a new one, and takes the same patterns
+as `extract`.
 
 - The new file appears only once it's complete. If one is already there, the command stops, unless
   you pass `--overwrite replace`. `create` then refuses to pack that same file, since its contents
@@ -274,7 +275,8 @@ archive that archivey can read into a new one, and takes the same patterns as `e
   compressed file, such as `log.gz`, gets everything up to the end.
 - `convert` stops once the members hold more than 2 GiB together. `--max-size 50G` raises that, and
   `--max-size none` removes it. Archivey's other limits still apply.
-- `--level` is `fast`, `default`, `max` or a number, and `--compression` picks a ZIP's method.
+- `--level` is `fast`, `default`, `max` or a number, and `--compression` picks the method of a
+  ZIP or a 7z.
 - A TAR stores who owns each file, your login name included. `create --no-owners` leaves that out.
 - `--reproducible` gives the same bytes for the same files on another machine. A different version
   of the compression library can still change them.
@@ -465,6 +467,13 @@ much comes back depends on the tool that wrote the file:
 | `.zst` | Several frames: `pzstd` | `zstd` |
 | `.lz4` | `lz4`, at the next block | `lz4 -BD` |
 
+In a `.tar.gz`, or any TAR or CPIO compressed as a whole, a file past the damage can come out with
+wrong contents and no error, because the only checksum is at the end of the archive.
+`extract --salvage` still writes these files, and prints a warning for each. When that checksum is
+all that fails, nothing says where the damage is, so one warning covers every file. In rare cases, a
+file that gets no warning is wrong too, because the damage showed only later. A plain `.tar` has no
+checksum for its files, so damage inside one never shows, with any tool.
+
 A RAR archive can hold a recovery record, which archivey doesn't use. If you have RARLAB's tools,
 run `rar r damaged.rar` or WinRAR's repair first, and use `--salvage` on what that can't fix.
 
@@ -576,3 +585,7 @@ shared ones are:
   (`.lzma`, `.zz`, `.br` and the like). With this option it tries decoding the start of the file
   instead. It's off by default because some unrelated files pass the trial. `--outer` always tries
   decoding, so it doesn't need this option.
+- `--reader FORMAT=PACKAGE` reads one format with the installed plugin package you name, instead of
+  the reader archivey would use: `--reader dwarfs=archivey-extra-formats-experimental`. Repeat it
+  for more formats. [Choosing between two
+  packages](adding-a-format.md#choosing-between-two-packages) has the rules.

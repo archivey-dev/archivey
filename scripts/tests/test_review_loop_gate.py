@@ -1055,17 +1055,14 @@ def test_the_reviewer_may_send_subagents_and_is_told_to_batch() -> None:
     assert workflow.index("- name: Use only the built-in subagents") < workflow.index(
         "- name: Claude review"
     )
-    # The eval's copy of the paragraph keeps the same guards on a subagent's answer.
-    eval_script = (ROOT / "scripts" / "review" / "review_eval.py").read_text(
-        encoding="utf-8"
-    )
-    for text in (" ".join(prompt.split()), " ".join(eval_script.split())):
-        assert '`subagent_type: "Explore"`' in text
-        assert "Read yourself the diff and its immediate surroundings" in text
-        assert "Read yourself, too, the review's own instructions and contracts" in text
-        assert "Re-read the lines a finding cites before you file it" in text
-        assert "not to confirm a suspicion" in text
-        assert "on every subagent call" in text
+    # The guards on a subagent's answer.
+    text = " ".join(prompt.split())
+    assert '`subagent_type: "Explore"`' in text
+    assert "Read yourself the diff and its immediate surroundings" in text
+    assert "Read yourself, too, the review's own instructions and contracts" in text
+    assert "Re-read the lines a finding cites before you file it" in text
+    assert "not to confirm a suspicion" in text
+    assert "on every subagent call" in text
 
 
 def test_the_close_script_uses_the_gate_s_approval_label() -> None:

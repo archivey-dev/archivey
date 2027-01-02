@@ -550,6 +550,8 @@ NOT_RELEASE_GATES = {
     "ppmd-native-stress.yml": "it finds pyppmd's known native crashes, which archivey "
     "contains in a child process; a red run must not hold a release",
     "review-tally.yml": "counts review findings into a job summary; it tests nothing",
+    "real-archives.yml": "a difference goes in an issue and never turns it red; a red "
+    "run means package servers were down or the check broke",
 }
 
 
