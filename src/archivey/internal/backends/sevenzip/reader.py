@@ -2224,11 +2224,10 @@ class SevenZipReader(BaseArchiveReader):
         # Without the link targets when the pass takes every member: it reads them
         # through its own decode, where a listing would decode their folders once more.
         # A selection can end the pass early, with links it never reached. A filter may
-        # go by `link_target_member`, which is resolved once every target is read, and
-        # may skip the files, so the decode would be the listing's alone. A policy
-        # that raises must do so before anything is written, and reading a target can
-        # emit several codes (unreadable, or a control character in it), so any raising
-        # policy lists first.
+        # go by `link_target_member`, which is resolved once every target is read. A
+        # policy that raises must do so before anything is written, and reading a target
+        # can emit several codes (unreadable, or a control character in it), so any
+        # raising policy lists first.
         if self._streaming or chooses or self._config.diagnostic_policy.raise_on:
             super()._list_before_extraction(chooses=chooses)
         else:
@@ -2335,7 +2334,8 @@ class SevenZipReader(BaseArchiveReader):
         # track_output=False so sequential reads are not double-counted.
         return _LazyFolder(
             lambda index, member: self._track_decompressed(
-                self._open_folder_stream(index, member, ahead=ahead)
+                self._open_folder_stream(index, member, ahead=ahead),
+                shared=self._pass_fills_links,
             )
         )
 
@@ -2389,10 +2389,15 @@ class SevenZipReader(BaseArchiveReader):
                     self._listing_tracker.assert_within_limits()
                 return content
 
-            with (
-                self._diagnostics_collector.inside(self._listing_scope),
-                self._walk_lock,
-            ):
+            # In an extraction the files before the link may have been left unread (they
+            # exist already, or were refused): the decode over them is then for the
+            # link alone, and counts toward the listing's cap (``_listing_work``).
+            work = (
+                self._listing_work()
+                if self._pass_fills_links
+                else self._diagnostics_collector.inside(self._listing_scope)
+            )
+            with work, self._walk_lock:
                 return self._record_once(member._member_id, capture)
         self._pass_link = (member, opener)
         return None

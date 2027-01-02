@@ -2292,7 +2292,12 @@ class BaseArchiveReader(ArchiveReader):
     # --- Measurement counters and source read hints -----------------------------------
 
     def _track_decompressed(
-        self, stream: BinaryIO, *, draw_budget: bool = True, listing: bool = True
+        self,
+        stream: BinaryIO,
+        *,
+        draw_budget: bool = True,
+        listing: bool = True,
+        shared: bool = False,
     ) -> BinaryIO:
         """Wrap ``stream`` to count decoded/output bytes when measurement is on, and to
         draw them from the reader's nest account (``_nest``).
@@ -2308,6 +2313,9 @@ class BaseArchiveReader(ArchiveReader):
         ``listing=False`` draws the nest account only, for an inner archive's member
         data (``ReaderContext.open_nested``), whose decode stages charge the listing
         already (``ListingDecodeCount``'s parent).
+        ``shared=True`` is for a stream that serves the caller and later listing work
+        in turn (a 7z extraction pass that reads link targets): what it decodes inside
+        a :meth:`_listing_work` block counts toward the listing's cap.
         """
         counter = self._decompressed_counter
         if counter is not None:
@@ -2317,7 +2325,8 @@ class BaseArchiveReader(ArchiveReader):
             # counts toward the listing's cap too.
             count = self._listing_decode if listing else None
             stream = self._budget_drawn(
-                stream, stage=count is not None and count.room() is not None
+                stream,
+                stage=count is not None and (shared or count.room() is not None),
             )
         return stream
 

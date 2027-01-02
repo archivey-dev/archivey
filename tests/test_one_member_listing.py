@@ -919,6 +919,19 @@ def test_7z_extraction_that_skips_the_files_keeps_the_listing_decode_cap(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_7z_extraction_counts_what_it_decodes_only_for_links(tmp_path: Path) -> None:
+    """Files that exist already are not read, so the decode over them is the
+    listing's; the files that an extraction reads are the caller's."""
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=1000))
+    with open_archive(_LINKS_SOLID, config=config) as reader:
+        reader.extract_all(tmp_path)
+    with open_archive(_LINKS_SOLID, config=config) as reader:
+        with pytest.raises(ResourceLimitError):
+            reader.extract_all(tmp_path, overwrite="skip")
+        with pytest.raises(ResourceLimitError):
+            reader.members()
+
+
 def test_7z_strict_extraction_refuses_an_unreadable_target_before_writing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
