@@ -102,7 +102,7 @@ Names that 0.8 deprecated:
 - Zoo archives decode in Rust with archivey-speedups 0.3.0 or later: reading a 1.5 MB
   LZW file went from 0.39 s to 0.014 s on one machine, and a 0.6 MB LZH file from
   0.064 s to 0.005 s. LHA and ARJ need that version too: with an older one they decode
-  in Python.
+  in Python. `[recommended]`, `[all]` and `[free-threaded]` now ask for it.
 - Opening and reading a small file (up to 64 KB) with `open()` takes about half the
   time: 39 µs instead of 94 in a ZIP, 54 instead of 90 in an uncompressed TAR.
 
