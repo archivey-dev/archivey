@@ -88,8 +88,8 @@ listing tells you about a file. The [sections below](#everyday-archives) have th
 | CPIO | Yes | No | No | None, except a sum in the crc variant | No |
 | ar | Yes | No | No | None | No |
 
-From a pipe, a ZIP's members have no type, mode, owner or comment until the last one has been read,
-its links have no target, and `extract_all()` is refused ([more](#reading-from-a-pipe)).
+From a pipe, a ZIP's members have no type, mode, owner, comment or link target until the last one
+has been read, and `extract_all()` is refused ([more](#reading-from-a-pipe)).
 
 "No" under "From a pipe" means that the source must be able to seek.
 `open_pipe(allow_temp_copy=True)` reads those formats too, from [a temporary
@@ -849,19 +849,22 @@ Some formats behave differently from a pipe:
 - **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
   lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
   pipe.
-- **ZIP** members are complete only after the loop. A Windows symlink then has its `link_target`,
-  unless its data is damaged. If it's encrypted, or compressed with something other than Deflate, it
-  may need you to read its data in the loop. So may a deflated one with
-  `ProcessIsolation.NATIVE_DECODERS` or `use_rapidgzip=ON`. A Unix symlink never gets one: its
-  target is the data the loop gave you. A name written with backslashes becomes one with `/` at that
-  point too. The index at the end must agree with what was read: one that leaves out, renames or
-  contradicts a member raises `CorruptionError` at the end of the loop, where a file is read by its
-  index. Of several passwords, the first that passes the member's quick check is used. A member
-  whose size comes after its data can't be read when it uses WinZip AES, PPMd, Shrink, Reduce or
-  Implode, or LZMA with no end marker. A compressed member of that kind is decompressed even when
-  you skip it, because only that shows where it really ends. When it's damaged, goes over a limit or
-  uses a method archivey can't read, the loop ends there with that error. `allow_temp_copy=True` has
-  none of these limits.
+- **ZIP** members are complete only after the loop. A symlink then has its `link_target`, unless its
+  data is damaged. If it's encrypted, or compressed with something other than Deflate, it may need
+  you to read its data in the loop. So may a deflated one with `ProcessIsolation.NATIVE_DECODERS` or
+  `use_rapidgzip=ON`. A Unix symlink's target must also be one line of up to 4096 bytes. Nothing
+  tells such a target from a small file, so archivey keeps the text of both until the end, up to a
+  quarter of `ListingLimits.max_metadata_bytes` (16 MiB by default). Past that, it drops the
+  longest, and if one of those was a symlink's target, the loop ends with `ResourceLimitError`.
+  Raise the limit, or set `read_link_targets=False` if you don't need the targets. A name written
+  with backslashes becomes one with `/` at that point too. The index at the end must agree with what
+  was read: one that leaves out, renames or contradicts a member raises `CorruptionError` at the end
+  of the loop, where a file is read by its index. Of several passwords, the first that passes the
+  member's quick check is used. A member whose size comes after its data can't be read when it uses
+  WinZip AES, PPMd, Shrink, Reduce or Implode, or LZMA with no end marker. A compressed member of
+  that kind is decompressed even when you skip it, because only that shows where it really ends.
+  When it's damaged, goes over a limit or uses a method archivey can't read, the loop ends there
+  with that error. `allow_temp_copy=True` has none of these limits.
 - **Compressed files** are decoded from what has arrived. bzip2 and bzip3 decode only whole blocks
   (about 900 kB, and 16 MiB by default), mozlz4 decodes only once the whole file has arrived, and
   `open_pipe` on a file of a few KiB waits for the pipe to close. Close the sending side when
