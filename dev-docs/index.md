@@ -26,7 +26,7 @@ site: everything under `docs/` is for users, and everything here is not.
 | [Investigations](investigations/README.md) | Finished evidence, listed by topic: measurements, library comparisons, crash hunts, upstream reports, and the designs kept for later |
 | [Discussions](discussions/) | Design questions written for circulation. Includes [specs → handbook + tests](discussions/2026-09-specs-to-handbook-and-tests.md) (decided, and done in December 2026) |
 | [Ideas](IDEAS.md) | Public ideas page: what we are thinking about, with a status per idea and the ones that make a good first contribution. Committed work is the open OpenSpec changes under `openspec/changes/` |
-| [History](history/index.md) | Superseded prose (SPEC / ARCHITECTURE / COMPARISON / ASYNC / the pre-0.2.0 PLAN) |
+| [History](history/index.md) | Superseded prose (SPEC / ARCHITECTURE / COMPARISON / ASYNC / the pre-0.2.0 PLAN), and [what left the tree](history/records.md) |
 
 **Maintainer reading surface:** pair workflow + handbook pages above.
 Their Guarantees, the promises in `docs/` and the tests are the contract.
