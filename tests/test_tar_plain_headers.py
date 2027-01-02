@@ -89,7 +89,8 @@ def _outcome(
         _listing(path, config),
         _listing(io.BytesIO(data), config),
         _listing(io.BytesIO(data), config, streaming=True),
-        _listing(io.BytesIO(gzip.compress(data, 1)), config),
+        # The gzip header holds the time, and a listing of data that is no TAR shows it.
+        _listing(io.BytesIO(gzip.compress(data, 1, mtime=0)), config),
     ]
 
 
