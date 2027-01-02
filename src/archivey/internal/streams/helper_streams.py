@@ -105,6 +105,10 @@ class PrefixedStream(ReadOnlyIOStream):
             self._read_rest = read
             return read(n) or b""
 
+    def decoder_layers_below(self) -> tuple[Any]:
+        """``data``, for ``retire_decoder_children``."""
+        return (self._data,)
+
     @override
     def close(self) -> None:
         if self.closed:

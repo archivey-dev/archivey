@@ -13,6 +13,7 @@ from archivey import (
     ArchiveyError,
     ArchiveyUsageError,
     open_archive,
+    open_pipe,
 )
 from tests.conftest import CPYTHON
 from tests.extract_util import open_and_extract
@@ -404,7 +405,7 @@ def test_a_second_forward_verify_names_an_interrupted_first_verify() -> None:
 def test_read_zero_after_a_consuming_verify_still_refuses() -> None:
     """S79-C2 (review K3): the read(0) no-op does not skip the refusal of a stream
     that a forward-only verify() consumed."""
-    from archivey import ArchiveyUsageError, open_archive
+    from archivey import ArchiveyUsageError
 
     data = io.BytesIO()
     import tarfile
@@ -414,7 +415,7 @@ def test_read_zero_after_a_consuming_verify_still_refuses() -> None:
         info.size = len(b"payload")
         writer.addfile(info, io.BytesIO(b"payload"))
     data.seek(0)
-    with open_archive(data, pipe=True) as reader:
+    with open_pipe(data) as reader:
         streams = reader.stream_members()
         try:
             _, stream = next(streams)

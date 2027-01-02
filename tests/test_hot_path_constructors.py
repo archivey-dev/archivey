@@ -1,6 +1,6 @@
 """Field order of the dataclasses a listing builds positionally, once per member.
 
-``parse_header_block`` builds :class:`HeaderBlock`, ``ZipReader._to_member`` builds
+``parse_header_block`` builds :class:`HeaderBlock`, ``ZipMembers.from_entry`` builds
 :class:`_ZipLocator`, and ``_plain_member`` builds that one and the first fields of
 :class:`ArchiveMember`, with positional arguments, which are cheaper than keywords on
 this hot path. A field moved or added in the class would shift every value after it with
@@ -14,7 +14,7 @@ from dataclasses import fields
 
 from archivey import ArchiveMember
 from archivey.internal.backends.tar.parser import HeaderBlock
-from archivey.internal.backends.zip.reader import _ZipLocator
+from archivey.internal.backends.zip.members import _ZipLocator
 
 
 def test_header_block_field_order() -> None:

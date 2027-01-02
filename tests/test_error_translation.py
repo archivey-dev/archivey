@@ -41,6 +41,7 @@ from archivey.types import (
 )
 from tests.conftest import assert_raised_again, requires, requires_binary, requires_for
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.streams_util import open_archive_or_pipe
 
 
 class _RawDecodeError(Exception):
@@ -613,7 +614,9 @@ def test_a_source_closed_before_the_open_is_a_usage_error(opener: str) -> None:
         if opener == "stream":
             open_stream(source)
         else:
-            open_archive(source, streaming=opener == "streaming", pipe=opener == "pipe")
+            open_archive_or_pipe(
+                source, streaming=opener == "streaming", pipe=opener == "pipe"
+            )
 
 
 def _closed(stream: BinaryIO) -> BinaryIO:
@@ -709,6 +712,7 @@ def test_a_zstd_window_that_does_not_fit_in_memory_is_a_memory_error() -> None:
     code = """
 import io, resource
 from archivey import open_stream
+from tests.streams_util import open_archive_or_pipe
 # Loads the library before the limit, under which its import could fail.
 open_stream(io.BytesIO(bytes.fromhex("28b52ffd200109000058")), format="zst").read()
 # One raw block, in a frame that declares a 2 GiB window.

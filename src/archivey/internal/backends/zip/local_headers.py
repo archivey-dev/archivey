@@ -21,7 +21,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
 from archivey.internal.backends.zip.local_walk import (
     DataDescriptor,
     LocalEntry,
@@ -32,11 +32,14 @@ from archivey.internal.backends.zip.parser import (
     CentralEntry,
     EndRecord,
     LocalHeader,
+    ReadAt,
     _local_sizes,
+    read_local_header,
 )
+from archivey.internal.streams.callers_source import from_source_callback
 
 if TYPE_CHECKING:
-    from archivey.internal.backends.zip.reader import _ZipLocator
+    from archivey.internal.backends.zip.members import _ZipLocator
 
 
 def _local_crc_stands_in(
@@ -321,4 +324,30 @@ def _central_from_local(entry: LocalEntry) -> CentralEntry:
         name=header.name,
         extra=header.extra,
         comment=b"",
+    )
+
+
+def local_header_or_none(
+    read_at: ReadAt, offset: int, cd_start: int
+) -> LocalHeader | None:
+    """The local header at ``offset``, or ``None`` when no whole one is there. Every
+    local header comes before the directory, at ``cd_start``."""
+    if not 0 <= offset < cd_start:
+        return None
+    try:
+        return read_local_header(read_at, offset)
+    except CorruptionError as exc:
+        if from_source_callback(exc):
+            raise
+        return None
+
+
+def _max_members_error(
+    max_members: int, counted: str = "ZIP central directory holds"
+) -> ResourceLimitError:
+    """``counted`` names what crossed the limit: the directory, or the local headers a
+    walk over them met."""
+    return ResourceLimitError(
+        f"Listing limit reached: max_members={max_members} ({counted} more than "
+        f"{max_members} entries)"
     )
