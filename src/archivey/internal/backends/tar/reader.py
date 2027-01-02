@@ -80,6 +80,7 @@ from archivey.cost import (
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     ReadError,
     TruncatedError,
@@ -578,6 +579,14 @@ def _other_fields_sentence(others: list[bytes]) -> str:
 
 # Chunk for a skip decoded through: one chunk of extra memory, whatever the skip.
 _SKIP_READ = 64 * 1024
+
+
+def _sparse_position_lost() -> ArchiveyUsageError:
+    """What a sparse member read forward only raises when an interrupt lost bytes."""
+    return ArchiveyUsageError(
+        "Cannot read on in this member stream: an interrupt stopped a read part way, "
+        "and the bytes that read took cannot be read again. Open the archive again."
+    )
 
 
 class _DecodeThroughSkips(ReadOnlyIOStream):
@@ -2535,6 +2544,7 @@ class TarReader(BaseArchiveReader):
                 span.size,
                 draw_hole=self._hole_drawer(),
                 raise_now=from_callers_source,
+                position_lost=_sparse_position_lost,
             )
         # A streaming reader has no LockedStream over its member data: it never
         # runs with the flag, and its pass refuses to move on beside a read of its

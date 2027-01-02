@@ -87,6 +87,7 @@ from archivey.internal.streams.streamtools import (
     binaryio,
     kept,
     slice as slice_stream,
+    sparse as sparse_stream,
 )
 from archivey.types import Verification
 from tests.conftest import requires, requires_binary, requires_for
@@ -1122,6 +1123,135 @@ def test_an_interrupt_on_any_line_of_a_layer_above_the_decoder(layer: str) -> No
                     wrong.append(f"line {line}: wrong bytes after a seek to 0")
         assert line > 5, "the call never ran the module"
     assert not wrong, wrong
+
+
+def _sparse_tar(data: bytes) -> tuple[bytes, bytes]:
+    """A TAR with one GNU sparse member that stores ``data`` in two chunks, and the
+    member's bytes: a hole, a chunk, a hole, a chunk, a hole."""
+    from tests.test_audit_tar_streams import _sparse_member
+
+    half, hole = len(data) // 2, 4096
+    second = hole + half + hole
+    raw = _sparse_member(
+        "gnu-old", [(hole, half), (second, half)], second + half + hole, data
+    )
+    zeros = bytes(hole)
+    return raw + bytes(1024), zeros + data[:half] + zeros + data[half:] + zeros
+
+
+@contextmanager
+def _only_member(raw: bytes, how: str) -> Iterator[BinaryIO]:
+    if how == "open()":
+        with (
+            open_archive(
+                io.BytesIO(raw), seekable_members=True, config=_NO_ACCELERATOR
+            ) as reader,
+            reader.open(reader.members()[0]) as stream,
+        ):
+            yield stream
+        return
+    with _open_pass(raw, pipe=how == "pipe") as pass_:
+        for _, stream in pass_.stream_members():
+            assert stream is not None
+            yield stream
+            return
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("how", ["pipe", "streaming", "open()"])
+def test_an_interrupt_while_a_sparse_tar_member_is_read(how: str) -> None:
+    """After an interrupt on any line of the sparse stream, the next reads return the
+    member's bytes from ``tell()`` on, or raise the ``ArchiveyUsageError`` that says to
+    open the archive again. Never a plain ``ValueError``, a damage error, or the bytes
+    of another place. A stream that seeks always reads on."""
+    raw, expected = _sparse_tar(_LAYER_DATA[:8192])
+    calls: list[Callable[[BinaryIO], object]] = [
+        lambda s: [s.read(3_000) for _ in range(7)],
+        lambda s: s.read(),
+    ]
+    if how == "open()":
+        calls.append(lambda s: (s.seek(6_000), s.read(9), s.seek(14_000), s.read(9)))
+        calls.append(lambda s: (s.seek(14_000), s.read(9), s.seek(6_000), s.read(9)))
+    wrong: list[str] = []
+    for call in calls:
+        for line in range(1, 100_000):
+            with _only_member(raw, how) as stream:
+                assert stream.read(1) == b"\0"  # The first read opens the stream.
+                interrupted = False
+                with _interrupt_in(sparse_stream, line) as ran:
+                    try:
+                        call(stream)
+                    except _Interrupt:
+                        interrupted = True
+                if ran[0] < line:
+                    break
+                if not interrupted:
+                    continue
+                problem = _problem_reading_on(stream, expected)
+                if problem == "refused" and how != "open()":
+                    continue
+                if problem is not None:
+                    wrong.append(f"line {line}: {problem}")
+        assert line > 5, "the call never ran the module"
+    assert not wrong, wrong
+
+
+def _problem_reading_on(stream: BinaryIO, expected: bytes) -> str | None:
+    """What is wrong with the sized reads of ``stream`` from ``tell()`` to its end:
+    ``"refused"`` for the refusal that says to open the archive again."""
+    try:
+        at = stream.tell()
+        while piece := stream.read(700):
+            if piece != expected[at : at + len(piece)]:
+                return f"wrong bytes at {at}"
+            at += len(piece)
+    except ArchiveyUsageError as e:
+        return "refused" if "Open the archive again" in str(e) else str(e)
+    except Exception as e:  # noqa: BLE001 - reported by the caller
+        return f"{type(e).__name__}: {e}"
+    return None if at == len(expected) else f"ended at {at}"
+
+
+class _FailsOnceFrom(io.RawIOBase):
+    """A source that seeks, whose first read from ``at`` on raises once and takes
+    nothing."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__()
+        self._inner = io.BytesIO(data)
+        self._at: int | None = at
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        return self._inner.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._inner.tell()
+
+    def readinto(self, b: Any, /) -> int:
+        if self._at is not None and self.tell() >= self._at:
+            self._at = None
+            raise OSError("transient")
+        return self._inner.readinto(b)
+
+
+def test_a_streamed_sparse_tar_member_reads_on_after_a_source_error() -> None:
+    """A source that can seek is read again after an error, by a streaming pass too:
+    a sparse member goes on where it was, as an ordinary member does."""
+    raw, expected = _sparse_tar(random.Random(5).randbytes(600_000))
+    source = cast("BinaryIO", _FailsOnceFrom(raw, 400_000))
+    with open_archive(source, streaming=True, config=_NO_ACCELERATOR) as reader:
+        for _, stream in reader.stream_members():
+            assert stream is not None
+            with pytest.raises(OSError, match="transient"):
+                stream.read()
+            assert stream.tell() == 0
+            assert stream.read() == expected
 
 
 @_in_its_own_thread
