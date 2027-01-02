@@ -1,11 +1,6 @@
 """LZ4's native decoder objects: ``lz4.frame``'s frame decompressor, or
 ``lz4.block``'s block function, from one function, which
-:meth:`archivey.formats.CodecCall.native` calls in process or in a decoder child
-(``Lz4Handler.native`` names it).
-
-It imports ``lz4`` and nothing else, no ``archivey`` module included: a decoder child
-loads this file by path (``decoder_worker._load_native``), and importing any
-``archivey`` module would import the whole package into every child.
+:meth:`archivey.formats.CodecCall.native` calls (``Lz4Handler.native`` names it).
 """
 
 from __future__ import annotations

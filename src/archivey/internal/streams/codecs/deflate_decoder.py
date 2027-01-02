@@ -22,7 +22,6 @@ from archivey.internal.streams.codecs.deflate_resume import (
     DeflateResume,
     DeflateResumeDecoder,
 )
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
     DecodeOut,
@@ -203,9 +202,8 @@ class _KeepsOutputBeforeErrors(BaseDecoder):
     unbounded step one byte per call could cost millions of calls; such a step drops the
     copy. Only a zlib error is replayed; any other error, ``MemoryError`` included,
     raises at once. A source that can seek is decoded again instead, so it never takes a
-    copy. A decompressor in a decoder child has no ``copy()``, and keeps the stream's
-    behaviour; so does every decompressor where a copy leaks (``ZLIB_COPY_LEAKS``:
-    PyPy).
+    copy. Where a copy leaks (``ZLIB_COPY_LEAKS``: PyPy), none is taken, and the
+    stream's own behaviour stays.
     """
 
     _decomp: Any
@@ -222,8 +220,8 @@ class _KeepsOutputBeforeErrors(BaseDecoder):
     @override
     def keep_output_before_errors(self) -> None:
         # Not where ``copy()`` leaks (``ZLIB_COPY_LEAKS``: PyPy); the stream then
-        # loses at most the call that failed, as with a decoder in a child.
-        self._keep = hasattr(self._decomp, "copy") and not ZLIB_COPY_LEAKS
+        # loses at most the call that failed.
+        self._keep = not ZLIB_COPY_LEAKS
 
     def _raise_pending(self) -> None:
         if self._raise_next is not None:
@@ -304,15 +302,13 @@ class ZlibDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
         *,
         index: bool = False,
         start: SeekPoint | None = None,
-        natives: Natives = IN_PROCESS,
     ) -> None:
         self._wbits = wbits
         self._index = index
-        self._natives = natives
         if start is not None and isinstance(start.state, ZlibSnapshot):
             self._decomp = start.state.resume()
         else:
-            self._decomp = natives.zlib_decompressobj(wbits)
+            self._decomp = zlib.decompressobj(wbits)
         self._label = _zlib_label(wbits)
         self._error = partial(zlib_error, label=self._label)
         # Source offset just past every byte fed, and output offset just past every
@@ -332,11 +328,8 @@ class ZlibDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
                 self,
                 corruption=self._error,
                 truncated=truncated_message(self._label),
-                natives=self._natives,
             )
-        return ZlibDecoder(
-            self._wbits, index=self._index, start=point, natives=self._natives
-        )
+        return ZlibDecoder(self._wbits, index=self._index, start=point)
 
     @override
     def close(self) -> None:
@@ -415,9 +408,8 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
     is a seek point, recorded when the decode reaches it, and :meth:`build_index` walks
     a BGZF or mgzip file's members without decoding (:mod:`.bgzf_index`). Inside a
     member, a :class:`ZlibSnapshot` is a seek point about every
-    :data:`SNAPSHOT_SPACING` of output, at the start of a feed (in process only: a
-    decompressor in a decoder child has no ``copy()``). ``start`` is the point this
-    decoder resumes from.
+    :data:`SNAPSHOT_SPACING` of output, at the start of a feed. ``start`` is the point
+    this decoder resumes from.
     """
 
     # The BGZF walk reads the whole file (the mgzip walk jumps, but runs only after the
@@ -430,9 +422,7 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
         index: bool = False,
         collector: DiagnosticCollector | None = None,
         start: SeekPoint | None = None,
-        natives: Natives = IN_PROCESS,
     ) -> None:
-        self._natives = natives
         self._index = index
         self._collector = collector
         # Source offset just past every byte fed, and output offset just past every
@@ -455,7 +445,7 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
             self._member = start.state.member or self._member
             self._decomp = start.state.resume()
         else:
-            self._decomp = natives.zlib_decompressobj(GZIP_WBITS)
+            self._decomp = zlib.decompressobj(GZIP_WBITS)
         # Snapshot seek points (ZlibSnapshot): only on declared seek demand, and only
         # where ``copy()`` exists. The output offset of the last one, or of the start.
         self._snapshots = (
@@ -478,14 +468,12 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
                 self,
                 corruption=gzip_error,
                 truncated=truncated_message("gzip"),
-                natives=self._natives,
                 compressed_offset=point.compressed_offset,
             )
         return GzipDecoder(
             index=self._index,
             collector=self._collector,
             start=point,
-            natives=self._natives,
         )
 
     def _arm_trailing_junk(self, data: bytes) -> None:
@@ -514,7 +502,7 @@ class GzipDecoder(_PlacedSnapshots, _KeepsOutputBeforeErrors):
             return b""
         if data.startswith(GZIP_MAGIC):
             release_decoder(self._decomp)
-            self._decomp = self._natives.zlib_decompressobj(GZIP_WBITS)
+            self._decomp = zlib.decompressobj(GZIP_WBITS)
             self._between_members = False
             self._retained = b""
             return data
@@ -715,7 +703,6 @@ def ZlibDecompressorStream(
     refuse_input_after_end: bool = False,
     index: bool = False,
     file_index: bool = True,
-    natives: Natives = IN_PROCESS,
     source_origin: int = 0,
 ) -> DecompressorStream:
     """Inflate a raw-deflate or zlib-wrapped stream.
@@ -725,9 +712,7 @@ def ZlibDecompressorStream(
     """
     return DecompressorStream(
         path,
-        make_decoder=lambda point, _i: ZlibDecoder(
-            wbits, index=index, start=point, natives=natives
-        ),
+        make_decoder=lambda point, _i: ZlibDecoder(wbits, index=index, start=point),
         collector=collector,
         codec_name=_zlib_label(wbits),
         report_trailing_data=report_trailing_data,
@@ -744,7 +729,6 @@ def GzipDecompressorStream(
     report_trailing_data: bool = False,
     index: bool = False,
     file_index: bool = True,
-    natives: Natives = IN_PROCESS,
     source_origin: int = 0,
 ) -> DecompressorStream:
     """Inflate a gzip stream with multi-member chaining.
@@ -755,7 +739,7 @@ def GzipDecompressorStream(
     return DecompressorStream(
         path,
         make_decoder=lambda point, _i: GzipDecoder(
-            index=index, collector=collector, start=point, natives=natives
+            index=index, collector=collector, start=point
         ),
         collector=collector,
         codec_name="gzip",

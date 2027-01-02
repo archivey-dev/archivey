@@ -15,11 +15,11 @@ Two measures answer it:
   likely holds, which brings the next major collection forward, as PyPy's own
   ``LZMACompressor`` does. The decoders that report are the ones whose library keeps a
   buffer of a MiB or more where PyPy cannot see it: liblzma, libzstd, libbz2 and
-  brotli (``codecs/isolated.py``). zlib does not: PyPy accounts for its ``z_stream``
+  brotli (``codecs/natives.py``). zlib does not: PyPy accounts for its ``z_stream``
   itself. inflate64's window is 64 KiB, and lz4 is not used under PyPy.
 - :func:`end_lzma_decoder`: an estimate cannot see a dictionary that only the stream
   declares (up to 4 GiB with no cap), so a decoder's ``close`` ends its liblzma
-  decoders at once (``release_decoder_children``) and cancels the pressure they
+  decoders at once (``release_decoders``) and cancels the pressure they
   reported. No other library offers that: bz2, zstd and brotli have no way to free
   their state but dropping the object.
 

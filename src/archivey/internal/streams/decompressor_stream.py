@@ -197,7 +197,7 @@ def truncated_message(label: str) -> str:
 
 
 class _Inflater(Protocol):
-    """``zlib.decompressobj()``'s surface, in this process or a child."""
+    """``zlib.decompressobj()``'s surface."""
 
     def decompress(self, data: bytes, max_length: int = ..., /) -> bytes: ...
 
@@ -288,7 +288,7 @@ def _is_data_verdict(exc: Exception) -> bool:
     """Whether a decoder's exception is about the bytes it was fed.
 
     Not a verdict: an ``OSError`` (the caller's source), a ``MemoryError``, an error
-    marked by ``child_process.mark_no_verdict`` (a decoder child ended from outside,
+    marked by ``child_process.mark_no_verdict`` (rapidgzip's child ended from outside,
     most often by the out-of-memory killer, or one that could not start), a
     ``ReadError`` that is not a ``CorruptionError``, and any exception the caller's
     source or ``on_source_read`` raised (:func:`from_callers_source`,
@@ -486,11 +486,10 @@ class Decoder(Protocol):
     def close(self) -> None:
         """Release decoder-owned native resources deterministically.
 
-        A decoder whose native object lives in a child process gives the process
-        back here, so it can serve the next decoder without waiting for GC. A
-        decoder holding a native worker whose lifetime is unsafe under GC (PPMd)
-        uses this to reach a clean state before it is dropped. Idempotent; never
-        raises.
+        A decoder that holds objects with a ``close`` of their own (a package codec's)
+        closes them here. A decoder holding a native worker whose lifetime is unsafe
+        under GC (PPMd) uses this to reach a clean state before it is dropped.
+        Idempotent; never raises.
         """
         ...
 
@@ -619,11 +618,10 @@ class BaseDecoder:
         return False
 
     def close(self) -> None:
-        """Give back the decoder processes this decoder holds (see
-        :meth:`Decoder.close`); overridden by PPMd. A subclass that knows it holds no
-        child and no other native object to end may skip this walk, as an in-process
-        ``ZlibDecoder`` does; one that adds a duty here must check those overrides."""
-        release_decoder_children(self)
+        """End the native objects this decoder holds (see :meth:`Decoder.close`);
+        overridden by PPMd. A subclass that knows it holds none to end may skip this
+        walk, as ``ZlibDecoder`` does; one that adds a duty here must check those overrides."""
+        release_decoders(self)
 
     def keep_output_before_errors(self) -> None:
         """The source cannot be read again (a pipe): a decoder that can snapshot its
@@ -1367,7 +1365,7 @@ class DecompressorStream(ReadOnlyIOStream):
             # Each release is tried on its own: a decoder whose close fails still
             # leaves the source to close.
             try:
-                # A decoder already made gives back what it holds (a child process).
+                # A decoder already made gives back what it holds.
                 decoder = self.__dict__.get("_decoder")
                 if decoder is not None:
                     decoder.close()
@@ -1870,8 +1868,8 @@ class DecompressorStream(ReadOnlyIOStream):
         )
 
     def release_failed_decoder(self) -> None:
-        """Give back what the decoder that raised holds (its buffers, its native
-        object or child process), keeping the seek-point table.
+        """Give back what the decoder that raised holds (its buffers and its native
+        object), keeping the seek-point table.
 
         Only after a decode raised a verdict on the data (``_spent``): nothing feeds
         that decoder again, since every read after it raises the kept error until a
@@ -2010,8 +2008,8 @@ class DecompressorStream(ReadOnlyIOStream):
         self._compressed_read = point.compressed_offset
         self._feed_origin = point.compressed_offset
         # Dispose the outgoing decoder deterministically before dropping it: a PPMd
-        # decoder retires its child process on close(), which __del__/GC timing would
-        # delay (no-op for most other codecs). recreate() builds a fresh decoder from
+        # decoder stops its worker on close(), which __del__/GC timing would delay
+        # (no-op for most other codecs). recreate() builds a fresh decoder from
         # the config, not from the old native state, so closing first is safe.
         old_decoder = self._decoder
         old_decoder.close()
@@ -2142,7 +2140,7 @@ class DecompressorStream(ReadOnlyIOStream):
         ``MemoryError`` can lose output too. Then a source that can seek gets a restart
         at the next read, from the seek point nearest to the position. Any other source
         has given its bytes away, so every later read raises
-        :class:`ArchiveyUsageError`, as the decoder processes do
+        :class:`ArchiveyUsageError`, as rapidgzip's child process does
         (``dev-docs/topics/process-isolation.md``); that includes an interrupted feed
         read, since nothing tells whether it came before or after the source gave its
         bytes.
@@ -2555,7 +2553,7 @@ class DecompressorStream(ReadOnlyIOStream):
         decoding the prefix: this stream cannot tell the two apart.
 
         Only a verdict on the data counts (:func:`_is_data_verdict`). An ``OSError``
-        from the source, a ``MemoryError``, a decoder child ended from outside (most
+        from the source, a ``MemoryError``, rapidgzip's child ended from outside (most
         often by the out-of-memory killer) or one that could not start, and a
         ``ReadError`` that is not a ``CorruptionError`` say nothing about the index,
         and keep the path every other error takes. A ``DecoderLimits`` refusal of a
@@ -2997,8 +2995,8 @@ class DecompressorStream(ReadOnlyIOStream):
 
     @override
     def close(self) -> None:
-        # Close the decoder before dropping references, so a decoder-owned child
-        # process (PPMd) is released now rather than at GC.
+        # Close the decoder before dropping references, so what it holds (PPMd's
+        # worker) is released now rather than at GC.
         if self.closed:
             return
         if self._ahead is not None:
@@ -3457,38 +3455,37 @@ _CODECS_PACKAGE = "archivey.internal.streams.codecs."
 
 
 def release_decoder(decoder: object) -> None:
-    """Give back the child process ``decoder`` holds now, and end it now when it is an
-    in-process liblzma decoder (``native_memory.end_lzma_decoder``).
+    """Close ``decoder`` now when it asks for that (``closes_on_release``:
+    ``codec_adapter.LeasedDecompressor``), and end it now when it is a liblzma decoder
+    (``native_memory.end_lzma_decoder``).
 
     For a native decoder, or a codec-layer wrapper of one, that its owner is done with
-    while it goes on: CPython frees a dropped child proxy at once and its finalizer
-    gives the child back then, but PyPy frees it at a later collection, and the child
-    stays leased until that runs. A wrapper (the lz4 picker, the clamped Alone header)
-    is looked through as :func:`release_decoder_children` does.
+    while it goes on: CPython frees a dropped decoder at once, but PyPy only at a later
+    collection. A wrapper (the lz4 picker, the clamped Alone header)
+    is looked through as :func:`release_decoders` does.
     """
-    if getattr(type(decoder), "holds_decoder_child", False):
+    if getattr(type(decoder), "closes_on_release", False):
         cast(Any, decoder).close()
     elif type(decoder) is lzma.LZMADecompressor:
         end_lzma_decoder(decoder)
     elif type(decoder).__module__.startswith(_CODECS_PACKAGE):
-        release_decoder_children(decoder)
+        release_decoders(decoder)
 
 
-def release_decoder_children(holder: object, depth: int = 3) -> None:
-    """Give back every decoder process ``holder`` holds now, not when GC frees it.
+def release_decoders(holder: object, depth: int = 3) -> None:
+    """Release every native decoder ``holder`` holds now, not when GC frees it.
 
     A decoder keeps its native object in an attribute, sometimes inside a small helper
     of its own (the xz and lzip state, the clamped Alone header, the lz4 picker), so
-    this looks through the attributes of codec-layer helpers a few levels down for a
-    child stand-in (``holds_decoder_child``, ``native_codec.ChildNative``). An archive
-    reader can sit in a reference cycle, and without this its decoders' child processes
-    would stay leased until the cycle collector ran. It also ends the in-process liblzma
-    decoders it finds, and lets go of the ``bz2`` ones, which nothing can end, by
-    setting the attribute that holds them to ``None``. Both matter on PyPy only
-    (``native_memory``). So ``holder`` must not decode after this.
+    this looks through the attributes of codec-layer helpers a few levels down for one
+    to close (``closes_on_release``). An archive reader can sit in a reference cycle,
+    and without this a package codec's objects would stay open until the cycle collector
+    ran. It also ends the liblzma decoders it finds, and lets go of the ``bz2`` ones,
+    which nothing can end, by setting the attribute that holds them to ``None``. Both
+    matter on PyPy only (``native_memory``). So ``holder`` must not decode after this.
     """
     for name, value in list(getattr(holder, "__dict__", {}).items()):
-        if getattr(type(value), "holds_decoder_child", False):
+        if getattr(type(value), "closes_on_release", False):
             value.close()
         elif type(value) is lzma.LZMADecompressor:
             end_lzma_decoder(value)
@@ -3499,4 +3496,4 @@ def release_decoder_children(holder: object, depth: int = 3) -> None:
             and type(value).__module__.startswith(_CODECS_PACKAGE)
             and not isinstance(value, io.IOBase)
         ):
-            release_decoder_children(value, depth - 1)
+            release_decoders(value, depth - 1)

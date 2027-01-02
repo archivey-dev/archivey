@@ -14,7 +14,6 @@ import lzma
 import os
 import struct
 import zlib
-from dataclasses import replace
 
 import pytest
 from archivey_package_formats import PBZX
@@ -30,7 +29,7 @@ from archivey import (
     open_archive,
     open_stream,
 )
-from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.config import DecoderLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
@@ -284,10 +283,7 @@ _X86 = [{"id": lzma.FILTER_X86}, {"id": lzma.FILTER_LZMA2}]
 _NO_BCJ = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.BCJ}))
 
 
-@pytest.mark.parametrize("isolation", list(ProcessIsolation))
-def test_a_filter_the_policy_excludes_does_not_run_in_a_chunk(
-    isolation: ProcessIsolation,
-) -> None:
+def test_a_filter_the_policy_excludes_does_not_run_in_a_chunk() -> None:
     """An xz chunk whose block declares x86 BCJ is refused under
     ``FormatPolicy(exclude={BCJ})``, as the same stream in a ``.xz`` file is; the chunk
     before it, with no such filter, reads."""
@@ -295,8 +291,7 @@ def test_a_filter_the_policy_excludes_does_not_run_in_a_chunk(
     blob = _header()
     blob += _chunk(len(plain), lzma.compress(plain))
     blob += _chunk(len(filtered), _xz(filtered, _X86))
-    config = replace(_NO_BCJ, process_isolation=isolation)
-    with open_stream(io.BytesIO(blob), config=config) as stream:
+    with open_stream(io.BytesIO(blob), config=_NO_BCJ) as stream:
         assert stream.read(len(plain)) == plain
         with pytest.raises(UnsupportedFeatureError, match=r"BCJ.*0x04"):
             stream.read(1)

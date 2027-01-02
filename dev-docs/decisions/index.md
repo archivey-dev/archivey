@@ -37,6 +37,7 @@ not fully recovered yet.
 | [0021](0021-native-tar-reader.md) | Native TAR reader; stdlib `tarfile` leaves the library | recorded |
 | [0022](0022-ppmd-always-in-a-child-process.md) | Every PPMd member decodes in a child process | superseded by 0023 |
 | [0023](0023-pyppmd-in-process-from-1-3-3.md) | pyppmd decodes in the caller's process, from version 1.3.3 | recorded |
+| [0024](0024-bzip3-in-process-no-decoder-child.md) | bzip3 decodes in the caller's process, and no decoder child but rapidgzip's | recorded |
 
 Related long-form material (not ADRs):
 

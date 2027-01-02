@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, cast, overload
 
-from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
+from archivey.config import ArchiveyConfig, DecoderLimits
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
@@ -88,7 +88,6 @@ from archivey.internal.streams.codecs.framed_decoder import (
     offset0_start,
     weigh_plugin_block_state,
 )
-from archivey.internal.streams.codecs.isolated import IN_PROCESS
 from archivey.internal.streams.codecs.registry import (
     add_alternative_codec,
     add_stream_codec,
@@ -704,16 +703,15 @@ def apply_stored_metadata(
 class LeasedDecompressor:
     """A plugin codec's decompressor, and the lease of the packages its handler took
     for it. It passes every attribute through to the decompressor. Its
-    ``close()`` gives back any decoder child those packages run in (archivey-speedups
-    runs in this process, and has none), and the stream calls it when it releases its
-    decoder (``release_decoder``, ``release_decoder_children`` in
-    decompressor_stream.py look for ``holds_decoder_child``). The lease belongs to this
+    ``close()`` closes the objects those packages gave it, and the stream calls it when
+    it releases its decoder (``release_decoder``, ``release_decoders`` in
+    decompressor_stream.py look for ``closes_on_release``). The lease belongs to this
     object, so two decompressors that compare equal, or one that cannot be hashed, each
     give back their own."""
 
     __slots__ = ("_lease", "_plugin", "block_starts")
 
-    holds_decoder_child = True
+    closes_on_release = True
 
     def __init__(self, plugin: Decompressor, lease: KernelLease) -> None:
         self._plugin = plugin
@@ -760,9 +758,8 @@ class LeasedDecompressor:
         return getattr(self._plugin, name)
 
     def close(self) -> None:
-        """Release the plugin's decompressor as the stream releases its own (a child
-        it holds, an in-process liblzma decoder), then give back the decoder children
-        of the speedups the handler took."""
+        """Release the plugin's decompressor as the stream releases its own (a
+        liblzma decoder), then close the native objects the handler took."""
         try:
             release_decoder(self._plugin)
         finally:
@@ -787,7 +784,6 @@ def _native_target(handler_class: type[CodecHandler]) -> NativeTarget | None:
         if path is None
         else NativeTarget(
             path,
-            handler_class.native_isolation,
             frozenset(handler_class.native_errors),
             tuple(handler_class.speedups),
         )
@@ -819,7 +815,6 @@ class HandlerCalls:
         self._policy = CallSpeedups(
             config.excluded_libraries,
             usage=config.usage,
-            isolation=config.process_isolation.name,
             native=_native_target(type(handler)),
             label=label,
             excluded_methods=config.excluded_methods,
@@ -964,7 +959,6 @@ def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompres
     speedups = speedups_of(call)
     return speedups.lease.track(XzStreamDecompressor)(
         call.limits,
-        IN_PROCESS,
         speedups.usage,
         xz_filters_off(speedups.excluded_methods),
         None
@@ -1063,7 +1057,6 @@ def probe_context(
     source_length: int | None,
     read_at: ProbeReadAt | None,
     charge_decode: ProbeChargeDecode | None,
-    isolation: ProcessIsolation,
     decoder_limits: DecoderLimits,
     excluded: LibrariesOff,
 ) -> ProbeContext:
@@ -1093,7 +1086,6 @@ def probe_context(
                 window = codec._decodes_sample(
                     prefix,
                     source_length=source_length,
-                    isolation=isolation,
                     decoder_limits=decoder_limits,
                     excluded=excluded,
                 )
@@ -1115,7 +1107,6 @@ def probe_context(
             read_at=read_at,
             read_available=available,
             charge_decode=charge_decode,
-            isolation=isolation,
             decoder_limits=decoder_limits,
             excluded=excluded,
         )
@@ -1132,7 +1123,6 @@ def _decodes_to(
     read_at: ProbeReadAt | None,
     read_available: Callable[[int, int], tuple[bytes, bool] | None] | None,
     charge_decode: ProbeChargeDecode | None,
-    isolation: ProcessIsolation,
     decoder_limits: DecoderLimits,
     excluded: LibrariesOff,
 ) -> bool | None:
@@ -1156,7 +1146,6 @@ def _decodes_to(
             return codec._decodes_probe_stream(
                 sample,
                 out_budget=end,
-                isolation=isolation,
                 decoder_limits=decoder_limits,
                 excluded=excluded,
             )
@@ -1174,7 +1163,6 @@ def _decodes_to(
     return codec._decodes_sample(
         data,
         sample_bytes=len(data),
-        isolation=isolation,
         decoder_limits=decoder_limits,
         excluded=excluded,
     )
@@ -1203,7 +1191,6 @@ def handler_content_probe(
         source_length: int | None = None,
         read_at: ProbeReadAt | None = None,
         charge_decode: ProbeChargeDecode | None = None,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
         excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> DetectionConfidence:
@@ -1222,7 +1209,6 @@ def handler_content_probe(
             source_length=source_length,
             read_at=read_at,
             charge_decode=charge_decode,
-            isolation=isolation,
             decoder_limits=decoder_limits,
             excluded=excluded,
         )
@@ -1410,10 +1396,6 @@ def _check_declaration(handler: type[CodecHandler]) -> None:
         raise ArchiveyUsageError(
             f"{name}.native_errors must be a tuple of exception class names"
         )
-    if handler.native_isolation not in ("known_crashes", "native_decoders"):
-        raise ArchiveyUsageError(
-            f"{name}.native_isolation must be 'known_crashes' or 'native_decoders'"
-        )
     head = handler.metadata_head
     if type(head) is not int or head < 0:
         raise ArchiveyUsageError(f"{name}.metadata_head must be a non-negative int")
@@ -1450,14 +1432,11 @@ class PackagedCodec(PluginCodec):
             handler = cast("type[CodecHandler]", files.load(entry.handler))
             _check_loaded_codec(entry, self.package, handler)
             if handler.native is not None:
-                own = files.origin(handler.native)
                 _NATIVE_TARGETS[handler] = NativeTarget(
                     handler.native,
-                    handler.native_isolation,
                     frozenset(handler.native_errors),
                     entry.speedups,
-                    own,
-                    None if own is None else files.load,
+                    files.load if files.owns(handler.native) else None,
                 )
         except (PluginRefusedError, ImportError) as exc:
             reason = (
@@ -1582,6 +1561,14 @@ class PackagedCodec(PluginCodec):
             if self.requirement is not None
             else None
         )
+        if (
+            library is not None
+            and not library.reason
+            and self.hint is not None
+            and self.hint.too_old is not None
+            and (old := self.hint.too_old())
+        ):
+            library = replace(library, reason=old)
         if self.entry is None:
             from archivey.internal.autoload import missing_package
 

@@ -1058,7 +1058,7 @@ class UdifImage:
         self, raw: bytes, method: CompressionAlgorithm | StreamFormat, decoded: int
     ) -> bytes:
         """``raw`` decoded with ``ReaderContext.decompress``, so the caller's decoder
-        limits, codec policy and process isolation apply; at most ``decoded + 1``
+        limits and codec policy apply; at most ``decoded + 1``
         bytes are pulled from it."""
         with self._context.decompress(io.BytesIO(raw), method) as stream:
             return read_one_past(stream, decoded)

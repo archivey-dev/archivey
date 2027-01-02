@@ -1,8 +1,8 @@
-"""The decoder worker script, as a file: what it may import, and how it starts.
+"""The rapidgzip worker script, as a file: what it may import, and how it starts.
 
-Every decoder child runs ``decoder_worker.py`` as a script (``python -P``), rapidgzip's
-included (it hands over to ``rapidgzip_worker.py``). The parent imports the same file
-for its constants. Neither may import ``archivey`` or a codec library at module level.
+Every rapidgzip child runs ``rapidgzip_worker.py`` as a script (``python -P``), and the
+parent imports the same file for its constants. It may not import ``archivey`` or
+rapidgzip at module level.
 """
 
 from __future__ import annotations
@@ -10,9 +10,10 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
-from pathlib import Path
 
-from archivey.internal.streams.codecs import decoder_child
+from archivey.internal.streams.codecs import rapidgzip_worker
+
+_WORKER = str(rapidgzip_worker.__file__)
 
 
 def _run(probe: str) -> str:
@@ -33,51 +34,30 @@ def _modules_added_by(code: str) -> set[str]:
         import sys
         before = set(sys.modules)
         {code}
-        new = sorted(set(sys.modules) - before - {{"w"}})
+        new = sorted(set(sys.modules) - before)
         print(",".join(new))
         """
     )
     return {m for m in _run(probe).split(",") if m}
 
 
-def test_loading_the_worker_imports_nothing_new() -> None:
-    """At module level the worker imports a few small standard-library modules and no
-    codec library or ``archivey``, so each child imports only its own codec. What those
-    modules pull in differs by build (free-threaded Python preloads less), so the
-    allowance is what importing them directly adds in the same interpreter."""
-    worker = str(decoder_child.WORKER)
+def test_loading_the_worker_imports_no_archivey() -> None:
+    """At module level the worker imports a few small standard-library modules. An
+    ``archivey`` import there loads the whole library into every child, which ran
+    unnoticed because the child's interpreter can import it. What those modules pull in
+    differs by build (free-threaded Python preloads less), so the allowance is what
+    importing them directly adds in the same interpreter."""
     new = _modules_added_by(
         "import importlib.util; "
-        f"spec = importlib.util.spec_from_file_location('w', {worker!r}); "
+        f"spec = importlib.util.spec_from_file_location('w', {_WORKER!r}); "
         "spec.loader.exec_module(importlib.util.module_from_spec(spec))"
-    )
-    allowed = _modules_added_by(
-        "import importlib.util, __future__, marshal, signal, struct, enum"
-    )
-    assert new <= allowed, sorted(new - allowed)
-    assert not {m for m in new if m.split(".")[0] in {"archivey", "pyppmd"}}
-
-
-def test_loading_the_rapidgzip_worker_imports_no_archivey() -> None:
-    """The child loads ``rapidgzip_worker.py`` by path with ``decoder_worker`` as
-    ``__main__``. An ``archivey`` import there loads the whole library into every
-    child, which ran unnoticed because the child's interpreter can import it."""
-    worker = str(decoder_child.WORKER)
-    rapidgzip = str(decoder_child.WORKER.with_name("rapidgzip_worker.py"))
-    new = _modules_added_by(
-        "import importlib.util; "
-        f"d = importlib.util.spec_from_file_location('d', {worker!r}); "
-        "dw = importlib.util.module_from_spec(d); d.loader.exec_module(dw); "
-        "sys.modules['__main__'] = dw; "
-        f"r = importlib.util.spec_from_file_location('r', {rapidgzip!r}); "
-        "r.loader.exec_module(importlib.util.module_from_spec(r))"
     )
     allowed = _modules_added_by(
         "import importlib.util, __future__, marshal, signal, struct, enum, "
         "functools, io, os, queue, threading, time"
     )
     assert new <= allowed, sorted(new - allowed)
-    assert not {m for m in new if m.split(".")[0] in {"archivey", "rapidgzip"}}, new
+    assert not {m for m in new if m.split(".")[0] in {"archivey", "rapidgzip"}}
 
 
 def test_turning_off_core_dumps_survives_a_python_without_ctypes() -> None:
@@ -88,7 +68,7 @@ def test_turning_off_core_dumps_survives_a_python_without_ctypes() -> None:
         f"""
         import importlib.util, sys
         sys.modules["ctypes"] = None  # import ctypes now raises ImportError
-        spec = importlib.util.spec_from_file_location("w", {str(decoder_child.WORKER)!r})
+        spec = importlib.util.spec_from_file_location("w", {_WORKER!r})
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         module.prepare_child()
@@ -96,28 +76,3 @@ def test_turning_off_core_dumps_survives_a_python_without_ctypes() -> None:
         """
     )
     assert _run(probe) == "returned"
-
-
-def test_a_failed_worker_module_load_leaves_nothing_behind(tmp_path: Path) -> None:
-    """A child answers a failed ``OPEN`` and serves on, so a second load must see the
-    real import error again, not a half-made module (``AttributeError``)."""
-    worker = str(decoder_child.WORKER)
-    native = tmp_path / "native.py"
-    native.write_text("class Decoder: ...\nraise ImportError('import-time failure')\n")
-    target = f"toy_plugin.native:Decoder|{native}"
-    probe = textwrap.dedent(
-        f"""
-        import importlib.util
-        d = importlib.util.spec_from_file_location("d", {worker!r})
-        dw = importlib.util.module_from_spec(d)
-        d.loader.exec_module(dw)
-        seen = []
-        for _ in range(2):
-            try:
-                dw._load_native({target!r})
-            except Exception as exc:
-                seen.append(type(exc).__name__)
-        print(",".join(seen))
-        """
-    )
-    assert _run(probe) == "ImportError,ImportError"

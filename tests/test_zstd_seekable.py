@@ -20,9 +20,8 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.config import StreamConfig
-from archivey.internal.streams.child_process import outside_death_error
+from archivey.internal.streams.child_process import mark_no_verdict, outside_death
 from archivey.internal.streams.codecs import Codec, open_codec_stream
-from archivey.internal.streams.codecs.decoder_child import isolation_error
 from archivey.internal.streams.codecs.zstd_seek_table import read_seek_table
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from tests.conftest import requires_zstd, zstd_backend
@@ -409,14 +408,19 @@ def _fail_once_after_a_resume(
     monkeypatch.setattr(engine, "_reset_to_seek_point", reset_then_fail)
 
 
+def _outside_death(returncode: int) -> Exception:
+    """The error of a decoder process ended from outside."""
+    cls, message = outside_death(returncode, "the child ended")
+    return mark_no_verdict(cls(message))
+
+
 @pytest.mark.parametrize(
     "exc",
     [
         pytest.param(OSError("the source went away"), id="source"),
         pytest.param(MemoryError("no memory"), id="memory"),
-        pytest.param(outside_death_error(-9, "the child ended"), id="sigkill"),
-        pytest.param(outside_death_error(-15, "the child ended"), id="sigterm"),
-        pytest.param(isolation_error("no child can start"), id="no-child"),
+        pytest.param(_outside_death(-9), id="sigkill"),
+        pytest.param(_outside_death(-15), id="sigterm"),
         pytest.param(ReadError("the read failed"), id="read-error"),
     ],
 )
@@ -424,9 +428,10 @@ def test_an_error_that_is_no_verdict_on_the_data_keeps_the_table(
     monkeypatch: pytest.MonkeyPatch, exc: Exception
 ) -> None:
     """An error from the first decode after a resume at a table point that says nothing
-    about the data (the source, memory, a decoder child ended from outside or never
-    started, a read that failed) says nothing about the table either: it propagates,
-    and nothing is reported or dropped."""
+    about the data (the source, memory, rapidgzip's child ended from outside, a read
+    that failed) says nothing about the table either: it propagates, and nothing is
+    reported
+    or dropped."""
     collector, seen = _collector()
     data = make_seekable_zstd(PARTS)
     with _open(io.BytesIO(data), collector=collector) as stream:

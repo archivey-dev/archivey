@@ -41,11 +41,6 @@ from typing import BinaryIO
 from archivey.exceptions import TruncatedError
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.base import RAW_DEFLATE_WBITS
-from archivey.internal.streams.codecs.isolated import (
-    IN_PROCESS,
-    Natives,
-    ZlibDecompressor,
-)
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
     DecodeOut,
@@ -147,15 +142,13 @@ def _prefix(bit: int) -> tuple[bytes, int]:
     return data, low
 
 
-def _resume_decompressor(
-    resume: DeflateResume, natives: Natives = IN_PROCESS
-) -> ZlibDecompressor:
+def _resume_decompressor(resume: DeflateResume) -> zlib._Decompress:
     """A raw DEFLATE decompressor with ``resume``'s window, after checking the point."""
     if not 0 <= resume.bit < 8 or len(resume.window) > WINDOW_SIZE:
         raise ValueError(f"not a DEFLATE resume point: {resume!r}")
     if resume.window:
-        return natives.zlib_decompressobj(RAW_DEFLATE_WBITS, zdict=resume.window)
-    return natives.zlib_decompressobj(RAW_DEFLATE_WBITS)
+        return zlib.decompressobj(RAW_DEFLATE_WBITS, zdict=resume.window)
+    return zlib.decompressobj(RAW_DEFLATE_WBITS)
 
 
 def _splice(bit: int, chunk: bytes) -> bytes:
@@ -186,10 +179,9 @@ class DeflateResumeDecoder(BaseDecoder):
         *,
         corruption: Callable[[zlib.error], Exception],
         truncated: str,
-        natives: Natives = IN_PROCESS,
         compressed_offset: int | None = None,
     ) -> None:
-        self._decomp = _resume_decompressor(resume, natives)
+        self._decomp = _resume_decompressor(resume)
         self._compressed_offset = compressed_offset
         self._failed = False
         self._base = base
@@ -254,7 +246,6 @@ def stream_end(
     cap: int,
     *,
     check_input_after: bool = False,
-    natives: Natives = IN_PROCESS,
 ) -> tuple[int | None, bool]:
     """The decompressed offset where the raw DEFLATE stream in ``source`` ends, and
     whether input follows it.
@@ -278,12 +269,12 @@ def stream_end(
         resume = point.state
         # RapidgzipChildStream.resume_point and end_check_point give only such points.
         assert isinstance(resume, DeflateResume) and point.decompressed_offset <= cap
-        decomp = _resume_decompressor(resume, natives)
+        decomp = _resume_decompressor(resume)
         produced, bit = point.decompressed_offset, resume.bit
         source.seek(point.compressed_offset)
     else:
         produced, bit = 0, 0
-        decomp = natives.zlib_decompressobj(RAW_DEFLATE_WBITS)
+        decomp = zlib.decompressobj(RAW_DEFLATE_WBITS)
         source.seek(0)
     try:
         return _decode_to_end(source, decomp, produced, bit, cap, check_input_after)
@@ -293,7 +284,7 @@ def stream_end(
 
 def _decode_to_end(
     source: BinaryIO,
-    decomp: ZlibDecompressor,
+    decomp: zlib._Decompress,
     produced: int,
     bit: int,
     cap: int,

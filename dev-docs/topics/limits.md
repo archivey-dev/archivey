@@ -49,7 +49,7 @@ this page describes how it works today and may change.
 | Guarantee | Why |
 | --- | --- |
 | It cannot be changed after it is built, and archivey changes no global setting | It can be shared between threads and requests. `dataclasses.replace` gives a changed copy |
-| `ArchiveyConfig.UNTRUSTED` is for files from strangers: the common formats only, `STRICT` diagnostics, native decoders in a child process, lower limits, and no rapidgzip.  Every other field keeps its default, and `dataclasses.replace` adjusts it | One name for what a server needs, so nobody has to find each setting |
+| `ArchiveyConfig.UNTRUSTED` is for files from strangers: the common formats only, `STRICT` diagnostics, lower limits, and no rapidgzip.  Every other field keeps its default, and `dataclasses.replace` adjusts it | One name for what a server needs, so nobody has to find each setting |
 | `fallback_encoding` is used only for a member name that says no encoding and is not valid UTF-8, in every format that has such names. An encoding that Python does not know raises when the config is built | A name that says what it is must not be overruled |
 | `format_options` holds one object of each class, such as `RarOptions`. A second one of a class, or something that is no options object, raises | Two answers to one question |
 

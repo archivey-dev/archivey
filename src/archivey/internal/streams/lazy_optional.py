@@ -53,6 +53,8 @@ class LazyOptional:
         module: str | None = None,
         present: bool | None = None,
         minimum: tuple[int, ...] | None = None,
+        distribution: str | None = None,
+        why_minimum: str = "",
     ) -> None:
         self.name = name
         # The module :meth:`load` imports: ``name``'s own, or one inside it.
@@ -62,6 +64,10 @@ class LazyOptional:
         self._present = present
         # The oldest release to use. An older one reads as absent (:meth:`too_old`).
         self._minimum = minimum
+        # Its name on PyPI, where that is not its import name; and what an older
+        # release does wrong, for :meth:`too_old_reason`.
+        self._distribution = distribution or str(name)
+        self._why_minimum = why_minimum
         self._too_old: str | None = None
         self._module: ModuleType | None = None
         self._import_failed = False
@@ -89,7 +95,7 @@ class LazyOptional:
                 try:
                     # Not ``version()``, which warns or raises ``KeyError``, by Python
                     # version, for metadata that names no version.
-                    metadata = distribution(self.name).metadata
+                    metadata = distribution(self._distribution).metadata
                     (installed, *_) = metadata.get_all("Version") or ("",)
                 except PackageNotFoundError:
                     installed = ""
@@ -105,6 +111,19 @@ class LazyOptional:
                         old = installed
             self._too_old = old
         return self._too_old
+
+    def too_old_reason(self) -> str:
+        """Why the installed version is not used and how to upgrade it, or ``""`` when
+        it is not too old: "install it" is not the fix then."""
+        old = self.too_old()
+        if not old:
+            return ""
+        assert self._minimum is not None
+        name, minimum = self._distribution, ".".join(map(str, self._minimum))
+        return (
+            f"archivey needs {name} {minimum} or newer, and {name} {old}, which "
+            f"{self._why_minimum}, is installed: run pip install '{name}>={minimum}'"
+        )
 
     def load(self) -> ModuleType | None:
         """The imported package, or ``None`` if it is absent or fails to import.

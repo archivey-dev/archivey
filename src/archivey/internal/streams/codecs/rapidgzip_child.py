@@ -14,10 +14,9 @@ it). The child stays because it caps the decoder's memory
 memory for a 2 MiB gzip of zeros read front to back (``dev-docs/formats/gzip.md`` §2.3).
 
 :class:`RapidgzipChildStream` is the seekable decompressed stream the codec layer
-wraps, as it wrapped rapidgzip's own reader in-process. The child runs the shared
-``decoder_worker.py`` with the ``rapidgzip`` argument, which hands over to
-``rapidgzip_worker.py``; neither imports anything from ``archivey``, and the protocol
-is in ``rapidgzip_worker``'s docstring. A path source is opened by the child. A stream
+wraps, as it wrapped rapidgzip's own reader in-process. The child runs
+``rapidgzip_worker.py``, which imports nothing from ``archivey``; its docstring has the
+protocol. A path source is opened by the child. A stream
 source stays in this process: the child asks for each read, seek and tell, and this
 process answers from the caller's stream, so an exception from that stream reaches
 the caller unchanged.
@@ -78,10 +77,6 @@ from archivey.internal.streams.child_process import (
     unavailable_reason,
 )
 from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.decoder_worker import (
-    RAPIDGZIP_ARG,
-    parse_error_payload,
-)
 from archivey.internal.streams.codecs.deflate_resume import WINDOW_SIZE, DeflateResume
 from archivey.internal.streams.codecs.rapidgzip_worker import (
     ARG_MAX,
@@ -118,6 +113,7 @@ from archivey.internal.streams.codecs.rapidgzip_worker import (
     SRC_TELL,
     SRC_VALUE,
     TELL_COMPRESSED,
+    parse_error_payload,
     read_exact_or_none,
 )
 from archivey.internal.streams.decompressor_stream import SeekPoint, truncated_message
@@ -125,7 +121,7 @@ from archivey.internal.streams.streamtools import OverReadError, ReadOnlyIOStrea
 from archivey.internal.streams.streamtools.slice import RegionReport, file_region
 from archivey.types import OptionalLibrary
 
-_WORKER = Path(__file__).with_name("decoder_worker.py")
+_WORKER = Path(__file__).with_name("rapidgzip_worker.py")
 
 # The largest memory limit the OPEN frame holds (OPEN_LIMIT is a signed 64-bit integer).
 _MAX_LIMIT = (1 << 63) - 1
@@ -341,9 +337,9 @@ def _scan_stderr(stderr: IO[bytes], start: int = 0) -> tuple[bool, str]:
 # are mostly read one after another, so one is reused in turn; more serve only threads
 # reading members at once.
 _MAX_IDLE = 2
-# Streams one child serves before it is ended, as ``decoder_child.MAX_DECODERS_PER_CHILD``
-# and for its reason: a fault that corrupts a child's memory without crashing it at
-# once could surface on a later stream, and be reported as a verdict on that member.
+# Streams one child serves before it is ended: a fault that corrupts a child's memory
+# without crashing it at once could surface on a later stream, and be reported as a
+# verdict on that member.
 MAX_STREAMS_PER_CHILD = 64
 
 
@@ -591,7 +587,6 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         )
         super().__init__()
         argv = python_argv(_WORKER, _start_error)
-        argv.append(RAPIDGZIP_ARG)
         if bzip2:
             argv.append(BZIP2_ARG)
         reused = None

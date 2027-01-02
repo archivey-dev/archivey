@@ -9,15 +9,12 @@ import bz2
 import importlib
 import io
 import json
-import ntpath
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
-import zipimport
 from collections.abc import Iterator, Mapping
-from importlib.machinery import ModuleSpec
 from pathlib import Path
 
 import pytest
@@ -39,7 +36,6 @@ from archivey import (
     open_stream,
 )
 from archivey.cli.version_report import _provider_lines
-from archivey.config import ProcessIsolation
 from archivey.core import list_known_formats, list_supported_formats
 from archivey.exceptions import PluginError
 from archivey.formats import (
@@ -56,7 +52,7 @@ from archivey.internal.codec_adapter import PackagedCodec, register_codec_hint
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.registry import get_registry
-from archivey.internal.streams.codecs import decoder_worker, registry as codec_registry
+from archivey.internal.streams.codecs import registry as codec_registry
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import CompressionAlgorithm, FormatSupport
 from tests.conftest import requires
@@ -455,12 +451,10 @@ class Decoder:
 
 @pytest.mark.parametrize("zipped", [False, True], ids=["folder", "zip"])
 @pytest.mark.parametrize("worker", ["native.py", "native/__init__.py"])
-@pytest.mark.parametrize("child", [False, True], ids=["in-process", "child"])
-def test_its_own_worker_module_runs_where_the_setting_puts_it(
+def test_its_own_native_module_runs(
     site: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    child: bool,
     worker: str,
     zipped: bool,
 ) -> None:
@@ -469,7 +463,7 @@ def test_its_own_worker_module_runs_where_the_setting_puts_it(
     codec = CODEC.replace("bz2.BZ2Decompressor()", "call.native()").replace(
         "    checks_content = True",
         '    checks_content = True\n    native = "toz_plugin.native:Decoder"\n'
-        '    native_errors = ("OSError",)\n    native_isolation = "known_crashes"',
+        '    native_errors = ("OSError",)',
     )
     files = _package(codec=codec, more={f"toz_plugin/{worker}": NATIVE})
     if zipped:
@@ -480,42 +474,12 @@ def test_its_own_worker_module_runs_where_the_setting_puts_it(
         autoload.register_installed(get_registry())
     else:
         _install(site, files)
-    isolation = ProcessIsolation.KNOWN_CRASHES if child else ProcessIsolation.NONE
-    config = ArchiveyConfig(process_isolation=isolation)
-    with open_stream(io.BytesIO(toz(TEXT)), config=config) as stream:
+    with open_stream(io.BytesIO(toz(TEXT))) as stream:
         assert stream.read() == TEXT
     # Detection builds one too, to try the data.
     made = [line.split() for line in pids.read_text().splitlines()]
     assert {name for _, name in made} == {"toz_plugin.native"}
-    assert {int(pid) != os.getpid() for pid, _ in made} == {child}
-
-
-@pytest.mark.parametrize("own", [True, False], ids=["own-file", "another-file"])
-def test_a_worker_module_in_a_zip_is_found_with_mixed_separators(
-    monkeypatch: pytest.MonkeyPatch, own: bool
-) -> None:
-    """On Windows, Python 3.11 gives the file as ``bundle.zip/toz_plugin\\native.py``."""
-    name = "native" if own else "other"
-    spec = ModuleSpec("toz_plugin.native", None)
-    spec.origin = rf"C:\bundle.zip\toz_plugin\{name}.py"
-    folders: list[str] = []
-
-    class Importer:
-        def __init__(self, folder: str) -> None:
-            folders.append(folder)
-
-        def find_spec(self, module_name: str) -> ModuleSpec:
-            assert module_name == spec.name
-            return spec
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "path", ntpath)
-        patch.setattr(zipimport, "zipimporter", Importer)
-        found = decoder_worker._spec_in_zip(
-            spec.name, r"C:\bundle.zip/toz_plugin\native.py"
-        )
-    assert folders == [r"C:\bundle.zip/toz_plugin"]
-    assert found is (spec if own else None)
+    assert {int(pid) for pid, _ in made} == {os.getpid()}
 
 
 def test_a_worker_module_the_package_does_not_list_is_refused(site: Path) -> None:

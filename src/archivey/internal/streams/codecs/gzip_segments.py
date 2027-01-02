@@ -69,7 +69,7 @@ class _GzipMember:
     """The decode of one member (:class:`~.whole_unit_segments.UnitDecode`)."""
 
     def __init__(self, config: StreamConfig) -> None:
-        self._decomp: Any = config.natives.zlib_decompressobj(GZIP_WBITS)
+        self._decomp: Any = zlib.decompressobj(GZIP_WBITS)
         self._more = False
 
     @property
@@ -180,7 +180,6 @@ class _GzipSegments(WholeUnitSegments):
                 index=config.records_restart_points,
                 collector=config.collector,
                 start=point,
-                natives=config.natives,
             ),
             collector=config.collector,
             codec_name=self.stream_codec().stream_name,

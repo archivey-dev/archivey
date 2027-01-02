@@ -1067,23 +1067,19 @@ policy (`IGNORE` / `COLLECT` / `RAISE`), attached to the surface they concern, w
 logging as the zero-configuration projection. The rapidgzip accelerator, known to crash
 on crafted input, runs in a child process for gzip, zlib, raw DEFLATE and bzip2
 (`internal/streams/codecs/rapidgzip_child.py`). pyppmd before 1.3.3, known to crash too,
-is not used. libbzip3 runs in a child process unless `process_isolation` is `NONE`, as a
-precaution rather than for a known crash: it had seven memory-safety CVEs in 2023, and
-archivey checks each block's framing before the native call (`archivey-compressors`'
-`bzip3_codec.py`, `internal/streams/codecs/decoder_child.py`). A fault signal there
-becomes `CorruptionError` and costs only the member; a crash in a reused child is
-re-run in a fresh one before it is charged. A rapidgzip child stopped at its memory cap
-([Decoder memory](#decoder-memory)) raises no error to the caller: the standard library
-reads the rest of the stream.
+is not used, and neither is bzip3 before 0.1.11, which could return uninitialized memory
+as file data. archivey checks each bzip3 block's framing before the native call
+(`archivey-compressors`' `bzip3_codec.py`). When the rapidgzip child crashes, the
+standard library reads on and gives the verdict. A rapidgzip child stopped at its memory
+cap ([Decoder memory](#decoder-memory)) raises no error to the caller: the standard
+library reads the rest of the stream.
 
 **Residual.** `MemoryError` passes through, and an in-process native decoder can still
 abort the process ([accepted](#a-native-decoder-crash-or-memoryerror)). A plugin's
-native decoder goes to a child only when the plugin asks for it (`native_isolation` on
-its `CodecHandler`). One it calls by itself runs in the caller's process under every
-setting: archivey cannot see it, and a plugin is trusted code.
+native decoder runs in the caller's process: a plugin is trusted code.
 
 **Tests.** `tests/test_error_translation.py`, `tests/test_ppmd_hostile_input.py`,
-`tests/test_decoder_child_deaths.py`, `tests/test_accelerator_truncation_abort.py`, and
+`tests/test_accelerator_truncation_abort.py`, and
 the fuzz layers below.
 
 ### Parsers survive hostile bytes
@@ -1475,15 +1471,16 @@ stop](../docs/security.md#where-the-guarantees-stop).
 
 ### A native decoder crash or MemoryError
 
-Under the default `process_isolation` the stdlib `zlib`, `bz2` and `lzma`, zstd, lz4,
-brotli, inflate64, compress-utils and pyppmd run in-process (a caller who cannot accept
-that reads the archive in a process of their own). So do archivey-speedups' kernels, its
-PPMd decoder included: Rust, with `unsafe` only in one allocation and in the generated
-Python bindings. A crash nobody has found yet would abort the process. pyppmd before
-1.3.3 has a known issue that can, and is not used ([`known-issues.md`](known-issues.md)
-§`pyppmd` before 1.3.3 crashes on damaged or crafted PPMd data). libbzip3 runs in a
-child by default, as a precaution: no crash is known, but it had seven memory-safety
-CVEs in 2023 (under `NONE` it decodes in-process). compress-utils' LZO1X decoder stays
+The stdlib `zlib`, `bz2` and `lzma`, zstd, lz4, brotli, inflate64, compress-utils,
+pyppmd and libbzip3 run in-process (a caller who cannot accept that reads the archive in
+a process of their own). So do archivey-speedups' kernels, its PPMd decoder included:
+Rust, with `unsafe` only in one allocation and in the generated Python bindings. A crash
+nobody has found yet would abort the process. pyppmd before 1.3.3 has a known issue that
+can, and is not used ([`known-issues.md`](known-issues.md) §`pyppmd` before 1.3.3
+crashes on damaged or crafted PPMd data). libbzip3 had seven memory-safety CVEs in 2023.
+The release archivey needs, 0.1.11, was fuzzed with about 2.7 million inputs on Linux
+x86-64, under sanitizers and as published, and no crash or memory error was found
+([`formats/bzip3.md`](formats/bzip3.md) §4). compress-utils' LZO1X decoder stays
 in-process like python-lzo before it: it is about 100 lines of C
 (`third_party/lzokay/lzokay.c` in 0.12.1) that checks every read and write against the
 input and output ends, upstream fuzzes it under ASan and UBSan on every pull request and

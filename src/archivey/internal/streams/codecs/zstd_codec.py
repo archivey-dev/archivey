@@ -39,6 +39,7 @@ from archivey.internal.streams.codecs.framed_decoder import (
     StreamStart,
     stream_magic,
 )
+from archivey.internal.streams.codecs.natives import zstd_decompressor
 from archivey.internal.streams.codecs.script_payload import check_zstd
 from archivey.internal.streams.codecs.skippable_frames import (
     magic_behind_skippable_frames,
@@ -175,7 +176,6 @@ class ZstdCodec(StreamCodec):
 
     @override
     def _library_loads(self, config: StreamConfig) -> bool:
-        # Also when a child decodes: its options and errors need the module here.
         del config
         return deps.zstd.load() is not None
 
@@ -187,7 +187,7 @@ class ZstdCodec(StreamCodec):
         window_log_max = _probe_window_log_max(window_log_max, config.probe_read_bound)
         options = {zstd.DecompressionParameter.window_log_max: window_log_max}
         return noting(
-            config.natives.zstd_decompressor(options),
+            zstd_decompressor(options),
             None if config.probe_read_bound is not None else config.usage,
             header_size=MAX_FRAME_HEADER_SIZE,
             declared=frame_window_size,

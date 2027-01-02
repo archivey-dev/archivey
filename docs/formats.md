@@ -345,7 +345,7 @@ Some formats have more to know:
   [archivey-speedups](install.md#faster-decoders-archivey-speedups), which `[recommended]` adds. A
   `compress-utils` built from source that leaves out LZO1X or Snappy is skipped for that format.
 - **bzip3** (`.bz3`) needs `[bzip3]`, whose library is in neither `[recommended]` nor `[all]` and
-  doesn't install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
+  doesn't install on PyPy or free-threaded Python 3.13 ([Install](install.md#bzip3)).
 - **uuencode and base64** compress nothing, but they wrap a file as text, so archivey peels them
   the same way: `files.tar.uu` lists the tar. A uuencoded file is found by its `begin` line, and a
   base64 one by a `.b64` or `.base64` name, or when its decoded start is a format archivey knows.

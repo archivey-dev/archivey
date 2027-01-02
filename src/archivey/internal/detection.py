@@ -98,7 +98,6 @@ from archivey.config import (
     DEFAULT_ARCHIVEY_CONFIG,
     ArchiveyConfig,
     DecoderLimits,
-    ProcessIsolation,
 )
 from archivey.detection import DetectedBy, DetectionConfidence, FormatInfo
 from archivey.detection_cost import DetectionBudget, TierSkipReason
@@ -695,7 +694,6 @@ def _probe_inner_container(
         named=named,
         always_probe=detection.always_probe,
         name=detection.name,
-        isolation=detection.isolation,
     )
     detected_by: DetectedBy = "content_probe"
     if found is None and named == ArchiveFormat.TAR and _starts_with_zero_block(head):
@@ -789,7 +787,6 @@ class _InnerCandidates:
         named: ArchiveFormat | None,
         always_probe: bool,
         name: str | None,
-        isolation: ProcessIsolation,
     ) -> ArchiveFormat | None:
         """The container the decoded ``head`` shows: magic first, then a header that
         checks itself, then a probe. A probe's ``GUESS`` is not enough to switch from
@@ -943,7 +940,6 @@ def _decode_inner_head(
                     excluded_libraries=detection.excluded_libraries,
                     chosen_codec=chosen,
                     excluded_methods=detection.excluded_methods,
-                    process_isolation=detection.isolation,
                 )
             ),
         ) as stream:
@@ -957,8 +953,8 @@ def _decode_inner_head(
                     head += more
     except ResourceLimitError as exc:
         raise_recarried(exc)  # a caller's stop its stream object let pass
-        # The decoder is over the caller's ``max_decoder_memory`` (or a probe ceiling),
-        # or its child could not run: "can't tell". Reported, since the open that
+        # The decoder is over the caller's ``max_decoder_memory`` (or a probe ceiling):
+        # "can't tell". Reported, since the open that
         # follows reads the source as the bare compressed stream, and a caller who
         # lowered the cap learns why.
         unavailable = True
@@ -1027,9 +1023,8 @@ def _report_probe_refused(
     caller's ``DecoderLimits.max_decoder_memory`` refused the decoder
     (``decoder_cap_error``), it is the diagnostic
     ``DETECTION_DECODER_LIMITED``, once per step and stream format in a pass. Any other
-    refusal is an INFO log: a probe's own ceiling (an lzop or mozlz4 block), or, as a
-    ``ResourceUnavailableError``, a decoder child that could not run. Neither is
-    something the caller set.
+    refusal is an INFO log: a probe's own ceiling (an lzop or mozlz4 block), which is
+    not something the caller set.
     """
     from archivey.internal.config import decoder_cap_refusal
 
@@ -1191,7 +1186,6 @@ def _probe_completes(
             source_length=length,
             read_at=read_at,
             charge_decode=charge_decode,
-            isolation=detection.isolation,
             decoder_limits=detection.decoder_limits,
         )
     except ResourceLimitError as exc:
@@ -1823,9 +1817,8 @@ def _judge_overlay_start(
 
 def probe_config(config: ArchiveyConfig | None) -> ArchiveyConfig:
     """The library default config carrying only ``config``'s detection settings
-    (``detection_budget``, ``always_probe_content``, ``process_isolation``, which
-    says where the probes' trial decodes run, ``formats``, so a plugin the caller
-    turned off runs no code here either, ``discover_volumes``, so a probe that
+    (``detection_budget``, ``always_probe_content``, ``formats``, so a plugin the
+    caller turned off runs no code here either, ``discover_volumes``, so a probe that
     resolves a path opens no file the caller ruled out, and ``decoder_limits``, so a
     probe's trial decoder reserves no more than the caller allows).
 
@@ -1839,7 +1832,6 @@ def probe_config(config: ArchiveyConfig | None) -> ArchiveyConfig:
     if config is None or (
         config.detection_budget is DEFAULT_ARCHIVEY_CONFIG.detection_budget
         and config.always_probe_content == DEFAULT_ARCHIVEY_CONFIG.always_probe_content
-        and config.process_isolation is DEFAULT_ARCHIVEY_CONFIG.process_isolation
         and config.formats == DEFAULT_ARCHIVEY_CONFIG.formats
         and config.discover_volumes == DEFAULT_ARCHIVEY_CONFIG.discover_volumes
         and config.decoder_limits == DEFAULT_ARCHIVEY_CONFIG.decoder_limits
@@ -1849,7 +1841,6 @@ def probe_config(config: ArchiveyConfig | None) -> ArchiveyConfig:
         DEFAULT_ARCHIVEY_CONFIG,
         detection_budget=config.detection_budget,
         always_probe_content=config.always_probe_content,
-        process_isolation=config.process_isolation,
         formats=config.formats,
         discover_volumes=config.discover_volumes,
         decoder_limits=config.decoder_limits,
@@ -2040,7 +2031,6 @@ def _detect_source_into(
                 resolved_budget,
                 receipt,
                 always_probe=always_probe,
-                isolation=effective_config.process_isolation,
                 formats=effective_config.formats,
                 decoder_limits=effective_config.decoder_limits,
                 salvage=effective_config.salvage is not None,
@@ -2059,7 +2049,6 @@ def _detect_source_into(
                     resolved_budget,
                     receipt,
                     always_probe=always_probe,
-                    isolation=effective_config.process_isolation,
                     formats=effective_config.formats,
                     decoder_limits=effective_config.decoder_limits,
                     salvage=effective_config.salvage is not None,
@@ -2093,7 +2082,6 @@ def _detect_format_body(
     receipt: MutableDetectionCostReceipt | None = None,
     *,
     always_probe: bool = False,
-    isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
     formats: FormatPolicy,
     decoder_limits: DecoderLimits = DecoderLimits(),
     salvage: bool = False,
@@ -2141,7 +2129,6 @@ def _detect_format_body(
             always_probe=always_probe,
             formats=formats,
             excluded_methods=methods_off(formats.exclude),
-            isolation=isolation,
             decoder_limits=decoder_limits,
             salvage=salvage,
             notes=_ProbeNotes(),
@@ -2450,9 +2437,6 @@ class _DetectionPass:
     excluded_methods: frozenset[CompressionAlgorithm]
     """The methods ``formats`` turns off: a probe runs no filter that one names, such as
     BCJ in an xz block (``StreamConfig.excluded_methods``)."""
-
-    isolation: ProcessIsolation
-    """Where the probes' trial decodes run."""
 
     decoder_limits: DecoderLimits
     """What the probes' trial decoders may reserve."""
@@ -2782,13 +2766,12 @@ def _content_probes(
                 source_length=length,
                 read_at=read_at,
                 charge_decode=charge_decode,
-                isolation=detection.isolation,
                 decoder_limits=detection.decoder_limits,
             )
         except ResourceLimitError as exc:
             raise_recarried(exc)  # defensive: no known input reaches it with a stop
-            # Its decoder is over the caller's ``max_decoder_memory``, or its child
-            # could not run: "can't tell", not "not this format". The next probe
+            # Its decoder is over the caller's ``max_decoder_memory``:
+            # "can't tell", not "not this format". The next probe
             # still runs.
             workspace.record_skip(
                 "content_probe", TierSkipReason.CAPABILITY_UNAVAILABLE

@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import lzma
 from typing import Any, cast
+from unittest import mock
 
 import pytest
 
@@ -20,8 +21,8 @@ from archivey.config import DecoderLimits
 from archivey.exceptions import CorruptionError, ResourceLimitError, TruncatedError
 from archivey.formats import Decompressor
 from archivey.internal.resource_usage import ResourceUsageRecorder
-from archivey.internal.streams.codecs import lzma_codec
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
+from archivey.internal.streams.codecs import lzma_codec, xz_decoder
+from archivey.internal.streams.codecs.natives import lzma_decompressor
 
 PAYLOAD = b"payload data payload data payload data!"
 
@@ -46,7 +47,8 @@ def _marker_stream(declared: int = len(PAYLOAD)) -> bytes:
 
 
 class _OldLiblzma:
-    """Natives whose first Alone decoder fails at the declared size, as liblzma 5.2.5 does.
+    """A ``lzma_decompressor`` whose first Alone decoder fails at the declared size, as
+    liblzma 5.2.5 does.
 
     liblzma 5.2.5 checks that the range coder is finished as soon as it writes the last
     declared byte. With a marker after that byte, it is not, so it returns
@@ -60,9 +62,9 @@ class _OldLiblzma:
         self.built = 0
         self._fail_first = fail_first
 
-    def lzma_decompressor(self, **kwargs: Any) -> Decompressor:
+    def __call__(self, **kwargs: Any) -> Decompressor:
         self.built += 1
-        real = IN_PROCESS.lzma_decompressor(**kwargs)
+        real = lzma_decompressor(**kwargs)
         return _FailsAtSize(real) if self._fail_first and self.built == 1 else real
 
 
@@ -109,22 +111,21 @@ def _decode(
     *,
     chunk: int,
     max_length: int = -1,
-    natives: object = IN_PROCESS,
+    make: object = lzma_decompressor,
 ) -> tuple[bytes, Decompressor]:
-    dec = lzma_codec._new_alone_decompressor(
-        None, DecoderLimits(), cast(Natives, natives)
-    )
     out = b""
     pos = 0
-    while not dec.eof:
-        if dec.needs_input:
-            if pos >= len(data):
-                break
-            piece = data[pos : pos + chunk]
-            pos += chunk
-        else:
-            piece = b""
-        out += dec.decompress(piece, max_length)
+    with mock.patch.object(xz_decoder, "lzma_decompressor", make):
+        dec = lzma_codec._new_alone_decompressor(None, DecoderLimits())
+        while not dec.eof:
+            if dec.needs_input:
+                if pos >= len(data):
+                    break
+                piece = data[pos : pos + chunk]
+                pos += chunk
+            else:
+                piece = b""
+            out += dec.decompress(piece, max_length)
     return out, dec
 
 
@@ -166,10 +167,8 @@ _KNOWN_SIZE_CASES = [
 def test_known_size_streams_decode_and_end_exactly(
     stream: bytes, old: bool, chunk: int, max_length: int
 ) -> None:
-    natives = _OldLiblzma() if old else IN_PROCESS
-    out, dec = _decode(
-        stream + b"JUNK", chunk=chunk, max_length=max_length, natives=natives
-    )
+    make = _OldLiblzma() if old else lzma_decompressor
+    out, dec = _decode(stream + b"JUNK", chunk=chunk, max_length=max_length, make=make)
     assert out == PAYLOAD
     assert dec.eof
     if chunk == 1000:
@@ -179,20 +178,20 @@ def test_known_size_streams_decode_and_end_exactly(
 @pytest.mark.usefixtures("old_liblzma")
 @pytest.mark.parametrize("old", [False, True], ids=["new-decoder", "old-decoder"])
 def test_a_marker_after_the_wrong_size_is_refused(old: bool) -> None:
-    natives = _OldLiblzma() if old else IN_PROCESS
+    make = _OldLiblzma() if old else lzma_decompressor
     for declared in (len(PAYLOAD) - 1, len(PAYLOAD) + 1):
         with pytest.raises(lzma.LZMAError):
-            _decode(_marker_stream(declared), chunk=1000, natives=natives)
+            _decode(_marker_stream(declared), chunk=1000, make=make)
 
 
 @pytest.mark.usefixtures("old_liblzma")
 @pytest.mark.parametrize("old", [False, True], ids=["new-decoder", "old-decoder"])
 def test_a_corrupt_known_size_stream_still_fails(old: bool) -> None:
-    natives = _OldLiblzma() if old else IN_PROCESS
+    make = _OldLiblzma() if old else lzma_decompressor
     stream = bytearray(_marker_stream())
     stream[len(stream) - 3] ^= 0xFF  # inside the end marker
     with pytest.raises(lzma.LZMAError):
-        _decode(bytes(stream), chunk=1000, natives=natives)
+        _decode(bytes(stream), chunk=1000, make=make)
 
 
 @pytest.mark.usefixtures("old_liblzma")
@@ -205,13 +204,13 @@ def test_concatenated_known_size_streams_read_through_the_api(stream: bytes) -> 
 
 @pytest.mark.usefixtures("old_liblzma")
 def test_unknown_size_streams_build_one_decoder() -> None:
-    natives = _OldLiblzma(fail_first=False)
+    make = _OldLiblzma(fail_first=False)
     out, dec = _decode(
-        lzma.compress(PAYLOAD, format=lzma.FORMAT_ALONE), chunk=1000, natives=natives
+        lzma.compress(PAYLOAD, format=lzma.FORMAT_ALONE), chunk=1000, make=make
     )
     assert out == PAYLOAD
     assert dec.eof
-    assert natives.built == 1
+    assert make.built == 1
 
 
 @pytest.mark.usefixtures("old_liblzma")
@@ -229,7 +228,7 @@ def test_no_marker_after_the_switch_is_refused() -> None:
     # The first decoder fails at the declared size of a stream with no marker (a range
     # coder that is not finished); the marker decoder then writes past that size.
     with pytest.raises(lzma.LZMAError, match="no end marker"):
-        _decode(_no_marker_stream() + b"\x00" * 64, chunk=1, natives=_OldLiblzma())
+        _decode(_no_marker_stream() + b"\x00" * 64, chunk=1, make=_OldLiblzma())
 
 
 @pytest.fixture
@@ -300,9 +299,7 @@ def test_both_dictionaries_count_against_the_cap() -> None:
     tight = DecoderLimits(max_decoder_memory=3 << 19)  # 1.5 MiB: one fits, two do not
     usage = ResourceUsageRecorder()
     with pytest.raises(ResourceLimitError, match="held twice"):
-        lzma_codec._new_alone_decompressor(None, tight, IN_PROCESS, usage).decompress(
-            stream(True)
-        )
+        lzma_codec._new_alone_decompressor(None, tight, usage).decompress(stream(True))
     # The refused declaration is recorded at its full size.
     assert usage.snapshot().decoder_memory == 2 << 20
     # An unknown size needs one decoder, which fits.
@@ -341,7 +338,7 @@ class _Proxy:
     ``release_decoder`` shows here; PyPy frees a dropped proxy at a later collection.
     """
 
-    holds_decoder_child = True
+    closes_on_release = True
 
     def __init__(self, real: Decompressor) -> None:
         self._real = real
@@ -367,14 +364,14 @@ class _Proxy:
 
 
 class _Recording:
-    """Natives that wrap every Alone decoder in a :class:`_Proxy` and keep it."""
+    """A ``lzma_decompressor`` that wraps every Alone decoder in a :class:`_Proxy` and keeps it."""
 
     def __init__(self, *, old: bool) -> None:
-        self._inner: Any = _OldLiblzma() if old else IN_PROCESS
+        self._inner: Any = _OldLiblzma() if old else lzma_decompressor
         self.built: list[_Proxy] = []
 
-    def lzma_decompressor(self, **kwargs: Any) -> Decompressor:
-        proxy = _Proxy(self._inner.lzma_decompressor(**kwargs))
+    def __call__(self, **kwargs: Any) -> Decompressor:
+        proxy = _Proxy(self._inner(**kwargs))
         self.built.append(proxy)
         return cast(Decompressor, proxy)
 
@@ -400,19 +397,18 @@ def _held(obj: object, depth: int = 3) -> set[int]:
 )
 @pytest.mark.parametrize("chunk", [1, 1000])
 def test_every_decoder_the_stream_drops_is_released(
-    stream: bytes, old: bool, chunk: int
+    monkeypatch: pytest.MonkeyPatch, stream: bytes, old: bool, chunk: int
 ) -> None:
-    natives = _Recording(old=old)
-    dec = lzma_codec._new_alone_decompressor(
-        None, DecoderLimits(), cast(Natives, natives)
-    )
+    make = _Recording(old=old)
+    monkeypatch.setattr(xz_decoder, "lzma_decompressor", make)
+    dec = lzma_codec._new_alone_decompressor(None, DecoderLimits())
     try:
         _decode_into(dec, stream + b"JUNK", chunk=chunk)
     except lzma.LZMAError:
         pass
-    assert len(natives.built) == 2
+    assert len(make.built) == 2
     held = _held(dec)
-    for proxy in natives.built:
+    for proxy in make.built:
         assert proxy.closed is (id(proxy) not in held)
 
 

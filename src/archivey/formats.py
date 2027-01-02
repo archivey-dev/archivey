@@ -2493,7 +2493,7 @@ class ReaderContext:
         ``data`` holds exactly the member's compressed bytes, usually a
         :meth:`ReaderSource.view` of them. The returned stream gives the decoded bytes;
         return it in :class:`MemberData`. It applies the caller's decoder limits,
-        process isolation and accelerator settings, and translates the decoder's errors
+        accelerator settings, and translates the decoder's errors
         itself, so ``translate_exception`` never sees them.
 
         ``method`` is a compression method or a stream format. As a method, it is one
@@ -2595,7 +2595,7 @@ class ReaderContext:
         the exact length :meth:`decompress`'s ``size`` is: the codecs that need one
         to decode, ``LZO`` (raw LZO1X) and ``LZ4``, which here is one raw LZ4 block
         with no frame, get it as the most the block decodes to. The caller's decoder
-        limits, process isolation, accelerator settings and ``FormatPolicy`` apply,
+        limits, accelerator settings and ``FormatPolicy`` apply,
         as for :meth:`decompress`. The decoded block is held in memory, so a
         ``max_size`` above ``DecoderLimits.max_decoder_memory`` raises
         ``ResourceLimitError`` before anything decodes.
@@ -3203,7 +3203,7 @@ class CodecCall:
     ``None``."""
 
     # What ``speedup()`` needs, set by archivey (``codec_adapter``): the caller's
-    # excluded libraries and isolation, and the lease of what it hands out. Internal.
+    # excluded libraries, and the lease of what it hands out. Internal.
     # An init-only argument, kept on the instance by ``__post_init__``: not a field,
     # so ``fields()`` and ``asdict()`` show the documented ones, while
     # ``dataclasses.replace`` still passes it on (it reads an init-only argument with
@@ -3275,55 +3275,33 @@ class CodecCall:
         With ``optional=True``, for a native object that only speeds up a Python
         decoder the handler has: ``None`` when none of the handler's
         :attr:`CodecHandler.speedups` is installed and allowed by the caller's library
-        policy, or when the object must run in a decoder child and none can start, so
-        the handler decodes in Python. Otherwise the object is built with
+        policy, so the handler decodes in Python. Otherwise the object is built with
         ``libraries=``, the tuple of those it may use, in the handler's order, and
-        imports only those. archivey finds them without importing them, so the
-        object imports each inside ``try``/``except ImportError`` and skips one that
-        fails. If the object has a ``libraries_used()`` method, it
-        returns those it uses: archivey lists them in ``ArchiveReader.backends_used``,
-        and returns ``None`` when it uses none (one that imports but cannot decode).
-        archivey asks once, right after building the object; where the object runs in
-        a decoder child, the handler's later calls get that answer without asking the
-        child again. So the answer must not change once the object is built.
+        imports only those. archivey finds them without importing them, so the object
+        imports each inside ``try``/``except ImportError`` and skips one that fails. If
+        the object has a ``libraries_used()`` method, it returns those it uses: archivey
+        lists them in ``ArchiveReader.backends_used``, and returns ``None`` when it uses
+        none (one that imports but cannot decode). archivey asks once, right after
+        building the object, so the answer must not change once the object is built.
         Without that method, every library passed is listed. If it has a
-        ``libraries_failed()`` method, it returns a dict of each library passed that
-        was found but failed to import, to why (a string): archivey logs a warning for
-        each once per process and place (in a decoder child, or in the caller's
-        process), always in the caller's process (a decoder child's own log is not
-        kept), and passes it to no later object that runs in the place where it failed.
-        A library that failed in a decoder child is still passed to objects in the
-        caller's process, and the other way round.
+        ``libraries_failed()`` method, it returns a dict of each library passed that was
+        found but failed to import, to why (a string): archivey logs a warning for each
+        once per process, and passes it to no later object.
 
-        Without ``optional``, it is the object itself, or, where the caller's
-        ``ArchiveyConfig.process_isolation`` and :attr:`CodecHandler.native_isolation`
-        put it in a decoder child, a stand-in with the same methods and the ``eof``,
-        ``needs_input``, ``unused_data`` and ``unconsumed_tail`` attributes. The
-        arguments must be values ``marshal`` can send (bytes, numbers, strings and
-        containers of them).
+        What you get is the object behind a thin wrapper, with the same methods and
+        attributes, that runs in the caller's process. An exception the object raises
+        of a type in :attr:`CodecHandler.native_errors` becomes a :class:`NativeError`.
+        An unlisted one propagates as a bug. A Rust panic in the constructor or a
+        method raises ``CorruptionError``, and the object is not used again. Attribute
+        reads (``eof`` and the like) are not guarded: keep them plain field reads.
 
-        An exception the object raises of a type in
-        :attr:`CodecHandler.native_errors` becomes a :class:`NativeError`, in both
-        places. An unlisted one propagates as a bug. A child's stand-in rebuilds it
-        as itself when it is one of ``ValueError``, ``EOFError``, ``MemoryError``,
-        ``OverflowError``, ``OSError``, ``RuntimeError``, ``TypeError``,
-        ``SystemError``, ``IndexError``, ``KeyError`` or ``NotImplementedError``, and
-        any other type as an error of its own, so only a listed type gives the same
-        result in both places. A Rust panic in the
-        constructor or a method raises ``CorruptionError``, and the object is not used
-        again. Attribute reads (``eof`` and the like) are not guarded: keep them plain
-        field reads.
-
-        archivey gives back the decoder child when the stream closes, when
-        ``decompressor()`` raises, or when the codec drops the object, whichever
-        comes first. It also calls the object's own ``close`` then, once, if it has
-        one, did not panic and its child can still take a request; that ``close`` is
-        never re-run in a fresh child, and an error from it is logged and dropped.
-        The stand-in's own ``close`` is that same call, so an error from the
-        object's ``close`` never reaches the codec: check the end of a stream
-        through ``eof`` or a method. Raises ``ResourceUnavailableError`` when the
-        object must run in a child and none can start, and ``PluginError``
-        when the handler declares no :attr:`CodecHandler.native`."""
+        If the object has a ``close`` of its own and did not panic, archivey calls it
+        once: when the stream closes, when ``decompressor()`` raises, or when the codec
+        drops the object, whichever comes first. An error from it is logged and dropped.
+        The wrapper's own ``close`` is that same call, so an error from the object's
+        ``close`` never reaches the codec: check the end of a stream through ``eof`` or
+        a method. Raises ``PluginError`` when the handler declares no
+        :attr:`CodecHandler.native`."""
         return _native_codec().build_native(self, args, kwargs, optional=optional)
 
     def check_decoder_memory(
@@ -3413,9 +3391,8 @@ class ProbeContext(Protocol):
     makes one for each probe call; a probe never makes one.
 
     Everything it reads and decodes is held to the detection budget and the
-    caller's decoder limits, as core's own probes are, and runs under the caller's
-    ``ArchiveyConfig.process_isolation``: a probe given one cannot make detection
-    read or decode more of an untrusted source than core's probes may.
+    caller's decoder limits, as core's own probes are: a probe given one cannot make
+    detection read or decode more of an untrusted source than core's probes may.
     """
 
     @property
@@ -3446,7 +3423,7 @@ class ProbeContext(Protocol):
     def decodes(self, end: int) -> bool | None: ...
     def decodes(self, end: int | None = None) -> bool | None:
         """Whether the codec's own decompressor decodes the start of the source
-        without an error, under the caller's limits and isolation.
+        without an error, under the caller's limits.
 
         With no ``end``: the bytes the probe was handed, and always an answer. When
         they are the whole source, a stream that has not ended by its last byte does
@@ -3558,28 +3535,19 @@ class CodecHandler(ABC):
     module also goes in :attr:`requires`. For a library not shaped like one decoder
     object (a one-shot function, two libraries), name a small class, or a function
     that returns the object, in a module of your package that imports only those
-    libraries. ``None``: the codec is pure Python and never runs in a child
-    process."""
-
-    native_isolation: ClassVar[Literal["known_crashes", "native_decoders"]] = (
-        "native_decoders"
-    )
-    """The lowest ``ArchiveyConfig.process_isolation`` at which :attr:`native` runs
-    in a decoder child: ``"native_decoders"`` (never: no setting of today isolates it)
-    or ``"known_crashes"`` (under the default ``KNOWN_CRASHES``, for a library with a
-    history of memory-safety bugs). ``ProcessIsolation.NONE`` runs it in this process
-    whatever this says."""
+    libraries. ``None``: the codec is pure Python. The object runs in the caller's
+    process, where a crash in it ends that process, so name a library you trust with
+    damaged and hostile data."""
 
     native_errors: ClassVar[tuple[str, ...]] = ()
     """The names of the exception types :attr:`native` raises on bad data
     (``"LZ4BlockError"``, ``"error"``), matched by name alone because the module that
     raises one can differ by build. The name is the class's own ``__name__``: a class
     nested in another (``Decoder.Error``) is listed as ``"Error"``. Each reaches
-    :meth:`translate_exception` as a :class:`NativeError`, whether the object ran in
-    this process or in a child. A builtin type may be listed (``"OSError"``). A
-    ``UnicodeDecodeError`` over bytes (a library message that is not UTF-8) arrives as
-    ``RuntimeError`` with the message decoded, in both places, so list
-    ``"RuntimeError"`` for it."""
+    :meth:`translate_exception` as a :class:`NativeError`. A builtin type may be listed
+    (``"OSError"``). A ``UnicodeDecodeError`` over bytes (a library message that is not
+    UTF-8) arrives as
+    ``RuntimeError`` with the message decoded, so list ``"RuntimeError"`` for it."""
 
     speedups: ClassVar[tuple[str, ...]] = ()
     """Modules that only speed the codec up, by import name, preferred first

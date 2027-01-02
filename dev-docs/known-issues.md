@@ -282,7 +282,7 @@ check a newer run before assuming a later release still fails.
     call, segfault the interpreter; 900,000 bytes do not. 1,000,000 zero bytes or
     random bytes do not either.
 
-  A decoder child runs the same interpreter, so process isolation does not help.
+  A child process runs the same interpreter, so it would not help.
 
 **What archivey does.** It treats rapidgzip, python-lz4, pyppmd and inflate64 as absent under
 PyPy, whether installed or not (`deps.unused_reason` in `internal/streams/codecs/deps.py`;
@@ -363,16 +363,14 @@ the CI step split, the soak and A/B recipes, the recorded red runs and the 2026-
 **Symptom.** Under PyPy 3.11.17, a C extension's `bool` struct member (`Py_T_BOOL`) can read
 as an int. backports.zstd's `ZstdDecompressor.eof` reads `False` before a frame ends and the
 int `1` after it, where CPython gives `True`; `needs_input` read `False` in the same run.
-A check that wants `isinstance(value, bool)` drops it, which is how every zstd read in a
-decoder child failed with `AttributeError: eof`.
+A check that wants `isinstance(value, bool)` drops it, which is how every zstd read in
+the decoder child process that archivey had until 0.9.0 failed with
+`AttributeError: eof`.
 
-**What archivey does.** The decoder worker takes any int as a flag and sends `bool(value)`
-(`_state` in `internal/streams/codecs/decoder_worker.py`). Pinned by
-`test_a_flag_read_as_an_int_is_reported_as_a_bool` and
-`test_an_int_flag_reaches_the_parent_as_a_bool` in `tests/test_decoder_child.py`.
+**What archivey does.** It tests such a flag for truth and never for its type.
 
-**What remains.** Any other code that type-checks a flag read from a C extension for `bool`
-has the same gap. Truth tests (`if decoder.eof:`) are unaffected.
+**What remains.** Code that type-checks a flag read from a C extension for `bool`
+has this problem. Truth tests (`if decoder.eof:`) are unaffected.
 
 **Upstream.** Not filed with PyPy.
 

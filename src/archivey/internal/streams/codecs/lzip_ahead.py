@@ -15,7 +15,7 @@ import zlib
 from typing import cast
 
 from archivey.internal.streams.block_ahead import BlockJobs, InputAhead, Reserve
-from archivey.internal.streams.codecs.isolated import IN_PROCESS
+from archivey.internal.streams.codecs.natives import lzma_decompressor
 
 MAGIC = b"LZIP"
 HEADER_SIZE = 6
@@ -56,7 +56,7 @@ def _decode_member(
 ) -> tuple[bytearray, int] | None:
     """The member whose data ``pieces`` hold, without its header and trailer, and its
     CRC-32, when it decodes to ``size`` bytes and ends with them."""
-    decomp = IN_PROCESS.lzma_decompressor(format=lzma.FORMAT_ALONE)
+    decomp = lzma_decompressor(format=lzma.FORMAT_ALONE)
     decomp.decompress(alone_header(dictionary))
     out = bytearray(size)
     done = 0

@@ -93,9 +93,9 @@ from archivey.internal.streams.codecs import (
 )
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
 from archivey.internal.streams.codecs.bcj2_filter import Bcj2DecoderStream
-from archivey.internal.streams.codecs.isolated import IN_PROCESS
 from archivey.internal.streams.codecs.lzma2_restarts import Lzma2Restarts
 from archivey.internal.streams.codecs.lzma_filter_decoder import FilterStream
+from archivey.internal.streams.codecs.natives import lzma_decompressor
 from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
 from archivey.internal.streams.codecs.zstd_framing import (
     MAX_FRAME_HEADER_SIZE,
@@ -622,7 +622,7 @@ def _bcj_filter(coder: SevenZipCoder, filter_id: int) -> dict:
         # 4, IA64 16); find that at plan time, not on the first read. This only
         # builds the filter and decodes nothing, so it stays in this process under
         # every ``process_isolation``.
-        IN_PROCESS.lzma_decompressor(
+        lzma_decompressor(
             lzma.FORMAT_RAW, filters=[lzma_filter, {"id": lzma.FILTER_LZMA2}]
         )
     except lzma.LZMAError:
@@ -1093,7 +1093,6 @@ def _execute_stage(
         unpack_size=stage.unpack_size,
         seekable=seekable,
         owns_inner=owns_input,
-        natives=stream_config.natives,
         excluded=stream_config.excluded_libraries,
     )
 
@@ -1256,9 +1255,7 @@ def decode_whole(
             return None
         if config.usage is not None:
             config.usage.note_decoder_memory(dictionary, what)
-        decoder = config.natives.lzma_decompressor(
-            format=lzma.FORMAT_RAW, filters=[lzma_filter]
-        )
+        decoder = lzma_decompressor(format=lzma.FORMAT_RAW, filters=[lzma_filter])
         try:
             data = decoder.decompress(packed, size + 1)
         except lzma.LZMAError:

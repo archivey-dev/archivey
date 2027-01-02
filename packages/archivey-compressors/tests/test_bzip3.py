@@ -25,9 +25,8 @@ from archivey import (
     open_archive,
     open_pipe,
 )
-from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.config import DecoderLimits
 from archivey.detection_cost import TierSkip, TierSkipReason
-from archivey.exceptions import ResourceUnavailableError
 from archivey.types import Verification
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
@@ -37,7 +36,6 @@ LINES = b"".join(
     b"%07d the quick brown fox jumps over the lazy dog\n" % i for i in range(30000)
 )
 TAR_BZIP3 = ArchiveFormat(ContainerFormat.TAR, StreamFormat("bz3"))
-ISOLATIONS = list(ProcessIsolation)
 
 needs_bzip3 = requires("bz3")
 
@@ -66,26 +64,19 @@ def _read(source: object, **kwargs: object) -> bytes:
         return archive.read(member)
 
 
-def _config(isolation: ProcessIsolation = ProcessIsolation.NONE) -> ArchiveyConfig:
-    return ArchiveyConfig(process_isolation=isolation)
-
-
 # --- files the bzip3 tool wrote --------------------------------------------------
 
 
 @needs_bzip3
-@pytest.mark.parametrize("isolation", ISOLATIONS, ids=lambda i: i.name)
 @pytest.mark.parametrize(
     ("name", "data"),
     [("tiny.txt", b"hi\n"), ("empty.txt", b""), ("lines.txt", LINES)],
     ids=["tiny", "empty", "lines"],
 )
-def test_files_the_tool_wrote(
-    name: str, data: bytes, isolation: ProcessIsolation
-) -> None:
+def test_files_the_tool_wrote(name: str, data: bytes) -> None:
     path = FIXTURES / f"{name}.bz3"
     assert detect_format(path).format == archivey_compressors.BZIP3
-    with open_archive(path, config=_config(isolation)) as archive:
+    with open_archive(path) as archive:
         assert archive.format == archivey_compressors.BZIP3
         for member, stream in archive.stream_members():
             assert member.name == name
@@ -145,12 +136,11 @@ def _with_block_header(raw: bytes, index: int, compressed: int, decoded: int) ->
 
 
 @needs_bzip3
-@pytest.mark.parametrize("isolation", ISOLATIONS, ids=lambda i: i.name)
-def test_a_flipped_byte_fails_the_block_crc(isolation: ProcessIsolation) -> None:
+def test_a_flipped_byte_fails_the_block_crc() -> None:
     raw = bytearray(_bz3(LINES))
     raw[9 + 8 + 2] ^= 0x01  # inside the first block's CRC-32
     with pytest.raises(CorruptionError, match="does not decode"):
-        _read(io.BytesIO(bytes(raw)), config=_config(isolation))
+        _read(io.BytesIO(bytes(raw)))
 
 
 @needs_bzip3
@@ -171,7 +161,7 @@ def test_block_sizes_outside_the_block_size_are_refused(
 ) -> None:
     raw = _with_block_header(_bz3(LINES), 0, compressed, decoded)
     with pytest.raises(CorruptionError, match=message):
-        _read(io.BytesIO(raw), format=archivey_compressors.BZIP3, config=_config())
+        _read(io.BytesIO(raw), format=archivey_compressors.BZIP3)
 
 
 @needs_bzip3
@@ -182,15 +172,12 @@ def test_a_literal_block_must_decode_to_its_own_bytes() -> None:
     pos, compressed, _ = _blocks(raw)[0]
     forged = _with_block_header(raw, 0, compressed, 100)
     with pytest.raises(CorruptionError, match="literal block of 11 bytes declares 100"):
-        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3)
     assert pos == 9
 
 
 @needs_bzip3
-@pytest.mark.parametrize("isolation", ISOLATIONS, ids=lambda i: i.name)
-def test_a_block_that_declares_more_than_it_holds_is_refused(
-    isolation: ProcessIsolation,
-) -> None:
+def test_a_block_that_declares_more_than_it_holds_is_refused() -> None:
     """bzip3 0.1.10 checked the CRC over the bytes the block held and returned as many as
     the header declares, the rest uninitialized memory. Only for a block that goes
     through LZP and not RLE (model 2), which both versions write for this text."""
@@ -204,7 +191,6 @@ def test_a_block_that_declares_more_than_it_holds_is_refused(
         _read(
             io.BytesIO(forged),
             format=archivey_compressors.BZIP3,
-            config=_config(isolation),
         )
 
 
@@ -215,7 +201,7 @@ def test_a_literal_block_holds_at_most_64_bytes() -> None:
     block = struct.pack("<Ii", 0, -1) + b"x" * 65
     forged = raw[:pos] + struct.pack("<ii", len(block), 65) + block
     with pytest.raises(CorruptionError, match="literal block of 73 bytes"):
-        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3)
 
 
 @needs_bzip3
@@ -227,7 +213,7 @@ def test_a_block_shorter_than_its_own_header_is_refused(model: int) -> None:
     block = struct.pack("<Iib", 0, 0, model)
     forged = raw[:pos] + struct.pack("<ii", len(block), decoded) + block
     with pytest.raises(CorruptionError, match="shorter than its own header"):
-        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3)
 
 
 @needs_bzip3
@@ -236,7 +222,7 @@ def test_the_decoded_size_must_match_the_header() -> None:
     pos, compressed, decoded = _blocks(raw)[0]
     forged = _with_block_header(raw, 0, compressed, decoded - 1)
     with pytest.raises(CorruptionError):
-        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3)
     assert pos == 9
 
 
@@ -296,20 +282,19 @@ def test_bytes_after_the_last_block(tail: bytes) -> None:
 
 
 @needs_bzip3
-@pytest.mark.parametrize("isolation", ISOLATIONS, ids=lambda i: i.name)
 @pytest.mark.parametrize("chunk", [4 << 10, 1 << 20], ids=["4KiB", "1MiB"])
 @pytest.mark.parametrize(
     "tail", [b"\xff" * 16, "copy"], ids=["bad block header", "second file"]
 )
 def test_a_bad_block_header_comes_after_the_good_blocks_output(
-    isolation: ProcessIsolation, chunk: int, tail: bytes | str
+    chunk: int, tail: bytes | str
 ) -> None:
     """A block header that fails its checks raises only once every byte of the good
     blocks before it is read (member-streams.md §2)."""
     raw = (FIXTURES / "lines.txt.bz3").read_bytes()
     raw += raw if tail == "copy" else tail
     got = bytearray()
-    with open_archive(io.BytesIO(raw), config=_config(isolation)) as archive:
+    with open_archive(io.BytesIO(raw)) as archive:
         (member,) = archive.members()
         with (
             archive.open(member) as stream,
@@ -413,7 +398,7 @@ def test_detection_does_not_build_a_decoder_for_huge_blocks() -> None:
     )
 
 
-# --- the package and the child process ---------------------------------------------
+# --- the package -------------------------------------------------------------------
 
 
 def test_without_the_package_the_error_names_the_extra(
@@ -433,48 +418,6 @@ def test_an_excluded_package_is_not_used() -> None:
     config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={"bz3"}))
     with pytest.raises(PackageNotInstalledError, match="exclude"):
         _read(io.BytesIO(raw), config=config)
-
-
-@needs_bzip3
-def test_no_child_process_is_resource_unavailable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """bzip3 decodes only in a child unless NONE, so NONE is the advice."""
-    from archivey.internal import native_codec
-
-    monkeypatch.setattr(
-        native_codec,
-        "decoder_child_unavailable_reason",
-        lambda codec: "no children here",
-    )
-    raw = (FIXTURES / "tiny.txt.bz3").read_bytes()
-    with pytest.raises(ResourceUnavailableError, match=r"ProcessIsolation\.NONE"):
-        _read(io.BytesIO(raw))
-    assert _read(io.BytesIO(raw), config=_config(ProcessIsolation.NONE)) == b"hi\n"
-
-
-@needs_bzip3
-def test_the_package_is_imported_here_only_under_none() -> None:
-    import subprocess
-    import sys
-
-    script = (
-        "import sys, archivey\n"
-        "from archivey import ArchiveyConfig, open_archive\n"
-        "from archivey.config import ProcessIsolation\n"
-        "for iso in (ProcessIsolation.KNOWN_CRASHES, ProcessIsolation.NONE):\n"
-        "    with open_archive(sys.argv[1], config=ArchiveyConfig("
-        "process_isolation=iso)) as a:\n"
-        "        a.read(a.members()[0])\n"
-        "    print(iso.name, 'bz3' in sys.modules)\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", script, str(FIXTURES / "tiny.txt.bz3")],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert result.stdout.split() == ["KNOWN_CRASHES", "False", "NONE", "True"]
 
 
 @needs_bzip3
@@ -558,7 +501,7 @@ def test_a_block_exactly_as_long_as_its_own_header_reaches_the_decoder(
     block = struct.pack("<Iib", 0, 0, model) + bytes(4 * sizes)
     forged = raw[:pos] + struct.pack("<ii", len(block), decoded) + block
     with pytest.raises(CorruptionError, match="does not decode: Failed"):
-        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3)
 
 
 @needs_bzip3
@@ -571,7 +514,7 @@ def test_a_block_of_exactly_the_bound_is_not_refused_by_its_size() -> None:
     block = bytes(bound)
     forged = raw[:pos] + struct.pack("<ii", bound, decoded) + block
     with pytest.raises(CorruptionError, match="does not decode"):
-        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3)
 
 
 @needs_bzip3

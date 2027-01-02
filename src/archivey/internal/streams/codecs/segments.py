@@ -29,14 +29,13 @@ that is fed it: a trial is fed 1 KiB first and twice as much each call after (64
 most), so one that fails in its first bytes charges little, and one that fails late
 charges what it decoded. Before a trial builds a decoder, a pure check of the block
 header (``_plausible_block``) refuses most false candidates. The work of the trials that
-fail (each decoder built counts 4 KiB, or 64 KiB in a child process under
-``process_isolation``) is bounded by four times the bytes the finder examined, plus 1
-MiB, with ``max_search_bytes`` or without it: past that, the search ends with a
-``search_limit`` record, so its cost stays linear in the input (DR-9). The trial's
-output counts toward the listing's decoded bytes through ``draw``, the caller's tally: a
-limit error there ends the search with that error, as any limit ends a listing. A trial
-decodes a segment's first unit, which the segment's read decodes again: a decoder's
-state cannot be kept or copied.
+fail (each decoder built counts 4 KiB) is bounded by four times the bytes the finder
+examined, plus 1 MiB, with ``max_search_bytes`` or without it: past that, the search
+ends with a ``search_limit`` record, so its cost stays linear in the input (DR-9). The
+trial's output counts toward the listing's decoded bytes through ``draw``, the caller's
+tally: a limit error there ends the search with that error, as any limit ends a listing.
+A trial decodes a segment's first unit, which the segment's read decodes again: a
+decoder's state cannot be kept or copied.
 
 **Decoders** (design §11). Segments and trials use archivey's own decode of the codec
 (bzip2 one block at a time), never an accelerator, which decodes a whole stream from
@@ -90,6 +89,7 @@ from archivey.internal.streams.codecs.framed_decoder import (
     BlockState,
     FramedDecoder,
 )
+from archivey.internal.streams.codecs.natives import bz2_decompressor
 from archivey.internal.streams.codecs.xz_decoder import (
     _XZ_STREAM_MAGIC,
     STREAM_HEADER_SIZE,
@@ -382,11 +382,11 @@ def find_next_segment(
     output toward the listing's decoded bytes and may raise a limit error, which this
     raises; ``draw_again`` (``draw`` when not given) counts output that the failed
     unit's reader counted before, decoded again. ``config`` gives the trial its
-    decoder limits and process isolation.
-    ``failed_output``: the bytes that unit handed out (:meth:`StructuredCodec.jump`).
-    ``failed_decoded``: the offset in the decoded stream where the failed unit's
-    output starts, when known (``DecompressorStream.damaged_unit_offset`` plus the
-    failed segment's ``decoded_start``); a codec whose units store their sizes turns
+    decoder limits. ``failed_output``: the bytes that unit handed out
+    (:meth:`StructuredCodec.jump`). ``failed_decoded``: the offset in the decoded stream
+    where the failed unit's output starts, when known
+    (``DecompressorStream.damaged_unit_offset`` plus the failed segment's
+    ``decoded_start``); a codec whose units store their sizes turns
     it into the next segment's ``decoded_start`` (design §4).
 
     A codec whose stream stores where its units start (:class:`StructuredCodec`:
@@ -718,7 +718,7 @@ class _Bzip2Segments:
 
         def new(restart: BlockStart | None) -> Bzip2BlockDecompressor:
             return Bzip2BlockDecompressor(
-                config.natives.bz2_decompressor,
+                bz2_decompressor,
                 memory_cap=config.decoder_limits.max_decoder_memory,
                 restart=restart,
             )
@@ -861,7 +861,7 @@ def _decode_first_block(
     and so do limit errors and errors from a caller's source. What ``draw`` raises
     propagates as that same exception, whatever its type."""
     decomp = Bzip2BlockDecompressor(
-        config.natives.bz2_decompressor,
+        bz2_decompressor,
         memory_cap=config.decoder_limits.max_decoder_memory,
         restart=restart,
         on_output=draw,
@@ -1083,7 +1083,6 @@ class _XzSegments:
                 data_end,
                 kind,
                 limits=config.decoder_limits,
-                natives=config.natives,
                 head=head,
                 draw=draw,
             )
@@ -1221,7 +1220,6 @@ class _XzSegments:
                 index_built=lambda: False,
                 limits=config.decoder_limits,
                 reported_checks=reported,
-                natives=config.natives,
                 filters_off=filters_off,
                 origin=origin,
                 segment_start=start,

@@ -155,10 +155,9 @@ otherwise the open is refused. One case is left: an import hook that is added *d
 the import, by the module itself or by another thread. Its file is refused after it ran.
 A package that does this could run the code itself, so nothing is lost.
 
-A codec's `native` may name a module of its own package. The decoder child then gets
-that module's listed file, which may be inside a zip file on `sys.path`, and runs it
-without importing the package. A module that the distribution does not list is refused
-before any decode. A `native` that names a library's module is imported by name.
+A codec's `native` may name a module of its own package, which may be inside a zip file
+on `sys.path`. A module that the distribution does not list is refused before any
+decode. A `native` that names a library's module is imported by name.
 
 ## 5. Decisions
 

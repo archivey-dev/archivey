@@ -133,17 +133,10 @@ class PpmdCodec(StreamCodec):
     @override
     def requirement_under(self, excluded: LibrariesOff) -> MissingComponent | None:
         requirement = super().requirement_under(excluded)
-        old = deps.pyppmd.too_old()
+        old = deps.pyppmd.too_old_reason()
         if requirement is None or not old or requirement.reason:
             return requirement
-        # Installed, so "install it" is not the fix.
-        minimum = ".".join(map(str, deps.PYPPMD_MINIMUM))
-        return replace(
-            requirement,
-            reason=f"archivey needs pyppmd {minimum} or newer, and pyppmd {old}, which "
-            "can crash on damaged data, is installed: run "
-            f"pip install 'pyppmd>={minimum}'",
-        )
+        return replace(requirement, reason=old)
 
     @override
     def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:

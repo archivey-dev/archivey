@@ -2,9 +2,7 @@
 (compress-utils) and a CRC-32C (google-crc32c, else crc32c).
 
 :class:`SnappyNative` is what ``SnappyHandler.native`` names, built by
-``call.native(optional=True)`` in this process or in a decoder child. It imports
-nothing from archivey, so a child loads it without archivey's package (``import
-archivey.internal`` alone takes half a second there).
+``call.native(optional=True)``.
 """
 
 from __future__ import annotations
@@ -22,8 +20,7 @@ CRCS = ("google_crc32c", "crc32c")
 
 def compress_utils_has(module: Any, algorithm: str) -> bool:
     """Whether the compress-utils ``module`` decodes ``algorithm`` (``"lzo"``,
-    ``"snappy"``). ``lzop_worker`` has the same check for LZO1X (this module imports
-    nothing from archivey). Each algorithm is a build
+    ``"snappy"``). ``lzop_worker`` has the same check for LZO1X. Each algorithm is a build
     option of compress-utils, and a build without one raises ``CompressError`` for
     every input, as it does for damaged data.
     ``is_available`` is in every version archivey accepts (0.12.1 and later)."""
@@ -50,7 +47,7 @@ def _import(name: str, failed: dict[str, str]) -> Any:
         # anything): read as if it were absent, as ``LazyOptional.load`` does in
         # core. Only a package found on disk is imported here, so this is never a
         # plain "not installed". ``libraries_failed`` hands it to archivey, which
-        # warns in the caller's process: a decoder child's log is not kept.
+        # warns once per process.
         failed[name] = repr(exc)
         return None
 
@@ -67,7 +64,7 @@ def _decoder(module: Any) -> Callable[[bytes, int], bytes | None] | None:
     def decode(block: bytes, size: int) -> bytes | None:
         try:
             # expected_size is an upper bound on the output, so this cannot
-            # allocate more than the varint the parent already checked.
+            # allocate more than the varint the caller already checked.
             return decompress(block, algorithm, expected_size=size)
         except error:
             return None
@@ -124,7 +121,7 @@ class SnappyNative:
         return self._failed
 
     def chunk(self, body: bytes, size: int) -> tuple[bytes, int] | None:
-        """One data chunk's work, so its bytes cross a child's pipe once each way.
+        """One data chunk's work, the decode and the CRC in one call.
 
         With ``size`` >= 0, ``body`` is a raw block declaring ``size`` bytes, decoded
         here; ``None`` when the decoder refuses it. With ``size`` -1, ``body`` is the

@@ -54,6 +54,7 @@ from archivey.internal.streams.codecs.framed_decoder import (
     StreamStart,
     stream_magic,
 )
+from archivey.internal.streams.codecs.natives import bz2_decompressor
 from archivey.internal.streams.codecs.rapidgzip_child import (
     crashed_on_data,
     rapidgzip_child_unavailable_reason,
@@ -994,11 +995,11 @@ class Bzip2Codec(StreamCodec):
             # a crafted block (dev-docs/formats/bzip2.md §2.3), and the open after
             # detection decodes that block again. That open checks every block, so a
             # damaged first block raises there.
-            return config.natives.bz2_decompressor()
+            return bz2_decompressor()
         # One block at a time, each block's output held until its CRC passes
         # (``bzip2_blocks``).
         return Bzip2BlockDecompressor(
-            config.natives.bz2_decompressor,
+            bz2_decompressor,
             memory_cap=config.decoder_limits.max_decoder_memory,
             restart=params.restart,
         )

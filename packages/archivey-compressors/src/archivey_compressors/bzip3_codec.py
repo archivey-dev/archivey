@@ -23,8 +23,9 @@ header: a negative compressed size reached ``memcpy`` as a huge length, and a li
 block returned as many bytes of the buffer as the header's decoded size said,
 whatever the block held. So this module reads the framing itself, checks every size
 against the block size and the block's own header, and hands the native decoder one
-whole, checked block at a time. The decoder runs in a child process unless
-``process_isolation`` is ``NONE``: libbzip3 had seven memory-safety CVEs in 2023.
+whole, checked block at a time. It runs in the caller's process: 0.1.11, the oldest
+version archivey uses, came through a long fuzzing run with no memory error
+(``dev-docs/formats/bzip3.md`` §4).
 
 **Seeking.** Every block decodes on its own, and its header gives both its compressed
 and decoded size. Under declared seek demand each block a read reaches is a seek point
@@ -308,8 +309,7 @@ class Bzip3Decompressor:
         try:
             return self._native.decompress(data)
         except NativeError as exc:
-            # The binding's ValueError (``Bzip3Handler.native_errors``), here or
-            # from a decoder child.
+            # The binding's ValueError (``Bzip3Handler.native_errors``).
             raise CorruptionError(
                 f"bzip3 block does not decode: {exc.message or exc.type_name}"
             ) from None
@@ -387,9 +387,6 @@ class Bzip3Handler(CodecHandler):
     requires = ("bz3",)
     install_hint = "pip install archivey[bzip3]"
     native = "bz3.backends:BZ3Decompressor"
-    # In a child unless ``process_isolation`` is ``NONE``: libbzip3 had seven
-    # memory-safety CVEs in 2023.
-    native_isolation = "known_crashes"
     native_errors = ("ValueError",)
 
     @override

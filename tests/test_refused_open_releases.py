@@ -24,7 +24,6 @@ from typing import Any, cast
 import pytest
 
 from archivey import ArchiveyError, PackageNotInstalledError, open_archive
-from archivey.internal.streams.codecs import decoder_child
 
 pytestmark = pytest.mark.skipif(
     not Path("/proc/self/fd").is_dir(), reason="counts open files through /proc"
@@ -79,8 +78,6 @@ class _Held:
     """What the process holds: open files, entries of the temporary folder, children."""
 
     def __init__(self, temp: Path, children: list[subprocess.Popen[bytes]]) -> None:
-        # Idle decoder processes are kept on purpose, for the next stream.
-        decoder_child.POOL.close_idle()
         self.files: dict[str, str] = {}
         for entry in os.listdir("/proc/self/fd"):
             try:
@@ -117,7 +114,6 @@ def held(
 
     monkeypatch.setattr(subprocess.Popen, "__init__", noting)
     yield lambda: _Held(temp, children)
-    decoder_child.POOL.close_idle()
 
 
 class _FileCalls:

@@ -8,9 +8,8 @@ then a bounded trial decode through the :class:`~archivey.formats.ProbeContext`.
 archivey-speedups' decoder (``call.speedup("brotli")``) says where the stream ends. The
 ``brotli`` package does not, so :class:`BrotliDecompressor` finds the end for it.
 Its ``brotli.Decompressor`` is the handler's native object
-(``brotli_worker.BrotliNative``), so the caller's process isolation can put it in a
-decoder child; the package is imported only there, because it re-enables the GIL on a
-free-threaded build.
+(``brotli_worker.BrotliNative``); the package is imported only there, because it
+re-enables the GIL on a free-threaded build.
 """
 
 from __future__ import annotations

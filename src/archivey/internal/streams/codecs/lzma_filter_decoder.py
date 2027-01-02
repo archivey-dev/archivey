@@ -16,7 +16,7 @@ from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels import BranchDecoder
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
+from archivey.internal.streams.codecs.natives import lzma_decompressor
 from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
@@ -86,14 +86,12 @@ class FilterDecoder(BaseDecoder):
         *,
         lzma_filter: Mapping[str, int],
         unpack_size: int,
-        natives: Natives = IN_PROCESS,
     ) -> None:
         self._lzma_filter = dict(lzma_filter)
         self._unpack_size = unpack_size
-        self._natives = natives
         self._produced = 0
         self._framer = _Lzma2Framer()
-        self._decomp: Decompressor = natives.lzma_decompressor(
+        self._decomp: Decompressor = lzma_decompressor(
             format=lzma.FORMAT_RAW,
             filters=[self._lzma_filter, {"id": lzma.FILTER_LZMA2}],
         )
@@ -104,7 +102,6 @@ class FilterDecoder(BaseDecoder):
         return FilterDecoder(
             lzma_filter=self._lzma_filter,
             unpack_size=self._unpack_size,
-            natives=self._natives,
         )
 
     def feed(self, chunk: bytes, max_length: int = -1) -> DecodeOut:
@@ -220,7 +217,6 @@ def branch_maker(
     start_offset: int,
     *,
     excluded: LibrariesOff,
-    natives: Natives,
 ) -> Callable[[], BranchDecoder] | None:
     """What builds the ARM64 or RISC-V filter for ``filter_id``, as
     :func:`archivey.internal.kernels.filters` picks it. ``None`` for a filter liblzma
@@ -235,20 +231,16 @@ def branch_maker(
 def _filter_decoder(
     lzma_filter: Mapping[str, int],
     unpack_size: int,
-    natives: Natives,
     excluded: LibrariesOff,
 ) -> FilterDecoder | BranchFilterDecoder:
     make_branch = branch_maker(
         lzma_filter["id"],
         lzma_filter.get("start_offset", 0),
         excluded=excluded,
-        natives=natives,
     )
     if make_branch is not None:
         return BranchFilterDecoder(make_branch=make_branch, unpack_size=unpack_size)
-    return FilterDecoder(
-        lzma_filter=lzma_filter, unpack_size=unpack_size, natives=natives
-    )
+    return FilterDecoder(lzma_filter=lzma_filter, unpack_size=unpack_size)
 
 
 def FilterStream(
@@ -259,7 +251,6 @@ def FilterStream(
     seekable: bool = False,
     collector: DiagnosticCollector | None = None,
     owns_inner: bool = False,
-    natives: Natives = IN_PROCESS,
     excluded: LibrariesOff,
 ) -> DecompressorStream:
     """Apply a filter-only stage — BCJ branch filter or Delta (forward-only).
@@ -276,9 +267,7 @@ def FilterStream(
     del collector  # accepted for call-site uniformity; BCJ emits no diagnostics today
     return DecompressorStream(
         path,
-        make_decoder=lambda _p, _i: _filter_decoder(
-            lzma_filter, unpack_size, natives, excluded
-        ),
+        make_decoder=lambda _p, _i: _filter_decoder(lzma_filter, unpack_size, excluded),
         codec_name="filter",
         seekable=seekable,
         owns_inner=owns_inner,

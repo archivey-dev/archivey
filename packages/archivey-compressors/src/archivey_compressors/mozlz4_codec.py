@@ -24,8 +24,7 @@ decode to (255 bytes per input byte) before the decode allocates it. A detection
 decodes at most 1 MiB (``_size_check``).
 
 The block decodes in ``lz4.block``, which the handler names as its native object
-(``mozlz4_worker.Lz4Block``), so the caller's process isolation can put it in a decoder
-child.
+(``mozlz4_worker.Lz4Block``).
 """
 
 from __future__ import annotations
@@ -157,8 +156,6 @@ class MozLz4Decompressor:
         # One copy of the input at a time: the bytearray goes before the decode.
         block = bytes(self._input)
         self._input = bytearray()
-        # Made for the decode and closed after it, so a decoder child is held only
-        # while it decodes.
         decoder = self._native()
         try:
             decoded = decoder.decompress(block, uncompressed_size=size)

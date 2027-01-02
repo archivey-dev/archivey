@@ -60,8 +60,8 @@ and Zoo methods, `.Z`, the old ZIP methods, the legacy LZ4 frame, LZO and Snappy
 [archivey-speedups](install.md#faster-decoders-archivey-speedups) package replaces many of these
 decoders with faster ones in Rust.
 
-Some decoders written in C can crash on bad data, so archivey runs those in a child process, and can
-run every decoder in one. [Security](security.md#decoders-in-a-child-process) says which.
+One of them, rapidgzip, can crash on bad data, so archivey runs it in a
+[child process](security.md#decoders-in-a-child-process).
 
 RAR is the exception. No good library decodes it, so archivey decompresses RAR data by running an
 external program, `unrar`, `rar` or `unar`, and reading its output through a pipe, as the rarfile

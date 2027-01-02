@@ -57,16 +57,16 @@ Parsing in Python still needs care in three places:
   the RPM reader, where every file of a hard-link set kept its own copy of the set, so
   4,000 files sharing one inode take 129 MiB to list (fix in review: PR 1392).
 
-## Layer 2: native decoders in a child process
+## Layer 2: a native decoder that crashes, in a child process
 
 A native decoder can crash the process on bad input: rapidgzip aborts on a truncated
 stream. Nothing at the Python level can prevent that in every case, so it runs in a
 child process ([page 6](06-streams-and-codecs.md#child-processes), [process
 isolation](../topics/process-isolation.md)). A crash becomes `CorruptionError`. The rule
-is "observed crashes", not "native code", with one precaution: libbzip3, a young library
-with memory-safety fixes in its recent releases, is isolated too. The standard library's
-decoders are native and stay in-process. pyppmd before 1.3.3 crashed too, so archivey
-refuses to use an older one.
+is "observed crashes", not "native code": every other native decoder stays in-process,
+the standard library's included. pyppmd before 1.3.3 crashed too, so archivey refuses to
+use an older one, and libbzip3 came back into the process after it was fuzzed
+([ADR 0024](../decisions/0024-bzip3-in-process-no-decoder-child.md)).
 
 The child is a crash boundary, not a sandbox. It has the caller's user and filesystem,
 and no timeout.

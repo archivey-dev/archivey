@@ -114,7 +114,7 @@ def _kernel_decoder(kernel: BlockDecompress) -> Callable[[bytes, int], bytes]:
 
 
 def _native_decoder(native: Any) -> Callable[[bytes, int], bytes]:
-    """compress-utils' LZO1X decoder, here or in a decoder child, with the Python
+    """compress-utils' LZO1X decoder, with the Python
     decoder's contract."""
     decode = native.decompress
 
@@ -152,8 +152,8 @@ def block_decoder(call: CodecCall) -> Callable[[bytes, int], bytes]:
 
 class _FirstBlock:
     """:func:`block_decoder`, chosen at the first compressed block: a file of stored
-    blocks (``lzop -1`` keeps a block that does not shrink) starts no decoder child
-    and lists no package it did not use."""
+    blocks (``lzop -1`` keeps a block that does not shrink) lists
+    no package it did not use."""
 
     def __init__(self, call: CodecCall) -> None:
         self._call = call

@@ -34,7 +34,6 @@ if TYPE_CHECKING:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.resource_usage import ResourceUsageRecorder
     from archivey.internal.streams.codecs.base import StreamCodec
-    from archivey.internal.streams.codecs.isolated import Natives
     from archivey.internal.streams.decompressor_stream import PrebuiltIndex
 
 # Only the names other modules import from here. ``ArchiveyConfig`` and
@@ -134,9 +133,8 @@ class StreamConfig:
     directly (detection, tests) is still decoding a file someone else wrote."""
 
     process_isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES
-    """The caller's :class:`~archivey.config.ProcessIsolation`: what a
-    codec that may decode in a child process (rapidgzip, a package codec's
-    ``CodecCall.native``) reads."""
+    """The caller's :class:`~archivey.config.ProcessIsolation`: whether
+    rapidgzip, which runs only in a child process, may be used."""
 
     collector: DiagnosticCollector | None = field(default=None, compare=False)
     """The reader's (or ``open_stream``'s) diagnostic collector, so a codec stream that
@@ -213,14 +211,6 @@ class StreamConfig:
     """The caller's ``ArchiveyConfig.decode_threads`` as a number: how many threads a
     codec whose data is a run of independent blocks may decode them on
     (``streams.block_ahead``)."""
-
-    @property
-    def natives(self) -> Natives:
-        """What builds the native decoders."""
-        # Imported here: the codecs package imports this module.
-        from archivey.internal.streams.codecs.isolated import IN_PROCESS
-
-        return IN_PROCESS
 
     @property
     def records_restart_points(self) -> bool:
@@ -337,8 +327,7 @@ def probe_dictionary_origin(declared: int) -> str:
 # The attribute a ``ResourceLimitError`` carries when the caller's
 # ``max_decoder_memory`` refused the decoder: ``(cap, needed)``. A private attribute
 # rather than a subclass, so the caller still sees the public type; it lives in the
-# instance ``__dict__``, which pickling keeps (``ArchiveyError.__reduce__``), so a
-# refusal from a decoder child arrives with it.
+# instance ``__dict__``, which pickling keeps (``ArchiveyError.__reduce__``).
 _CAP_REFUSAL_ATTR = "_archivey_decoder_cap_refusal"
 
 

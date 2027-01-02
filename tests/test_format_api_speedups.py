@@ -1,8 +1,7 @@
 """``ReaderContext.speedup`` and ``CodecCall.speedup``: a plugin asks for one of
 archivey-speedups' kernels by name. It gets the kernel when it can run, and ``None``
-when it can't, so the plugin falls back to its own Python decoder. archivey gives back
-the decoder child of every kernel object it handed out when the stream or the reader
-closes."""
+when it can't, so the plugin falls back to its own Python decoder. archivey closes
+every native object it handed out when the stream or the reader closes."""
 
 from __future__ import annotations
 
@@ -130,31 +129,31 @@ def test_an_unknown_kernel_name_is_a_usage_error() -> None:
         call.speedup("bcj2")  # pyrefly: ignore[no-matching-overload]  # ty: ignore[no-matching-overload]
 
 
-# --- giving back the decoder children ---------------------------------------------------
+# --- closing the native objects ---------------------------------------------------------
 
 
-class _FakeChild:
-    """A native object in a decoder child, as ``native_codec.ChildNative`` marks it."""
+class _FakeNative:
+    """A native object with a ``close`` of its own."""
 
-    holds_decoder_child = True
-    made: ClassVar[list[_FakeChild]] = []
+    closes_on_release = True
+    made: ClassVar[list[_FakeNative]] = []
 
     def __init__(self, **_: Any) -> None:
         self.closed = 0
-        _FakeChild.made.append(self)
+        _FakeNative.made.append(self)
 
     def close(self) -> None:
         self.closed += 1
 
 
-def _hold_a_child(call: CodecCall) -> None:
-    """Put a child on the lease ``call`` has, as ``CodecCall.native`` does."""
-    kernels.speedups_of(call).lease.add(_FakeChild())
+def _hold_a_native(call: CodecCall) -> None:
+    """Put a native object on the lease ``call`` has, as ``CodecCall.native`` does."""
+    kernels.speedups_of(call).lease.add(_FakeNative())
 
 
 @pytest.fixture(autouse=True)
-def _no_children_yet() -> None:
-    _FakeChild.made = []
+def _none_made_yet() -> None:
+    _FakeNative.made = []
 
 
 def test_the_kernel_types_are_public() -> None:
@@ -193,23 +192,23 @@ class _EqualToyHandler(ToyHandler):
     made: ClassVar[type[ToyDecompressor]] = _Equal
 
     def decompressor(self, call: CodecCall) -> ToyDecompressor:
-        _hold_a_child(call)
+        _hold_a_native(call)
         return type(self).made()
 
 
-def test_two_equal_decoders_give_back_only_their_own_children() -> None:
+def test_two_equal_decoders_close_only_their_own_objects() -> None:
     with registration_scope():
         register_codec(_EqualToyHandler)
         first = open_stream(io.BytesIO(_toy_stream()), format=TOY)
         second = open_stream(io.BytesIO(_toy_stream()), format=TOY)
         assert first.read() == second.read() == b"hello"
         first.close()
-        assert [c.closed for c in _FakeChild.made] == [1, 0]
+        assert [c.closed for c in _FakeNative.made] == [1, 0]
         second.close()
-    assert [c.closed for c in _FakeChild.made] == [1, 1]
+    assert [c.closed for c in _FakeNative.made] == [1, 1]
 
 
-def test_an_unhashable_decoder_gives_back_its_children(
+def test_an_unhashable_decoder_closes_its_objects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_EqualToyHandler, "made", _Unhashable)
@@ -217,7 +216,7 @@ def test_an_unhashable_decoder_gives_back_its_children(
         register_codec(_EqualToyHandler)
         with open_stream(io.BytesIO(_toy_stream()), format=TOY) as stream:
             assert stream.read() == b"hello"
-    assert [c.closed for c in _FakeChild.made] == [1]
+    assert [c.closed for c in _FakeNative.made] == [1]
 
 
 class _SetupError(Exception):
@@ -226,7 +225,7 @@ class _SetupError(Exception):
 
 class _FailingToyHandler(ToyHandler):
     def decompressor(self, call: CodecCall) -> ToyDecompressor:
-        _hold_a_child(call)
+        _hold_a_native(call)
         raise _SetupError("bad header")
 
     def translate_exception(self, exc: Exception) -> ArchiveyError | None:
@@ -235,7 +234,7 @@ class _FailingToyHandler(ToyHandler):
         return None
 
 
-def test_a_codec_whose_setup_fails_gives_back_its_children() -> None:
+def test_a_codec_whose_setup_fails_closes_its_objects() -> None:
     with registration_scope():
         register_codec(_FailingToyHandler)
         with (
@@ -243,10 +242,10 @@ def test_a_codec_whose_setup_fails_gives_back_its_children() -> None:
             open_stream(io.BytesIO(_toy_stream()), format=TOY) as stream,
         ):
             stream.read()
-        # The traceback still holds the call; the children are back all the same.
+        # The traceback still holds the call; the objects are closed all the same.
         assert raised.value is not None
-        assert _FakeChild.made
-        assert all(c.closed == 1 for c in _FakeChild.made)
+        assert _FakeNative.made
+        assert all(c.closed == 1 for c in _FakeNative.made)
 
 
 # ``CodecCall``'s documented fields.
@@ -354,7 +353,7 @@ def test_the_guides_lzw_adapter_reads_a_whole_stream() -> None:
 class _CopyingToyHandler(ToyHandler):
     def decompressor(self, call: CodecCall) -> ToyDecompressor:
         inner = dataclasses.replace(call, properties=call.properties)
-        _hold_a_child(inner)
+        _hold_a_native(inner)
         return super().decompressor(call)
 
 
@@ -363,11 +362,11 @@ def test_a_copied_call_keeps_the_callers_lease() -> None:
         register_codec(_CopyingToyHandler)
         with open_stream(io.BytesIO(_toy_stream()), format=TOY) as stream:
             assert stream.read() == b"hello"
-    assert [c.closed for c in _FakeChild.made] == [1]
+    assert [c.closed for c in _FakeNative.made] == [1]
 
 
 class _ChildHolding(ToyDecompressor):
-    holds_decoder_child = True
+    closes_on_release = True
     closed = 0
 
     def close(self) -> None:
@@ -379,7 +378,7 @@ class _ChildHoldingToyHandler(ToyHandler):
         return _ChildHolding()
 
 
-def test_a_decompressor_holding_a_child_is_still_closed() -> None:
+def test_a_decompressor_holding_an_object_is_still_closed() -> None:
     _ChildHolding.closed = 0
     with registration_scope():
         register_codec(_ChildHoldingToyHandler)
@@ -584,14 +583,14 @@ def test_first_native_objects_made_at_once_are_all_given_back(
 
     monkeypatch.setattr(kernels, "weakref", types.SimpleNamespace(WeakSet=Racing))
     lease = kernels.KernelLease()
-    children = [_FakeChild(), _FakeChild()]
-    threads = [threading.Thread(target=lease.add, args=(c,)) for c in children]
+    natives = [_FakeNative(), _FakeNative()]
+    threads = [threading.Thread(target=lease.add, args=(c,)) for c in natives]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
     lease.release()
-    assert [c.closed for c in _FakeChild.made] == [1, 1]
+    assert [c.closed for c in _FakeNative.made] == [1, 1]
 
 
 @requires("archivey_legacy_formats")

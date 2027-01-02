@@ -160,9 +160,9 @@ It runs in a child process that costs about 45 ms to start and saves about 3.4 m
 of compressed input, so it breaks even near 13 MB. Below that the standard library is
 faster (`RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE` in `config.py`).
 
-**Why doesn't archivey use `multiprocessing` for its children?**
-Its spawn mode re-imports the caller's `__main__` and reports neither stderr nor the exit
-status. Each child is a plain subprocess running a small worker script (ADR 0022).
+**Why doesn't archivey use `multiprocessing` for rapidgzip's child?** Its spawn mode
+re-imports the caller's `__main__` and reports neither stderr nor the exit status. The
+child is a plain subprocess running a small worker script (ADR 0022).
 
 **Why does reading one RAR member from a stream build a small fake RAR archive?**
 `unrar` reads only files. Before synthetic archives, the first read from a stream copied

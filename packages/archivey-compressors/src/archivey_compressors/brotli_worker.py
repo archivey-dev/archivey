@@ -1,11 +1,6 @@
 """Brotli's native decoder object: a ``brotli.Decompressor`` whose ``process`` also
-says where the decoder stands, so a decoder child answers in one round trip. It is
-the class :meth:`archivey.formats.CodecCall.native` builds in process or in a decoder
-child (``BrotliHandler.native`` names it).
-
-It imports ``brotli`` and nothing else, no ``archivey`` module included: a decoder
-child loads this file by path (``decoder_worker._load_native``), and importing any
-``archivey`` module would import the whole package into every child.
+says where the decoder stands. It is the class
+:meth:`archivey.formats.CodecCall.native` builds (``BrotliHandler.native`` names it).
 """
 
 from __future__ import annotations

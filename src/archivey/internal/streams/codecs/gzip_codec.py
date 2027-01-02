@@ -30,7 +30,6 @@ from archivey.internal.streams.codecs.base import (
 )
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStream
 from archivey.internal.streams.codecs.deflate_family_codec import _DeflateFamilyCodec
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
 from archivey.internal.streams.codecs.script_payload import check_gzip
 from archivey.internal.streams.decompressor_stream import gzip_error, release_decoder
 from archivey.internal.timestamps import unix32_to_datetime
@@ -62,7 +61,7 @@ def _gzip_isize_and_length(source: CodecSource) -> tuple[int | None, int | None]
     return length, int.from_bytes(trailer, "little")
 
 
-def _gzip_header_refused(source: CodecSource, natives: Natives = IN_PROCESS) -> bool:
+def _gzip_header_refused(source: CodecSource) -> bool:
     """Whether zlib refuses the first gzip member's header, which rapidgzip accepts.
 
     rapidgzip (0.17 included) ignores a header CRC (FHCRC) that does not match and the
@@ -76,7 +75,7 @@ def _gzip_header_refused(source: CodecSource, natives: Natives = IN_PROCESS) -> 
     """
 
     def refused(view: BinaryIO) -> bool:
-        decoder = natives.zlib_decompressobj(GZIP_WBITS)
+        decoder = zlib.decompressobj(GZIP_WBITS)
         try:
             while chunk := view.read(1 << 16):
                 try:
@@ -138,7 +137,6 @@ def _stdlib_gzip(source: CodecSource, config: StreamConfig) -> BinaryIO:
         source,
         collector=config.collector,
         report_trailing_data=config.report_trailing_data,
-        natives=config.natives,
         index=config.records_restart_points,
         # A BGZF or mgzip walk reads the file's own sizes: declared seek demand only.
         file_index=config.seekable,
@@ -194,7 +192,7 @@ class GzipCodec(_DeflateFamilyCodec):
     def _leaves_to_stdlib(self, source: CodecSource, config: StreamConfig) -> bool:
         # The standard-library engine raises zlib's own error on the first read, as
         # it does with the accelerator off.
-        return _gzip_header_refused(source, config.natives)
+        return _gzip_header_refused(source)
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:

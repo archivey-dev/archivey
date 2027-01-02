@@ -13,7 +13,7 @@ codecs, the one-member reader, the seek table and the truncation contract, is on
 | Read | `.bz3` as a one-member archive and inside `.tar.bz3` |
 | Write | **Not shipped** |
 | Backends | The `bzip3` package (imported as `bz3`, libbzip3 bundled), from `[bzip3]` only: not in `[recommended]` or `[all]` |
-| Process | libbzip3 runs in a child process unless `process_isolation` is `NONE` |
+| Process | libbzip3 runs in the caller's process (§4) |
 | Seeking | With seek demand or restart points, a seek resumes at its block's start and decodes one block (§2.1) |
 | Size | With seek demand on a source that can seek, from a walk of the block headers (§2.1); else `None` until a full read |
 | Digests | None listed. Each block's CRC-32 is checked as it decodes |
@@ -22,10 +22,11 @@ codecs, the one-member reader, the seek table and the truncation contract, is on
 | Contract | [Guarantees](#guarantees) below |
 | Refuses | A block size outside 65 KiB to 511 MiB, block sizes out of range, a forged literal block, a block shorter than its own header (§2), as `CorruptionError`; a block size whose decoder is over `DecoderLimits.max_decoder_memory`, as `ResourceLimitError` |
 
-**Three things a reader might expect and will not find.** The extra does not install on macOS,
-PyPy or Python 3.15 (§3). A `.bz3` cut exactly between two blocks is a valid shorter file:
-the format has no end mark and no whole-file checksum. And bytes appended after the last block
-are not reported as trailing data: they are read as one more block and fail.
+**Three things a reader might expect and will not find.** The extra does not install on
+PyPy or free-threaded Python 3.13 (§3). A `.bz3` cut exactly between two blocks is a
+valid shorter file: the format has no end mark and no whole-file checksum. And bytes
+appended after the last block are not reported as trailing data: they are read as one
+more block and fail.
 
 ## Guarantees
 
@@ -38,7 +39,7 @@ archivey behaves today and may change. The tests in §6 explore each row's cases
 | --- | --- |
 | No size the file declares reaches libbzip3 unchecked. A block size outside 65 KiB to 511 MiB, a block's compressed or decoded size outside what that block size allows, a literal block over 64 bytes or that declares another size than its own, and a block shorter than its own header raise `CorruptionError` before the library sees the block. A block that decodes to another size than it declares raises `CorruptionError` too | libbzip3 and its Python binding trust these sizes, and a wrong one can read or write outside their buffers (§4) |
 | The memory libbzip3 needs for the file's block size is checked against `DecoderLimits.max_decoder_memory` before the decoder is built, and `ResourceLimitError` is raised over it | A block size of 511 MiB in a tiny file must not decide how much memory is taken (DR-9) |
-| libbzip3 runs in a child process unless `process_isolation` is `NONE` | A crash in the library must not take the caller's process down |
+| An installed `bzip3` older than 0.1.11 is not used: a `.bz3` file then raises `PackageNotInstalledError`, which names the upgrade | The older one can return uninitialized memory as file data (§4) |
 | A file cut inside its header or a block raises `TruncatedError`. A file cut between two blocks reads short with no error | The first is certain damage. The format has no end mark, so nothing can show the second, and callers should know it |
 | Bytes after the last block, another `.bz3` file included, are read as one more block and raise `CorruptionError`; they are not reported as trailing data | With no end mark they cannot be told from a damaged block. `bzip3 -d` refuses them too |
 | Detection reads no more than 1 MiB of a first block and builds no decoder for blocks over 16 MiB. A `.tar.bz3` past either opens as a bare `.bz3`, and `format=ArchiveFormat(TAR, BZIP3)` lists its TAR | Finding out what a file is must stay cheap, and the caller who knows can say so |
@@ -109,7 +110,7 @@ A seek then decodes at most one block: up to the block size, 16 MiB with the too
 default. The walk trusts the block sizes, as the xz and lzip indexes are trusted
 (threat-model O17): a lying decoded size in a block the seek skips moves the offsets after
 it, with no error. A block that is decoded is still checked against its header and its
-CRC-32. Each resume builds a new native decoder (in the child, unless `NONE`), about ten
+CRC-32. Each resume builds a new native decoder about ten
 times the block size, as the first one did.
 
 **Detection.** `BZ3v1` is an exact magic, so a `.bz3` is found by content, whatever its name.
@@ -135,18 +136,26 @@ need it skip.
 libbzip3 had several memory-safety fixes in its 2023 releases (out-of-bounds reads and writes
 on crafted blocks). archivey's answer, ruled by davi when the format was added:
 
-- libbzip3 runs in a child process under `KNOWN_CRASHES`, the default;
-  the parent imports `bz3` only under `NONE`.
 - Every size libbzip3 would trust is range-checked first (§2).
 - The block size is checked against the decoder memory cap before allocation.
-- The `[bzip3]` extra requires `bzip3` 0.1.11 or later. archivey does not check the
-  version at run time yet, so a 0.1.10 installed some other way still has this bug. In
+- `bzip3` 0.1.11 or later is required, by the `[bzip3]` extra and again at run time
+  (`deps.bzip3`): an older one counts as not installed. In
   0.1.10 (libbzip3 1.5.3), a block that goes through LZP and not RLE could hold less
   than its header declares: libbzip3 checked the CRC over what the block held and
   returned that size, and the binding ignored it and returned the declared size, so the
-  rest was uninitialized memory. A child process does not help there. archivey cannot
+  rest was uninitialized memory. archivey cannot
   see it from outside, as the LZP output size is known only after decoding. 0.1.11
   bundles a libbzip3 that refuses such a block.
+
+**In the caller's process since 0.9.0** (maintainer, 2027-01-01; [ADR
+0024](../decisions/0024-bzip3-in-process-no-decoder-child.md)). Until 0.8 libbzip3 ran
+in a child process, as a precaution and not for a known crash. 0.1.11 was fuzzed first,
+on 2027-01-01: about 2.7 million inputs over 3.5 CPU hours, whole `.bz3` files and
+single blocks past archivey's checks, mutated and built from valid ones, against the
+published wheel and against a build of the same source with AddressSanitizer,
+UndefinedBehaviorSanitizer and MemorySanitizer. It found no crash, no memory error, no
+hang and no wrong bytes in 0.1.11, and it found the 0.1.10 bug above. It ran on Linux
+x86-64 only.
 
 ## 5. Sharp edges
 
@@ -156,11 +165,11 @@ on crafted blocks). archivey's answer, ruled by davi when the format was added:
 
 ## 6. Verify
 
-- `packages/archivey-compressors/tests/test_bzip3.py`: tool-written fixtures under every
-  isolation mode, forged block headers, truncation, memory cap, detection limits, the
-  package missing or excluded.
+- `packages/archivey-compressors/tests/test_bzip3.py`: tool-written fixtures, forged
+  block headers, truncation, memory cap, detection limits, the package missing or
+  excluded.
 - `packages/archivey-compressors/tests/test_bzip3_seek.py`: block seek points, the
-  header walk and where it stops, one block decoded per seek under every isolation mode.
+  header walk and where it stops, one block decoded per seek.
 - Fixtures: `tests/fixtures/external/bzip3/`, written by the `bzip3` 1.4.0 tool.
 
 ## 7. References

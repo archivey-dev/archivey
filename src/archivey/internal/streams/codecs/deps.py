@@ -71,15 +71,21 @@ brotli = LazyOptional(OptionalLibrary.BROTLI)
 # keeps the GIL disabled (0.12.1, measured 2026-11-17 on 3.14t); lazy so that a
 # program that never reads LZO does not load it.
 compress_utils = LazyOptional(OptionalLibrary.COMPRESS_UTILS)
-# bzip3 (imported as ``bz3``): decoded in a child process unless isolation is NONE, so
-# this process imports it only then.
-bzip3 = LazyOptional(OptionalLibrary.BZIP3)
-# The oldest pyppmd archivey uses: earlier ones can crash the process on damaged or
-# crafted data (dev-docs/known-issues.md), and archivey decodes with it in this process.
+# bzip3 is imported as ``bz3``. Releases before 0.1.11 give a crafted block's missing
+# bytes from uninitialized memory (dev-docs/formats/bzip3.md §4).
+bzip3 = LazyOptional(
+    OptionalLibrary.BZIP3,
+    minimum=(0, 1, 11),
+    distribution="bzip3",
+    why_minimum="can return leftover memory as file data",
+)
+# pyppmd before 1.3.3 can crash the process on damaged or crafted data
+# (dev-docs/known-issues.md), and archivey decodes with it in this process.
 PYPPMD_MINIMUM = (1, 3, 3)
 pyppmd = LazyOptional(
     OptionalLibrary.PYPPMD,
     minimum=PYPPMD_MINIMUM,
+    why_minimum="can crash on damaged data",
     present=False if unused_reason(OptionalLibrary.PYPPMD) else None,
 )
 inflate64 = LazyOptional(

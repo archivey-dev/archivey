@@ -172,9 +172,9 @@ streams/
 ├── respawn.py              a seekable view over a stream that only reads forward
 ├── readahead.py            a read buffer that keeps the full-count rule and holds an
 │                           error for one read
-├── child_process.py        starting and ending decoder child processes
+├── child_process.py        starting and ending rapidgzip's child process
 ├── codecs/                 one module per codec, its decoder beside it, the registry,
-│                           the rapidgzip accelerator, the child-process workers
+│                           the rapidgzip accelerator, the worker its child runs
 └── streamtools/            generic BinaryIO plumbing, no archive knowledge:
                             slice.py (bounded views), shared.py (several views over one
                             handle), locked.py, solid.py (one decoded stream cut into

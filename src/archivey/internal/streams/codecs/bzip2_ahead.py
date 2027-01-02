@@ -24,7 +24,7 @@ from archivey.internal.streams.codecs.bzip2_blocks import (
     find_markers,
     shifted_bits,
 )
-from archivey.internal.streams.codecs.isolated import IN_PROCESS
+from archivey.internal.streams.codecs.natives import bz2_decompressor
 
 # A block with less input than this decodes faster than a thread takes it over.
 _MIN_PACKED = 8 << 10
@@ -41,7 +41,7 @@ def _decode_block(
     there hold it and the next marker's magic. ``bz2`` gives output only for a block
     that is whole, and raises when its CRC fails or when the magic does not follow its
     last bit."""
-    decomp: Decompressor = IN_PROCESS.bz2_decompressor()
+    decomp: Decompressor = bz2_decompressor()
     out = bytearray()
     # Shifted whole, which is faster than piece by piece. So each thread at work has
     # its block twice, and no block is larger than ``_MAX_PACKED``.

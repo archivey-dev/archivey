@@ -81,12 +81,16 @@ run the library in a child process
   [0022](../decisions/0022-ppmd-always-in-a-child-process.md)). Since 0.9.0 it is back
   in the process: pyppmd 1.3.3 has the fixes, and archivey does not use an older one
   (ADR [0023](../decisions/0023-pyppmd-in-process-from-1-3-3.md)).
+- **libbzip3** ran in a child as a precaution, for the memory-safety bugs it fixed in
+  2023. In 0.9.0 it moved into the process, after fuzzing found nothing in the release
+  archivey needs, and the child that ran one decoder object at a time went with it (ADR
+  [0024](../decisions/0024-bzip3-in-process-no-decoder-child.md)).
 - **rapidgzip** called `std::terminate` on a truncated gzip, so it moved to a child
   process (PR 493); see [page 11](11-bugs-and-lessons.md#rapidgzip-killed-the-process-then-lost-bytes)
   for what came after.
 - **`multiprocessing` is not used.** Its spawn mode re-imports the caller's `__main__` and
-  reports neither stderr nor the exit status, so each child is a plain subprocess running
-  a small standalone worker script (ADR 0022).
+  reports neither stderr nor the exit status, so rapidgzip's child is a plain subprocess
+  running a small standalone worker script (ADR 0022).
 
 ## Zero dependencies, one accelerator, sync only
 

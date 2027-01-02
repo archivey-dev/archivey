@@ -1194,7 +1194,7 @@ class ZipReaderBase(BaseArchiveReader):
             try:
                 decoded = decode_body(body)
             except ResourceUnavailableError:
-                # The system ran short (no decoder child, say): not the settings.
+                # The system ran short (memory, say): not the settings.
                 raise
             except ResourceLimitError as exc:
                 # The LZMA or PPMd settings decrypted to a size over the cap. The

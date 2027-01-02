@@ -35,8 +35,8 @@ in a fragment block shared by many small files (:meth:`SquashfsReader._file_stre
 The reader uses public archivey names only, as a format outside archivey would: it
 leaves core in the disk-images package
 (``openspec/changes/archive/2026-12-26-plugin-platform``). Every block decodes through
-``ReaderContext.decompress_block``, so the caller's limits, library policy and process
-isolation apply to LZ4 blocks as to the others. Handbook page:
+``ReaderContext.decompress_block``, so the caller's limits and library policy
+apply to LZ4 blocks as to the others. Handbook page:
 ``dev-docs/formats/squashfs.md``.
 """
 

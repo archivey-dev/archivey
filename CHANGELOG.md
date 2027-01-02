@@ -30,8 +30,15 @@ Names that 0.8 deprecated:
 
 Also changed:
 
-- `ArchiveyConfig.UNTRUSTED` no longer runs every decoder in a child process. It
-  isolates what the default does: rapidgzip and bzip3.
+- `ArchiveyConfig.UNTRUSTED` no longer runs every decoder in a child process. Only
+  rapidgzip still has one, and `UNTRUSTED` does not use rapidgzip.
+- `.bz3` files decode in your process, not in a child process: the `bzip3` release that
+  archivey needs now came through a long fuzzing run with no crash. They open faster,
+  and also where no process can start, such as in a frozen application.
+- Archivey uses `bzip3` 0.1.11 or newer only (see Security). An older one now counts as
+  not installed, and the error says how to upgrade it.
+- `CodecHandler.native_isolation` is gone: a plugin's native decoder runs in the
+  caller's process. A plugin that still sets it works, and the setting does nothing.
 - pyppmd decodes PPMd in your process, which makes an archive of many small PPMd members
   faster to read without archivey-speedups. Archivey uses pyppmd 1.3.3 or newer only. An
   older one, which can crash on damaged data, now counts as not installed, and the error
@@ -43,7 +50,8 @@ Also changed:
 
 - `archivey[bzip3]` needs `bzip3` 0.1.11 or later. With 0.1.10, a crafted `.bz3` file
   could declare more data than it holds, and archivey returned uninitialized memory as
-  the rest of the file with no error. If you installed `bzip3` yourself, upgrade it.
+  the rest of the file with no error. Archivey no longer uses an older one that is
+  installed.
 
 ### Added
 

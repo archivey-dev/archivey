@@ -459,11 +459,11 @@ def signal_exit_error(
     or ``TruncatedError``: SIGKILL comes from outside (most often the out-of-memory
     killer), and is a ``ResourceUnavailableError`` as in ``outside_death``
     (``archivey.internal.streams.child_process``), which classifies the end of
-    decoder children. Any other signal is a ``ReadError``, the crash
+    rapidgzip's child. Any other signal is a ``ReadError``, the crash
     signals included: ``unar`` 1.10.1 crashes on some valid archives, so a crash of
     these programs does not condemn the data. That is where the two differ:
-    ``outside_death`` handles only ends that are not crashes, because a decoder
-    child's crash is a verdict on the data. Its messages also say "decoder" and "data"
+    ``outside_death`` handles only ends that are not crashes, because the decoder's
+    crash is a verdict on the data. Its messages also say "decoder" and "data"
     where these say "program" and "archive". A change to the SIGKILL classification
     belongs in both places.
     """

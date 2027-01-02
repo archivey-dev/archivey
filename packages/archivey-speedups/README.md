@@ -4,10 +4,10 @@ Rust decoders for [archivey](https://github.com/archivey-dev/archivey). When arc
 finds this package, some of its decoders get faster and safer, with the same results
 either way. Most replace a Python decoder: the output bytes are the same, and a damaged
 archive raises the same exception type with the same message (two caller-only exceptions
-are listed below). Two replace a C library. PPMd replaces pyppmd, which archivey
-otherwise runs in a child process: the bytes are the same, and a damaged stream may
-raise a more exact error. Brotli replaces the `brotli` package: the bytes are the same,
-and it also finds where a stream ends when the data comes from a pipe.
+are listed below). Two replace a C library. PPMd replaces pyppmd: the bytes are the
+same, and a damaged stream may raise a more exact error. Brotli replaces the `brotli`
+package: the bytes are the same, and it also finds where a stream ends when the data
+comes from a pipe.
 
 This is a pre-release. Every kernel has its final, standard-library-shaped API
 (`zlib.crc32`-style checksums, `lzma.LZMADecompressor`-style decoders). The API holds

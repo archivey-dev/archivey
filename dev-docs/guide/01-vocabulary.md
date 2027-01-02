@@ -112,8 +112,8 @@ can seek in the middle of a compressed stream: today only `rapidgzip`, for gzip,
 raw DEFLATE and bzip2 (ADR [0008](../decisions/0008-single-accelerator-rapidgzip.md)). The
 rule is that an accelerator changes speed, never the result or the error type.
 
-**Child process, isolation.** Some native decoders can crash the Python process on bad
-input. Archivey runs those in a separate process, so a crash becomes an exception
+**Child process, isolation.** rapidgzip, a native decoder, can crash the Python process
+on bad input. Archivey runs it in a separate process, so a crash becomes an exception
 instead of a dead program ([process isolation](../topics/process-isolation.md)).
 
 **Volume.** One file of a multi-file archive (`.7z.001`, `.part2.rar`,
