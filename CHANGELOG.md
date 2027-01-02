@@ -13,12 +13,22 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Security
+
+- `archivey[bzip3]` needs `bzip3` 0.1.11 or later. With 0.1.10, a crafted `.bz3` file
+  could declare more data than it holds, and archivey returned uninitialized memory as
+  the rest of the file with no error. If you installed `bzip3` yourself, upgrade it.
+
 ### Added
 
 - `reader.data_layers(member)` says where a member's stored bytes are in a ZIP or an
   uncompressed TAR file and how they are compressed, and `reader.header_offset(member)`
   where its header starts. With them another tool can read, map or copy those bytes
   itself. Both are experimental.
+- `archivey.writing`, `archivey create` and `archivey convert` write 7z too, with LZMA2
+  or stored. `block_size=` says how much is compressed together. A 7z needs a path, or a
+  stream that can seek. See [Creating
+  archives](docs/writing.md#formats-and-compression).
 - `archivey.hashing.git_tree_hash(reader)` and `archivey hash --git-tree` compute the
   tree hash that git gives an archive's files, so you can check that a release archive
   holds what its tag holds. The module `archivey.hashing` is experimental.
@@ -42,6 +52,9 @@ line. How to write the entry: see
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
   damage stay confirmed.
+- `archivey extract --salvage` warns about each file that may have wrong contents, such
+  as those past the damage in a `.tar.gz`, where nothing else shows it
+  ([Reading a damaged archive](docs/cli.md#reading-a-damaged-archive)).
 
 ### Performance
 
@@ -55,6 +68,14 @@ line. How to write the entry: see
   index is read once instead of twice.
 - Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
   a ZIP went from 0.22 s to 0.16 s on one machine.
+
+### Plugins
+
+- Two installed packages can read the same format. A package whose manifest says
+  `experimental = true` never becomes the default over another one, and a call chooses
+  it with `FormatPolicy(replace={ContainerFormat("dwarfs"): "package-name"})` or
+  `--reader dwarfs=package-name`. A package can also read archivey's own archive formats
+  this way. The plugin interface version is 1.3.
 
 ## [0.8.1] - 2027-01-01
 

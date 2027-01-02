@@ -199,7 +199,7 @@ often they turn out to be the right place:
 | How should we work this change? | `dev-docs/pair-workflow.md` |
 | How would the maintainer settle this design question? | `dev-docs/design-rules.md` |
 | Why is a review round running, or not running, on this PR? | `dev-docs/review-loop.md` |
-| Did a change to the review skill, prompt or model make reviews better or worse? | [`review-eval/README.md`](review-eval/README.md): rerun the bugs the loop missed |
+| How good are the reviews, by model and prompt? | [`review-eval/results.md`](review-eval/results.md): the comparisons run from 2026-10 to 2026-12 |
 | What is true *here* for a format / topic? | `dev-docs/formats/<format>.md` / `dev-docs/topics/<topic>.md` when present; else code-map + threat model + ADRs/investigations — create the handbook page in the PR that needs it ([`formats/README.md`](formats/README.md)) |
 | What does archivey promise? | The Guarantees of the format and topic pages ([`formats/README.md`](formats/README.md) lists them), the user docs in `docs/`, and the tests |
 | Why was this chosen? (legacy / repo-wide) | `dev-docs/decisions/` (ADR log, `index.md` first); new answers prefer handbook pages |
@@ -211,7 +211,7 @@ often they turn out to be the right place:
 | What went wrong for apps built on the public API (archive-inventory apps, #2066/#2069), and where each finding went | [`investigations/archive-inventory-apps-2026-12.md`](investigations/archive-inventory-apps-2026-12.md) |
 | Is this a known unfixed gap? | `dev-docs/known-issues.md` for defects, `dev-docs/threat-model.md` §5 for open design gaps, §7 of the format page for open questions, `docs/security.md` §"Where the guarantees stop" and `docs/formats.md` for what users are told |
 | Has this already been reviewed? | The `SUMMARY.md` of each review under `review/archive/` |
-| Has this *file* been swept? | The `SWEPT` markers on [#315](https://github.com/archivey-dev/archivey/pull/315) (closed 2026-10-02) record the first pass — one per file read end to end, findings or not. `scripts/review/sweep_coverage.py` counts them; [`review/sweep/`](../review/sweep/README.md) is the brief shape. The formal sweep is planned for after the release |
+| Has this *file* been swept? | The `SWEPT` markers on [#315](https://github.com/archivey-dev/archivey/pull/315) (closed 2026-10-02) record the first pass — one per file read end to end, findings or not. [`review/sweep/`](../review/sweep/README.md) is the brief shape. The formal sweep is planned for after the release |
 | Was this deliberately deferred? | The format page's §6 Decisions and §7 Open questions for the reasoning. The work itself is tracked internally, not in the repo; ideas are in `dev-docs/IDEAS.md` |
 | What is open right now? | Open pull requests, and the OpenSpec changes under `openspec/changes/` with their `tasks.md`, if there are any (finished ones are in `archive/`). Everything else is tracked internally |
 | Was this discussed but not settled? | `dev-docs/discussions/` |

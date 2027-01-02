@@ -149,7 +149,8 @@ doesn't know a format, a package can [add it](adding-a-format.md). That interfac
 ## What archivey doesn't do
 
 - **Change an existing archive.** Archivey can't add, remove or replace members in one. It can
-  [create ZIP and TAR archives and convert others into them](writing.md), which is experimental.
+  [create ZIP, 7z and TAR archives and convert others into them](writing.md), which is
+  experimental.
 - **Check signatures.** Signed RPM, Debian and macOS installer packages, and code-signed Windows
   programs, are read without checking the signature. Use `rpm -K`, `debsig-verify`,
   `pkgutil --check-signature` or `signtool verify` for that.

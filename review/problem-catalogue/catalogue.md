@@ -4,8 +4,9 @@ Every non-trivial problem this project has had to consider, stated so that **som
 has never seen archivey could design against them**. One entry per problem, N sources.
 
 Read [`brief.md`](brief.md) first. This file is the **annotated** view — all four fields.
-[`catalogue-neutral.md`](catalogue-neutral.md) is the same catalogue with field 4 stripped,
-and is the artifact the [experiment](experiment.md) is run against.
+The experiment the brief plans (hand fields 1 to 3 to a designer who has never seen this
+library) was not run, and its protocol and stripped copy of this file left the repository
+on 2027-01-01 ([`SUMMARY.md`](SUMMARY.md) §Outstanding).
 
 ## Entry schema
 
