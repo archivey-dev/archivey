@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from archivey.internal.config import StreamConfig
     from archivey.internal.salvage import HeaderSearch, SalvageState
     from archivey.internal.source import ArchiveSource
+    from archivey.internal.streams.codecs.base import StreamCodec
     from archivey.internal.streams.codecs.segments import StreamSegment
     from archivey.types import MemberStreams
 
@@ -95,13 +96,19 @@ _EXACT_COUNTS = frozenset(
 )
 
 
-def counts_exactly(stream_format: StreamFormat) -> bool:
+def counts_exactly(
+    stream_format: StreamFormat, chosen: StreamCodec | None = None
+) -> bool:
     """Whether every byte ``stream_format``'s decoder hands out stands at its own
     offset in the decoded stream, whatever the damage: for a package's codec, whether it
     checks each byte first (``CodecHandler.checks_before_output``). Where it does not, a
     container's headers after damage may lie at any offset, so a salvage walk searches
     every byte (design §5 of
-    ``openspec/changes/archive/2026-12-23-salvage-stream-segments``, "the phase")."""
+    ``openspec/changes/archive/2026-12-23-salvage-stream-segments``, "the phase").
+    ``chosen`` is
+    what decodes the stream in place of the registered codec."""
+    if chosen is not None:
+        return chosen.checks_before_output
     return (
         stream_format in _EXACT_COUNTS
         or stream_codec_for_format(stream_format).checks_before_output
@@ -247,6 +254,9 @@ class SalvageSegments:
         from archivey.internal.streams.codecs import codec_for_stream_format
 
         if not reader._salvage_mode.enabled or not source.seekable():
+            return None
+        if reader._config.formats._codec_for(reader._format.stream) is not None:
+            # The search decodes with archivey's own codec, not one the caller chose.
             return None
         codec = segment_codec(codec_for_stream_format(reader._format.stream))
         if codec is None:

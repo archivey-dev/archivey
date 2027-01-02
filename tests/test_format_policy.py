@@ -831,7 +831,7 @@ class _BareZip(FormatHandler):
     [
         ({C.TAR: StdlibZipPlugin}, "cannot replace ContainerFormat.TAR"),
         ({C.DIRECTORY: StdlibZipPlugin}, "cannot replace ContainerFormat.DIRECTORY"),
-        ({"tar": StdlibZipPlugin}, "takes ContainerFormat members as the keys"),
+        ({"tar": StdlibZipPlugin}, "members as the keys of replace="),
         ({1: StdlibZipPlugin}, "ContainerFormat"),
         ({C.ZIP: object}, "IndexedFormatHandler subclass"),
         ({C.ZIP: _SequentialZip}, "SequentialFormatHandler"),
