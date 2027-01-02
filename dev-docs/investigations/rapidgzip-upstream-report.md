@@ -202,12 +202,13 @@ exits.
 
 With Bug 1 fixed, macOS still aborted, as a `malloc … pointer being freed was not
 allocated` heap corruption, and only when both `rapidgzip` and `indexed_bzip2` were
-importable. `scripts/investigations/dual_accelerator_repro.py` isolates it (no archivey, no pytest):
-decompressing through both libraries in one process crashes about 100% of the time on
-macOS, while using either one alone, even with both imported, never crashes. The two
-libraries are by the same author and statically bundle a large overlapping C++ core. On
-macOS, dyld coalesces their duplicate weak C++ symbols across the two dynamic libraries, so
-one module's allocator can free the other's objects.
+importable.
+[`scripts/investigations/dual_accelerator_repro.py`][dual_accelerator_repro.py] isolates
+it (no archivey, no pytest): decompressing through both libraries in one process crashes
+about 100% of the time on macOS, while using either one alone, even with both imported,
+never crashes. The two libraries are by the same author and statically bundle a large
+overlapping C++ core. On macOS, dyld coalesces their duplicate weak C++ symbols across
+the two dynamic libraries, so one module's allocator can free the other's objects.
 
 **What archivey does.** It uses only `rapidgzip`. Its Python package bundles the
 specialized bzip2 decoder as `rapidgzip.IndexedBzip2File`, so archivey routes both gzip and
@@ -234,13 +235,15 @@ per the author, "has more memory overhead and might be slightly slower"). Archiv
 
 ## 8. Debugging tools
 
-- `scripts/investigations/dual_accelerator_repro.py` confirms the two-library crash (§7) and that routing
-  both codecs through rapidgzip alone is safe.
+- [`scripts/investigations/dual_accelerator_repro.py`][dual_accelerator_repro.py]
+  confirms the two-library crash (§7) and that routing both codecs through rapidgzip
+  alone is safe.
 - `scripts/investigations/accelerator_crash_search.py` runs both decoders in-process on damaged input,
   in a process it watches, and reports every crash by its signature, so it shows which
   crashes are still there after a rapidgzip upgrade.
-- `scripts/investigations/macos_accelerator_debug.py` characterises the finalization behaviour (§6) across
-  raw and guarded objects × cleanup strategies, each in its own subprocess.
+- [`scripts/investigations/macos_accelerator_debug.py`][macos_accelerator_debug.py]
+  characterises the finalization behaviour (§6) across raw and guarded objects × cleanup
+  strategies, each in its own subprocess.
 
 ## 9. Bug 5: `IndexedBzip2File` keeps its Python file object (bug-class — contained)
 
@@ -274,3 +277,6 @@ fuzz run over this decoder ran out of memory after about 36 000 inputs before th
 workaround. Archivey now runs this decoder only in its decoder process, which reads the
 caller's stream over a pipe, so nothing leaks in the caller's process (known-issues Bug 5,
 "What remains"). Fixed in rapidgzip 0.17.0.
+
+[dual_accelerator_repro.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/dual_accelerator_repro.py
+[macos_accelerator_debug.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/macos_accelerator_debug.py

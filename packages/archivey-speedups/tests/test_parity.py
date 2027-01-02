@@ -1290,9 +1290,9 @@ def test_lzfse_fixture_runs_parity() -> None:
 
 
 def _a0_seeds(helpers) -> list[tuple[bytes, bytes]]:
-    """The A0 fuzz seeds (``scripts/investigations/lzfse_package/fuzz.py``): the
+    """The A0 fuzz seeds (``dev-docs/investigations/lzfse-package.md``): the
     ``lzfse`` package's encoder output for text, random, mixed and zero inputs from 0
-    to 64 KiB, plus one stream of two blocks, in ``fuzz.py``'s order."""
+    to 64 KiB, plus one stream of two blocks, in the study's ``fuzz.py`` order."""
     rnd = random.Random(7)
     words = [
         bytes(rnd.choice(b"abcdefghijklmnop \n") for _ in range(rnd.randint(1, 9)))
