@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Container
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -109,25 +109,50 @@ def _enclosing_dir(archive: Path | UrlName, *, format: ArchiveFormat) -> Path:
     The CLI picks this folder on the user's behalf, so it is always one this run
     creates. Anything already at the stem name (a directory, a file, a symlink,
     dangling or live) makes the name taken under every overwrite policy, and the
-    next free ``stem (N)`` is used. A user who wants to extract into an existing
-    directory, or through a link, names it with ``-d``. Probes use ``lexists`` so a
-    dangling link counts as present, matching :func:`free_name`.
+    next free ``stem (N)`` is used, or ``archive (N)`` when that is too long. A user who
+    wants to extract into an existing directory, or through a link, names it with
+    ``-d``. Probes use ``lexists`` so a dangling link counts as present, matching
+    :func:`free_name`.
     """
     dest = Path(_archive_stem(archive, format=format))
     if not os.path.lexists(dest):
         return dest
-    return free_name(dest, is_dir=True)
+    return free_name(dest, is_dir=True) or spare_name(Path("."))
 
 
-def free_name(dest: Path, *, is_dir: bool, taken: Container[Path] = ()) -> Path:
-    """First ``name (N)`` free on disk and not in ``taken``, spelled as extraction
-    spells its renames."""
+def same_entry(a: Path, b: Path) -> bool:
+    """Whether ``a`` and ``b`` name the same entry on disk, which the spelling cannot
+    tell on a case-insensitive filesystem (``FILE`` and ``file``). False when either
+    cannot be stat'ed, as when nothing is at it."""
+    try:
+        return os.path.samestat(os.lstat(a), os.lstat(b))
+    except OSError:
+        return False
+
+
+def free_name(dest: Path, *, is_dir: bool, reuse: Path | None = None) -> Path | None:
+    """First free ``name (N)``, spelled as extraction spells its renames, or ``None``
+    when the filesystem takes no such name: a name near its length limit has no room
+    for the number. The entry ``reuse`` counts as free: the caller moves it out of the
+    way first."""
     n = 1
     while True:
         candidate = dest.parent / numbered_name(dest.name, n, is_dir=is_dir)
-        if candidate not in taken and not os.path.lexists(candidate):
+        try:
+            os.lstat(candidate)
+        except FileNotFoundError:
+            return candidate
+        except OSError:
+            return None  # ``lexists`` would call this name free
+        if reuse is not None and same_entry(candidate, reuse):
             return candidate
         n += 1
+
+
+def spare_name(parent: Path) -> Path:
+    """A free name in ``parent`` for a folder whose own name has no room for a number."""
+    dest = parent / "archive"
+    return free_name(dest, is_dir=True) or dest
 
 
 def smart_dest(
@@ -208,8 +233,8 @@ def resolve_smart_dest(
     ):
         # The single root's name is taken in the cwd, or extraction may write it under
         # another spelling that is. Extracting straight into the cwd would apply
-        # ``--overwrite`` to the operator's entries there; the hoist never replaces or
-        # deletes one, and judges from what is on disk, so extract into a new wrapper
+        # ``--overwrite`` to the operator's entries there; the hoist gives the root a
+        # free name, and judges from what is on disk, so extract into a new wrapper
         # and hoist.
         #
         # A rooted name (``C:/a``, ``\\host\share\a``) loses its root when a policy

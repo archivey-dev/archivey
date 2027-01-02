@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Literal
 
 
 def usable_cpus() -> int:
@@ -22,3 +23,8 @@ def usable_cpus() -> int:
         except OSError:
             pass
     return os.cpu_count() or 1
+
+
+def decode_thread_count(setting: int | Literal["auto"]) -> int:
+    """``ArchiveyConfig.decode_threads`` as a number."""
+    return usable_cpus() if setting == "auto" else setting

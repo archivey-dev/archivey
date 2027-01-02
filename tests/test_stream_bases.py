@@ -586,8 +586,6 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         unar.UnarOutputStream,
         cli.ProcessOutputStream,  # the base of the two subprocess stdout streams
         solid._MemberSlice,
-        # A 7z folder's decode read forward only: it never seeks.
-        sevenzip_reader._LentFolder,
         # A table below it (gzip under a .tar.gz) is in stored offsets, and the map
         # from logical to stored offsets is not a contiguous shift, so a slice's
         # translation does not carry over. Declining costs this: ArchiveStream takes
@@ -601,7 +599,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # A raw view of the source for a plain tar's streaming buffer: below every
         # seek-point table, like the source it reads.
         source_mod._ArrivedView,
-        # pipe=True's forward-only view of the caller's object, below the archive
+        # ``open_pipe()``'s forward-only view of the caller's object, below the archive
         # source and so below every seek-point table.
         source_mod.PipeView,
         # Decrypt stages below the codec: compressed-side offsets, no table.
@@ -640,9 +638,6 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         # (``ForwardStream.decompress``): the walk's buffer read forward, below the
         # codec, which keeps no table over it.
         format_adapter._ForwardInput,
-        # A 7z pass's member stream, forward-only like the folder decode under it:
-        # nothing seeks it, so nothing asks it for a resume offset.
-        sevenzip_reader._HeadThenRestStream,
         # A pass's data decoded on other threads, forward-only.
         decode_ahead.AheadStream,
         # The plugin API's streams: the bases a plugin's own stream is made from,
@@ -841,8 +836,6 @@ def test_delegating_stream_close_inventory() -> None:
         rar_reader._UnrarOwnedStream,
         rar_reader._RollingUnrarStream,
         unar.UnarOutputStream,
-        # Hands its decoder back to the reader, or closes a spent one.
-        sevenzip_reader._LentFolder,
     }
     found = _delegating_stream_subclasses()
     leftover = found - owns_via_base - subclass_closes_inner

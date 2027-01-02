@@ -28,7 +28,11 @@ import archivey
 from archivey import ArchiveFormat, ArchiveReader, CorruptionError, DiagnosticCode
 from archivey.types import ContainerFormat, StreamFormat
 from tests.conftest import requires, requires_zstd, zstd_backend
-from tests.streams_util import NonSeekableBytesIO, make_lzip_member
+from tests.streams_util import (
+    NonSeekableBytesIO,
+    make_lzip_member,
+    open_archive_or_pipe,
+)
 
 # A second gzip member whose first deflate block has the reserved type: zlib fails
 # on it at once, so the damage sits right after the first member's bytes.
@@ -95,7 +99,7 @@ def test_skipping_a_damaged_member_on_a_pipe_raises_the_codec_error() -> None:
     data = _xz_flipped(_tar(3, 3000))
     with (
         pytest.raises(CorruptionError) as exc_info,
-        archivey.open_archive(NonSeekableBytesIO(data), pipe=True) as reader,
+        archivey.open_pipe(NonSeekableBytesIO(data)) as reader,
     ):
         for _member, _stream in reader.stream_members():
             pass
@@ -195,7 +199,7 @@ def test_a_failed_checksum_raises_where_the_tar_has_no_padding(
     source = NonSeekableBytesIO(data) if mode == "pipe" else io.BytesIO(data)
     with (
         pytest.raises(CorruptionError) as exc_info,
-        archivey.open_archive(
+        open_archive_or_pipe(
             source,
             format=ArchiveFormat(ContainerFormat.TAR, codec),
             streaming=mode != "random",

@@ -1080,7 +1080,6 @@ def test_record_leaves_out_what_dest_held(tmp_path: Path) -> None:
     with open_archive(io.BytesIO(blob)) as reader:
         report = reader.extract_all(dest, dry_run=True, on_problem="continue")
     assert report._dry_run_top_level == (("sub", True),)
-    assert report._dry_run_entries == (("sub", True), ("sub/new", False))
 
 
 _NON_ROOT = pytest.mark.skipif(
@@ -1235,7 +1234,7 @@ def test_record_keeps_the_top_when_the_tree_cannot_be_read(
 ) -> None:
     # What dest held does not change what the record says sits at its top, even
     # when the rest of the tree cannot be walked.
-    monkeypatch.setattr(dry_run_module, "scratch_tree", lambda root: None)
+    monkeypatch.setattr(dry_run_module, "scratch_links", lambda root: None)
     blob = _tar([("r", "dir", None), ("r/f", "file", b"f")])
     tops = []
     for held in ({}, {"unrelated": b"mine"}):
@@ -1245,7 +1244,7 @@ def test_record_keeps_the_top_when_the_tree_cannot_be_read(
         with open_archive(io.BytesIO(blob)) as reader:
             report = reader.extract_all(dest, dry_run=True, on_problem="continue")
         tops.append(report._dry_run_top_level)
-        assert report._dry_run_entries is None
+        assert report._dry_run_links is None
     assert tops == [(("r", True),), (("r", True),)]
 
 
@@ -1386,6 +1385,7 @@ def _cli_both(
         for would, did in (
             ("would extract into", "extracting into"),
             ("would keep in", "kept in"),
+            ("would move to", "moved to"),
         ):
             err = err.replace(would, did)
         runs.append((code, err.replace(str(cwd), "<cwd>")))
@@ -1407,19 +1407,14 @@ def test_cli_dry_run_into_a_populated_cwd_matches(
 
 
 @pytest.mark.parametrize("overwrite", ["error", "rename"])
-def test_cli_dry_run_names_where_a_root_lands_past_a_file(
-    overwrite: str, tmp_path: Path
+@pytest.mark.parametrize("held", ["foo", "foo/x.txt"], ids=["file", "folder"])
+def test_cli_dry_run_names_where_a_root_lands_past_a_taken_name(
+    held: str, overwrite: str, tmp_path: Path
 ) -> None:
-    # A root "foo/" stored as a directory member, with the operator's file "foo".
-    # The dry run does not list the hoist's own rename (``topics/cli.md``), so only the
-    # exit code and where the summary says the content lands are compared.
+    # A root "foo/" stored as a directory member, with the operator's own "foo".
     blob = _tar([("foo", "dir", None), ("foo/x.txt", "file", b"x")])
-    real, dry = _cli_both(blob, {"foo": b"mine"}, ["--overwrite", overwrite], tmp_path)
-    assert dry[0] == real[0]
-    assert (
-        dry[1].splitlines()[-1].split(" → ")[1]
-        == (real[1].splitlines()[-1].split(" → ")[1])
-    )
+    real, dry = _cli_both(blob, {held: b"mine"}, ["--overwrite", overwrite], tmp_path)
+    assert dry == real
 
 
 def test_destination_that_is_a_file_is_refused(tmp_path: Path) -> None:
@@ -1727,7 +1722,7 @@ def _files(*names: str) -> list[tuple[str, str, object]]:
             None,
             "would remove wrapper; content at bundle/\n",
         ),
-        (_files("src/a", "src/b"), "src", "would move to src/, which exists already"),
+        (_files("src/a", "src/b"), "src", "would move to src (1)/\n"),
         # The root exists only because a member under it was given a directory.
         (_files(f"src/{_TOO_LONG}"), None, "would move to src/\n"),
         # The failed member's directory would be the file an earlier member wrote.

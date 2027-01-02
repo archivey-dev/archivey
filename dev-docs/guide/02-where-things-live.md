@@ -36,8 +36,8 @@ archivey/
 ├── docs/                the published user guide (and nothing else)
 ├── dev-docs/            maintainer docs: this guide, the handbook (what each format and
 │                        topic guarantees), rules, threat model
-├── openspec/            changes: the designs of larger work, past and open
-├── review/              commissioned deep reviews and their findings
+├── openspec/            changes: the designs of larger work in progress
+├── review/              commissioned deep reviews in progress, and the problem catalogue
 └── VISION.md, AGENTS.md, CONTRIBUTING.md, CHANGELOG.md
 ```
 

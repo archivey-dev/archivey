@@ -19,7 +19,13 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Self
 
 import pytest
 
-from archivey import ArchiveFormat, ContainerFormat, StreamFormat
+from archivey import (
+    ArchiveFormat,
+    ContainerFormat,
+    StreamFormat,
+    open_archive,
+    open_pipe,
+)
 from archivey.internal.streams.streamtools.binaryio import is_seekable
 from tests.conftest import CPYTHON
 
@@ -31,14 +37,25 @@ DOT_Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z"))
 
 
 def open_mode(source: object, *, streaming: bool) -> dict[str, bool]:
-    """``open_archive`` mode arguments for a test that takes sources of either kind:
-    ``pipe=True`` for a stream that cannot seek, else ``streaming=streaming``. A path
-    and an fsspec ``OpenFile`` (read by range requests) can seek."""
+    """:func:`open_archive_or_pipe` mode arguments for a test that takes sources of
+    either kind: ``pipe=True`` for a stream that cannot seek, else
+    ``streaming=streaming``. A path and an fsspec ``OpenFile`` (read by range requests)
+    can seek."""
     # archivey's own check: a Windows ``os.pipe()`` reader claims ``seekable()``.
     is_open_file = hasattr(source, "fs") and hasattr(source, "path")
     if isinstance(source, (str, os.PathLike)) or is_open_file or is_seekable(source):
         return {"streaming": streaming}
     return {"pipe": True}
+
+
+def open_archive_or_pipe(
+    source: Any, *, pipe: bool = False, streaming: bool = False, **options: Any
+) -> Any:
+    """``open_pipe()`` when ``pipe``, else ``open_archive(streaming=streaming)``, for a
+    test that runs the same checks in both."""
+    if pipe:
+        return open_pipe(source, **options)
+    return open_archive(source, streaming=streaming, **options)
 
 
 class NonSeekableBytesIO(io.RawIOBase):
@@ -1228,3 +1245,13 @@ class StoppingSource(io.RawIOBase):
         if self._data.tell() + len(buffer) > self._stop_at:
             raise SourceStop
         return self._data.readinto(buffer)
+
+
+def insert_bits(blob: bytes, bit: int, count: int) -> bytes:
+    """``blob`` with ``count`` more bits before ``bit``, and the rest moved up."""
+    after = 8 * len(blob) - bit
+    value = int.from_bytes(blob, "big")
+    more = 0b1010101 & ((1 << count) - 1)
+    value = ((value >> after << count | more) << after) | value & ((1 << after) - 1)
+    pad = -count % 8
+    return (value << pad).to_bytes(len(blob) + (count + pad) // 8, "big")

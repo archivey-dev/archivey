@@ -80,22 +80,18 @@ ZIP, 7z, RAR, ISO or plain tar has no compression layer, so `--outer` refuses it
 `archivey extract photos.zip` puts the members in a new folder named after the archive, `photos/`,
 so an archive with many top-level entries doesn't spread them over the current directory. If the
 archive holds a single top-level folder, that folder lands in the current directory instead. The
-new folder is always new: if something named `photos` is already there, archivey uses `photos (1)`.
-To choose the folder yourself, pass `-d out/`, or `-d .` for the current directory.
+new folder is always new: if something named `photos` is already there, archivey uses `photos (1)`
+(or `archive (1)`, when the name is too long to add a number to), and it never adds files to a
+folder you already have. To choose the folder yourself, pass `-d out/`. To add the files to folders
+that are already in the current directory, pass `-d .`.
 
 ??? note "When does a single folder stay inside `photos/`?"
-    Without `-d`, archivey never replaces or deletes anything in the current directory, except that
-    `--overwrite replace` on a single compressed file you name, such as `notes.txt.gz`, replaces
-    `notes.txt`. If a name it needs is already taken, the default `--overwrite rename` gives the new
-    entry a free name, such as `notes (1).txt`; with `error`, `skip` or `replace`, the folder stays
-    in `photos/` instead.
-
     For an archive that doesn't list its members up front, such as a TAR, archivey extracts into
     `photos/` first and moves the folder out at the end. It does the same for any archive whose
     single folder holds a link, or whose member names start with `/`, `\` or a drive letter. It
     leaves the folder in `photos/`, and prints why, if the move could change what a link points to
-    (the folder is a symlink, holds one that leads outside it, or holds one and would merge into a
-    folder of the same name that is already there), or if part of it couldn't be listed.
+    (the folder is a symlink, or holds one that leads outside it), if part of it couldn't be
+    listed, or if its name is taken and too long to add a number to.
 
 Extraction uses the `strict` policy by default: a member that would land outside the destination,
 or a link that points outside it, is refused and reported, and the rest are still extracted.
@@ -112,7 +108,9 @@ differ in what they do about a file that's already there, and in how they tell y
 | A member is refused | reports it, carries on, and exits with `3` at the end | writes the rest, then raises `FilterRejectionError` |
 
 `--overwrite error` makes the command treat a file already there as the library does. `--overwrite`
-also takes `skip` (keep the file that's there) and `replace` (write over it).
+also takes `skip` (keep the file that's there) and `replace` (write over it). Without `-d`, it
+applies to your files only when you extract a single compressed file that you name:
+`--overwrite replace` on `notes.txt.gz` writes over `notes.txt`. Anything else gets a free name.
 
 `--stop-on-error` stops at the first member that fails or is refused, as `on_problem="stop"` does
 in the library. It is the safest choice for an archive you don't trust. Files written before the
@@ -121,22 +119,19 @@ stop stay on disk.
 `--dry-run` runs every check and reads every member, but writes nothing. It prints the same report
 and exits with the same code as a real extraction into the destination as it is now: a member that
 would clash with a file already there is reported as renamed under the default
-`--overwrite rename`, and fails under `--overwrite error`, as it would for real. Two things it
-doesn't foresee: renames made when the files move into a folder that already exists
-([Extracting](#extracting)), and that folder not being writable, which makes the real run exit with
-`1`. Before the summary it adds one line, `peak use of the reader limits:`. It gives the largest
-decoder allocation archivey checked and what it was for, the bytes spooled to a temporary file at
-their peak, and two totals: the key-derivation rounds and the listing's members and metadata bytes.
-These are the numbers to compare with [`DecoderLimits`, `SpoolLimits` and
-`ListingLimits`](security.md) before you open an untrusted archive with tighter limits. The
-listing's metadata bytes are what the listing holds at the end. Some formats also weigh paths or
-tables of their own against `max_metadata_bytes`, such as an ISO image's UDF paths or a CAB file's
-block tables, and what archivey holds only while it reads the member list is gone by the time the
-line is printed. So an archive can still be refused with `max_metadata_bytes` set above this number.
-A part that is zero is left out, and when every part is zero there is no line. A run that stops
-before its summary, such as a limit refusal or `--stop-on-error`, prints no line either. Decoder
-memory counts only the allocations archivey checks itself: xz, LZMA Alone and zstd leave that check
-to their library.
+`--overwrite rename`, and fails under `--overwrite error`, as it would for real. Before the summary
+it adds one line, `peak use of the reader limits:`. It gives the largest decoder allocation archivey
+checked and what it was for, the bytes spooled to a temporary file at their peak, and two totals:
+the key-derivation rounds and the listing's members and metadata bytes. These are the numbers to
+compare with [`DecoderLimits`, `SpoolLimits` and `ListingLimits`](security.md) before you open an
+untrusted archive with tighter limits. The listing's metadata bytes are what the listing holds at
+the end. Some formats also weigh paths or tables of their own against `max_metadata_bytes`, such as
+an ISO image's UDF paths or a CAB file's block tables, and what archivey holds only while it reads
+the member list is gone by the time the line is printed. So an archive can still be refused with
+`max_metadata_bytes` set above this number. A part that is zero is left out, and when every part is
+zero there is no line. A run that stops before its summary, such as a limit refusal or
+`--stop-on-error`, prints no line either. Decoder memory counts only the allocations archivey checks
+itself: xz, LZMA Alone and zstd leave that check to their library.
 
 `--strip-components N` drops the first `N` folders of each path, as `tar` does. For a source release
 that wraps everything in one folder:
@@ -274,7 +269,8 @@ as `extract`.
   such as a damaged member over 1 MB, no file is written either way. In a ZIP, and
   wherever each file is compressed on its own, `--exclude` that file to convert the rest. That
   doesn't help with a `.tar.gz` or another archive compressed as a whole, or with one that is cut
-  short: the damage stops the files after it too.
+  short: the damage stops the files after it too. `--salvage` writes what is left of those
+  ([Making a new archive from a damaged one](#making-a-new-archive-from-a-damaged-one)).
 - A file that grows after it was listed, as a log does, goes into an archive with the size it had
   when it was listed, with a warning, and the exit code is `1`, as with GNU `tar`. A single
   compressed file, such as `log.gz`, gets everything up to the end.
@@ -387,12 +383,12 @@ archivey test a.zip --json | jq -e 'select(.summary) | .summary.ok'
 - **`summary`** has `ok`, which is `true` when the exit code is `0`, the counts, the warnings about
   the archive in `diagnostics`, and in `error` what stopped the command before the end, or `null`.
   For `extract`, `dest` is the folder the files went into. If the files couldn't be moved out of the
-  new folder that `extract` made for them, `error` says why and `dest` is the folder that still
-  holds what didn't move. An extraction that stopped early, as
-  `--stop-on-error` does, prints only the summary, without the members written before the stop, and
-  the counts it doesn't know are `null`. When `--strip-components` leaves nothing to extract, `ok`
-  is `false`, the counts are `0` and `error` is `null`. For `test`, `failed` can also count a stop
-  that belongs to no single member, which only `error` describes.
+  new folder that `extract` made for them, `error` says why and `dest` is where they are. An
+  extraction that stopped early, as `--stop-on-error` does, prints only the summary, without the
+  members written before the stop, and the counts it doesn't know are `null`. When
+  `--strip-components` leaves nothing to extract, `ok` is `false`, the counts are `0` and `error` is
+  `null`. For `test`, `failed` can also count a stop that belongs to no single member, which only
+  `error` describes.
 
 If the command couldn't start, for example because the file isn't an archive or no member matched a
 pattern, there's no `summary`: the reason is on stderr.
@@ -473,11 +469,39 @@ much comes back depends on the tool that wrote the file:
 | `.lz4` | `lz4`, at the next block | `lz4 -BD` |
 
 In a `.tar.gz`, or any TAR or CPIO compressed as a whole, a file past the damage can come out with
-wrong contents and no error, because the only checksum is at the end of the archive.
-`extract --salvage` still writes these files, and prints a warning for each. When that checksum is
-all that fails, nothing says where the damage is, so one warning covers every file. In rare cases, a
-file that gets no warning is wrong too, because the damage showed only later. A plain `.tar` has no
-checksum for its files, so damage inside one never shows, with any tool.
+wrong contents and no error, because the only checksum is at the end of the archive. `extract
+--salvage` still writes these files, and prints a warning for each. When that checksum is all that
+fails, or the damage looks like the end of the TAR, nothing says where the damage is, so one
+warning covers every file. In rare cases, a file that gets no warning is wrong too, because the
+damage showed only later. In an archive of several parts, such as one from `bgzip`, a whole part
+can also be missing or out of place. The file before the gap then gets a warning, unless what is
+left is still a valid TAR. A plain `.tar` has no checksum for its files, so damage inside one never
+shows, with any tool.
+
+### Making a new archive from a damaged one
+
+```bash
+archivey convert damaged.tar.gz repaired.zip --salvage
+```
+
+This writes every file that can be read whole into a new archive, and the damaged one stays as it
+is. The command reads the archive twice: once to find out which files are whole, and once to write
+them. It leaves these out, with a warning for each:
+
+- a file whose data is damaged or cut. `extract --salvage` keeps the part that can be read
+- a file that may have wrong contents, as above. `--keep-unchecked` writes these too. When only the
+  checksum at the end fails, which is common after damage as small as one bit, that is every file,
+  so you get a new archive only with `--keep-unchecked`
+- a file whose header is damaged, because its name may be wrong. `--keep-unchecked` writes these too
+- an older copy of a file, such as one that a ZIP still holds after the file was replaced. This one
+  is left out even when the current copy is damaged. Older copies that the archive itself lists are
+  written, as without `--salvage`, but never without the current one
+
+The last line says how many files were written and left out. The exit code is `1` when the archive
+was damaged, and `0` when nothing was wrong with it. When no file is left, no archive is written.
+With `--stop-on-error`, any problem stops the command and no archive is written. The new archive
+always needs another name than the damaged one. To write to a named pipe or a device, such as
+`/dev/stdout`, pass `--format`.
 
 A RAR archive can hold a recovery record, which archivey doesn't use. If you have RARLAB's tools,
 run `rar r damaged.rar` or WinRAR's repair first, and use `--salvage` on what that can't fix.
@@ -497,8 +521,8 @@ curl -s https://example.com/backup.tar.gz | archivey extract -
 
 There's no name to take the folder's name from, so `extract -` calls it `stdin/`. Pass `-d` to
 choose another. A single compressed file has no name either, so it's written as `data`. If there's
-already a `data` in the current directory, the new file is written as `data (1)`, or stays in
-`stdin/` with `--overwrite replace`, `skip` or `error`.
+already a `data` in the current directory, the new file is written as `data (1)`, whatever
+`--overwrite` says.
 
 A pipe can only be read once, from start to end, so archivey reads it in a single pass. That works
 for TAR (compressed or not), cpio, ar, deb, RPM and makeself archives, and single compressed files

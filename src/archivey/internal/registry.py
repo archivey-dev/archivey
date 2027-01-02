@@ -84,7 +84,6 @@ from archivey.internal.probe_verdict import ProbeVerdict
 from archivey.internal.providers import CORE_PROVIDER
 from archivey.internal.sfx import HitValidator
 from archivey.internal.streams.codecs import (
-    CodecId,
     StreamCodec,
     codec_for_stream_format,
     codec_missing_speedups,
@@ -92,9 +91,13 @@ from archivey.internal.streams.codecs import (
     is_codec_available,
     single_file_codec,
     single_file_codecs,
+    stream_codec_for_format,
     stream_codecs,
 )
-from archivey.internal.streams.codecs.registry import codec_list_version
+from archivey.internal.streams.codecs.registry import (
+    alternative_codecs,
+    codec_list_version,
+)
 from archivey.internal.streams.lazy_optional import warn_import_failed
 from archivey.types import (
     ArchiveFormat,
@@ -493,7 +496,7 @@ class BackendRegistry:
 
         backends = (*self.plugin_backends(), *self._alternatives.values())
         names = [n for cls in backends for n in cls.REQUIRED_MODULES]
-        for codec in stream_codecs():
+        for codec in (*stream_codecs(), *alternative_codecs().values()):
             # archivey's own codecs of this shape too: their packages have constants.
             if isinstance(codec, PluginCodec):
                 names += (*codec.requires, *codec.speedups)
@@ -603,6 +606,23 @@ class BackendRegistry:
             container, provider, default is not None and default.STREAM_PAIRS
         )
 
+    def alternative_codec(
+        self, stream: StreamFormat, provider: str
+    ) -> StreamCodec | None:
+        """The codec that ``FormatPolicy(replace={stream: provider})`` decodes with, as
+        :meth:`alternative` answers for a container. ``None`` too for a type that no
+        codec here has, such as one only an unusable package names: the default lookup
+        says why."""
+        if single_file_codec(stream) is None or self.provider_of(stream) == provider:
+            return None
+        kept = alternative_codecs().get((stream, provider))
+        if kept is not None:
+            return kept
+        # Imported here: the plugin adapter imports this module.
+        from archivey.internal.codec_adapter import missing_alternative_codec
+
+        return missing_alternative_codec(stream, provider)
+
     def plugin_backends(self) -> tuple[type[ReadBackend], ...]:
         """The backends of the formats archivey does not read itself: the hinted ones,
         a stand-in included, then those :meth:`register_plugin_backend` registered."""
@@ -663,6 +683,20 @@ class BackendRegistry:
         entries = _longer_signatures_first(builtin)
         entries.extend(self._plugin_magic())
         return entries
+
+    def check_new_signatures(
+        self, who: str, signatures: Iterable[tuple[int, bytes]]
+    ) -> None:
+        """Refuse an ``(offset, bytes)`` signature of ``who`` (a handler, or an
+        installed package) that another format or codec has."""
+        taken = {(sig.offset, sig.magic): sig.format for sig in self.magic_entries()}
+        for offset, data in signatures:
+            owner = taken.get((offset, data))
+            if owner is not None:
+                raise ArchiveyUsageError(
+                    f"{who}: its signature 0x{data.hex()} at offset {offset} is "
+                    f"{owner.display_name}'s"
+                )
 
     def _is_plugin_codec(self, codec: StreamCodec) -> bool:
         name = codec.stream_format
@@ -956,6 +990,7 @@ class BackendRegistry:
         check_programs: bool = False,
         excluded: LibrariesOff = NO_EXCLUSIONS,
         replacement: type[ReadBackend] | None = None,
+        chosen_codec: StreamCodec | None = None,
         config: ArchiveyConfig = DEFAULT_ARCHIVEY_CONFIG,
     ) -> FormatAvailability:
         """Compute the tri-state support of ``fmt`` compositionally
@@ -969,7 +1004,9 @@ class BackendRegistry:
         ``excluded`` and ``replacement`` are a call's ``FormatPolicy`` answers: the
         packages it turns off, which count as absent, and the plugin that reads ``fmt``
         in place of the registered backend (``FormatPolicy._replacement_for``).
-        ``config`` is handed to ``missing_programs``, for a setting that names the
+        ``chosen_codec`` is one more, what decodes the stream around the whole file in
+        place of the registered codec (``FormatPolicy._codec_for``). ``config`` is
+        handed to ``missing_programs``, for a setting that names the
         program to run (``RarOptions.unrar_path``).
         """
         if replacement is not None:
@@ -980,6 +1017,7 @@ class BackendRegistry:
                 member_codecs=False,
                 excluded=excluded,
                 config=config,
+                chosen_codec=chosen_codec,
             )
         backend_cls = self._backend_for(fmt)
         if backend_cls is None:
@@ -999,10 +1037,15 @@ class BackendRegistry:
             member_codecs=True,
             excluded=excluded,
             config=config,
+            chosen_codec=chosen_codec,
         )
 
     def _unavailable(
-        self, fmt: ArchiveFormat, backend_cls: type[ReadBackend], excluded: LibrariesOff
+        self,
+        fmt: ArchiveFormat,
+        backend_cls: type[ReadBackend],
+        excluded: LibrariesOff,
+        chosen_codec: StreamCodec | None,
     ) -> FormatAvailability | None:
         """The ``NONE`` answer when ``backend_cls`` cannot read ``fmt`` here at all, else
         ``None``. The part of :meth:`_backend_availability` that an open needs."""
@@ -1045,8 +1088,16 @@ class BackendRegistry:
         # ``dev-docs/topics/format-support.md``), not PARTIAL.
         if fmt.stream != StreamFormat.UNCOMPRESSED:
             stream_codec = codec_for_stream_format(fmt.stream)
-            if not is_codec_available(stream_codec, excluded):
-                requirement = codec_requirement(stream_codec, excluded)
+            if not (
+                is_codec_available(stream_codec, excluded)
+                if chosen_codec is None
+                else chosen_codec.available(excluded)
+            ):
+                requirement = (
+                    codec_requirement(stream_codec, excluded)
+                    if chosen_codec is None
+                    else chosen_codec.requirement_under(excluded)
+                )
                 assert requirement is not None  # an optional codec always declares one
                 return FormatAvailability(
                     fmt, FormatSupport.NONE, (requirement,), required_source
@@ -1062,6 +1113,7 @@ class BackendRegistry:
         member_codecs: bool,
         excluded: LibrariesOff,
         config: ArchiveyConfig,
+        chosen_codec: StreamCodec | None,
     ) -> FormatAvailability:
         """The support of ``fmt`` when ``backend_cls`` reads it.
 
@@ -1071,7 +1123,7 @@ class BackendRegistry:
         absent, with the policy as its ``reason``.
         """
 
-        unavailable = self._unavailable(fmt, backend_cls, excluded)
+        unavailable = self._unavailable(fmt, backend_cls, excluded, chosen_codec)
         if unavailable is not None:
             return unavailable
         required_source = _required_source(backend_cls)
@@ -1087,7 +1139,9 @@ class BackendRegistry:
         if check_programs:
             missing.extend(backend_cls.missing_programs(config))
 
-        faster_with = self._missing_speedups(fmt, member_codecs, excluded, config)
+        faster_with = self._missing_speedups(
+            fmt, member_codecs, excluded, config, chosen_codec
+        )
         if not missing:
             return FormatAvailability(
                 fmt, FormatSupport.FULL, (), required_source, faster_with
@@ -1102,20 +1156,21 @@ class BackendRegistry:
         member_codecs: bool,
         excluded: LibrariesOff,
         config: ArchiveyConfig,
+        chosen_codec: StreamCodec | None,
     ) -> tuple[MissingComponent, ...]:
         """``FormatAvailability.faster_with`` for a readable ``fmt``: the absent
         speed-up packages of its stream codec and, with ``member_codecs``, of the
         member codecs its built-in reader uses, that ``config`` would use if they were
         installed. Each package once, first seen first."""
-        codecs: list[CodecId] = []
+        missing: list[MissingComponent] = []
         if fmt.stream != StreamFormat.UNCOMPRESSED:
-            codecs.append(codec_for_stream_format(fmt.stream))
-        if member_codecs:
-            codecs.extend(container_speedup_codecs(fmt.container))
+            outer = chosen_codec or stream_codec_for_format(fmt.stream)
+            missing.extend(outer.missing_speedups(excluded, config))
+        for codec in container_speedup_codecs(fmt.container) if member_codecs else ():
+            missing.extend(codec_missing_speedups(codec, excluded, config))
         found: dict[str, MissingComponent] = {}
-        for codec in codecs:
-            for component in codec_missing_speedups(codec, excluded, config):
-                found.setdefault(str(component.name), component)
+        for component in missing:
+            found.setdefault(str(component.name), component)
         return tuple(found.values())
 
     # --- selection -----------------------------------------------------------------------
@@ -1177,6 +1232,7 @@ class BackendRegistry:
         fmt: ArchiveFormat,
         *,
         replacement: type[ReadBackend] | None = None,
+        chosen_codec: StreamCodec | None = None,
         excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> type[ReadBackend]:
         """The backend class that opens ``fmt``: ``replacement``'s, else the registered
@@ -1188,14 +1244,18 @@ class BackendRegistry:
         recognised-only format, ``PackageNotInstalledError`` for a missing package, a
         replacement plugin's ``requires`` included, and one in ``excluded`` (the
         caller's ``FormatPolicy._libraries_off``). The caller has already refused a
-        format the policy does not allow.
+        format the policy does not allow. ``chosen_codec`` is as for
+        :meth:`format_availability`.
         """
         if replacement is not None:
             # Imported here: the plugin adapter imports this module.
             from archivey.internal.format_adapter import replacement_name
 
             availability = self.format_availability(
-                fmt, excluded=excluded, replacement=replacement
+                fmt,
+                excluded=excluded,
+                replacement=replacement,
+                chosen_codec=chosen_codec,
             )
             if availability.support is FormatSupport.NONE:
                 hints = "; ".join(
@@ -1214,7 +1274,7 @@ class BackendRegistry:
         if backend is not None:
             # What :meth:`format_availability` answers beside this (the missing member
             # codecs and speed-ups) refuses no open.
-            availability = self._unavailable(fmt, backend, excluded)
+            availability = self._unavailable(fmt, backend, excluded, chosen_codec)
         else:
             availability = self.format_availability(fmt, excluded=excluded)
         if availability is not None:
@@ -1259,6 +1319,7 @@ class BackendRegistry:
                 fmt,
                 excluded=any_provider(policy._libraries_off),
                 replacement=policy._replacement_for(fmt),
+                chosen_codec=policy._codec_for(fmt.stream),
             ).support
             is not FormatSupport.NONE
         ]
@@ -1482,6 +1543,7 @@ def format_availability(
         check_programs=check_programs,
         excluded=any_provider(policy._libraries_off),
         replacement=policy._replacement_for(resolved),
+        chosen_codec=policy._codec_for(resolved.stream),
         config=config,
     )
 

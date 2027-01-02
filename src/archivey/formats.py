@@ -148,7 +148,11 @@ from archivey.internal.streams.streamtools import (
 )
 from archivey.internal.streams.streamtools.binaryio import read_blocking, try_readinto
 from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
-from archivey.internal.timestamps import dos_to_datetime, unix_to_datetime
+from archivey.internal.timestamps import (
+    dos_to_datetime,
+    filetime_to_datetime,
+    unix_to_datetime,
+)
 from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.unix_mode import special_file_type
 from archivey.speedups import (
@@ -249,9 +253,9 @@ __all__ = [
 # A module's import name, dotted or not: what ``ReaderContext.require_library`` takes.
 _IMPORT_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", re.ASCII)
 
-TimeField = Literal["modified", "accessed", "created"]
-"""An ``ArchiveMember`` time field a reader sets with :meth:`ReaderContext.set_unix_time`
-or :meth:`ReaderContext.set_dos_time`."""
+TimeField = Literal["modified", "accessed", "created", "ctime"]
+"""An ``ArchiveMember`` time field a reader sets with :meth:`ReaderContext.set_unix_time`,
+:meth:`ReaderContext.set_dos_time` or :meth:`ReaderContext.set_filetime`."""
 
 
 class Magic(NamedTuple):
@@ -291,7 +295,9 @@ class StoredMetadata:
     archivey puts it on the member; a field left ``None`` changes nothing.
 
     The member's ``name`` stays the one archivey gives every single file, from the
-    source's own name, so a stored name cannot place the file elsewhere.
+    source's own name, so a stored name cannot place the file elsewhere. A plugin's
+    :meth:`CodecHandler.member_name` can rename the member, but only to one plain file
+    name.
     """
 
     name: bytes | None = None
@@ -798,7 +804,7 @@ class ReaderSource:
         end that are not zero padding are reported as
         ``DiagnosticCode.ARCHIVE_TRAILING_DATA``, a warning by default, as
         archivey's own readers report them, with an
-        :class:`~archivey.diagnostics.ArchiveEofContext` whose ``expected_marker`` is
+        :class:`~archivey.formats.ArchiveEofContext` whose ``expected_marker`` is
         ``"zeros_to_eof"``. The scan reads in bounded chunks.
 
         ``archive_end`` is where the archive ends, for a format that a Windows
@@ -1372,7 +1378,7 @@ class _TakenView(io.BufferedIOBase):
     Its reads are full-count, as the shared view under it is over the archive's
     source, so the inner reader's source takes it as it is: a ``BufferedReader``
     in front would read a whole buffer (128 KiB from Python 3.15) at each of a
-    salvage walk's seeks (``_FileWindow``)."""
+    salvage walk's seeks (``FileWindow``)."""
 
     # What close() reads, set before __init__ runs.
     _view: BinaryIO | None = None
@@ -2421,6 +2427,29 @@ class ReaderContext:
             return
         setattr(member, field, value)
 
+    @_while_open
+    def set_filetime(
+        self, member: ArchiveMember, field: TimeField, ticks: int, *, source: str
+    ) -> None:
+        """Set ``member``'s ``field`` from a Windows FILETIME: the 100 ns ticks since
+        1601, in UTC, as an unsigned 64-bit number. The result is in UTC, to the
+        microsecond.
+
+        Zero means no time and leaves the field unset. A time past what a ``datetime``
+        holds, or a negative number, leaves it unset too and is reported as
+        ``MEMBER_TIMESTAMP_INVALID``, as :meth:`set_unix_time` reports.
+        """
+        if ticks < 0:
+            self._report_bad_time(member, field, source, repr(ticks))
+            return
+        value, issue = filetime_to_datetime(
+            ticks, member.name, field=field, source=source
+        )
+        if issue is not None:
+            self._report_bad_time(member, field, source, issue.value_repr)
+        elif value is not None:
+            setattr(member, field, value)
+
     def _report_bad_time(
         self, member: ArchiveMember, field: TimeField, source: str, value_repr: str
     ) -> None:
@@ -2988,7 +3017,7 @@ def register_format(
     Raises ``ArchiveyUsageError`` when ``handler`` subclasses neither
     :class:`IndexedFormatHandler` nor :class:`SequentialFormatHandler`, when the format
     is registered already, when its container value is a built-in's or another
-    plugin's, or when one of its extensions is a built-in format's.
+    plugin's, or when one of its extensions or signatures is another format's.
     """
     # Imported here: the registry imports the backends, and they import this module's
     # neighbours, so a module-level import would be circular for a caller that imports
@@ -3651,9 +3680,30 @@ class CodecHandler(ABC):
     probe's decompressor need not hold back its errors."""
 
     metadata_head: ClassVar[int] = 0
-    """How many of the file's first bytes :meth:`stored_metadata` reads: at least
-    the longest header it parses. ``0``: the format stores no metadata, and the
-    method is not called."""
+    """How many of the file's first bytes :meth:`stored_metadata` and
+    :meth:`member_name` read: at least the longest header they parse. ``0``: the format
+    stores no metadata, so ``stored_metadata`` is not called and ``member_name`` gets
+    no bytes."""
+
+    def member_name(self, source_name: str | None, head: bytes) -> str | None:
+        """The name of the file inside, for a format whose compressed files are not
+        named by adding an extension: ``SETUP.EX_`` holds ``SETUP.EXE``. archivey calls
+        it when it lists a single file of the format.
+
+        ``source_name`` is the compressed file's name without its directory, or ``None``
+        when it has none (a pipe). ``head`` is the file's first :attr:`metadata_head`
+        bytes, as :meth:`stored_metadata` gets them. Return ``None`` for archivey's own
+        rule: the name without the format's extension, else with ``.uncompressed`` after
+        it.
+
+        The name must be a file name alone, and one that an extraction writes under
+        every policy. One with a separator, a control character or one of ``:<>"|?*`` in
+        it, of nothing but dots and spaces, over 255 bytes, or that Windows reserves
+        (``CON``) is not used, and archivey's own rule names the member: a crafted
+        header is no error. An exception is treated as :meth:`stored_metadata`'s is. A
+        result that is neither a ``str`` nor ``None`` raises ``PluginError``."""
+        del source_name, head
+        return None
 
     def stored_metadata(self, head: bytes) -> StoredMetadata | None:
         """What the file stores about the file it compressed, from ``head``: its first
@@ -3750,8 +3800,8 @@ def register_codec(handler: type[CodecHandler], *, provider: str | None = None) 
     anything that is not a distribution name are refused.
 
     Raises ``ArchiveyUsageError`` when the stream format is registered already, when
-    its value is a built-in's or another codec's, or when one of its extensions is
-    already claimed.
+    its value is a built-in's or another codec's, or when one of its extensions or
+    signatures is already another format's.
     """
     # Imported here for the reason given in register_format.
     from archivey.internal.codec_adapter import register_plugin_codec

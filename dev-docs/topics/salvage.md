@@ -28,7 +28,8 @@ inside a compressed stream is on [`salvage-segments.md`](salvage-segments.md).
 | When the start of the file is lost, the format given with `format=`, or the one that the file's extension names, is searched from the first byte. Without either, the open fails as usual | The start is what detection looks at, and the part most often lost. `detect_format()` still says what it says without salvage |
 | `max_search_bytes` stops the search, not the reading: what was found is listed, one `ARCHIVE_REGION_SKIPPED` says `search_limit`, and the listing ends as it does without salvage | A search over a large damaged disk can be long |
 | The limits and the safety checks of extraction hold for found members as for others | Found bytes are less trusted, not more |
-| `extract --salvage` names each file it wrote that may have wrong contents, and keeps it (maintainer, 2027-01-01). §2 says which files those are | Deflate decodes on past damage without an error, and a TAR has no checksum of a file's data |
+| `extract --salvage` names each file it wrote that may have wrong contents, and keeps it (maintainer, 2027-01-01, project thread "Make salvage convert repair archives"). §2 says which files those are | Deflate decodes on past damage without an error, and a TAR has no checksum of a file's data |
+| `convert --salvage` writes only members that it read to their end in a first pass, leaves out those of §2 unless `--keep-unchecked` says otherwise, and names each one left out (maintainer, 2027-01-01, project thread "Make salvage convert repair archives") | A new archive has good checksums for whatever goes in, so a wrong file in it would look right |
 
 `open_stream()` does not look at the setting. A reader with `parent=` and no `config=`
 takes it from its parent, and is refused with it when it is opened in one pass.
@@ -59,8 +60,8 @@ with `forward_only_reader`.
 
 ## 2. Files that may be wrong
 
-`cli/unchecked.py` picks them after the pass, from public fields. A file counts when its
-read ended (`verified` is `LENGTH`) and a checksum covers it that did not pass
+`cli/unchecked.py` picks them after the pass, from public fields and diagnostics. A file
+counts when its read ended (`verified` is `LENGTH`) and a checksum covers it that did not pass
 (`verifiable` is `CHECKSUM`), or when the archive is compressed as a whole. The second
 part is for a file past the damage that no checksum covers any more, and for zstd and
 LZ4 written without one. Which of those are named depends on how the walk ended:
@@ -69,15 +70,33 @@ LZ4 written without one. Which of those are named depends on how the walk ended:
 | --- | --- |
 | It is only cut short | None: the bytes up to the cut are right |
 | It met damage | Those from the first member the search found on, and the member right before it, which can hold the damage. With no member found, the last member. That one is not named when it is a folder, or a file that was not read |
+| It met bytes where a header belongs that are none, and the stream decoded there | Also the file right before each such place, even at `CHECKSUM`: a whole gzip member, or zstd or LZ4 frame, can be missing, doubled or out of place, and each one passes |
+| It met damage after a member whose header is odd (`MEMBER_HEADER_AMBIGUOUS` or `MEMBER_HEADER_DAMAGED`) | Also that member, the one before it, and those after it: a TAR header's checksum is a plain sum, so a damaged header can parse. Not when the first member's header is odd too, because then the tool writes them so |
+| It ended at an end marker with more data after it (`ARCHIVE_TRAILING_DATA`) | All, and the last file even at `CHECKSUM`: damage can decode to zeros, and the checksum at the end was not reached. Two TARs compressed as one look the same, so their files are named too |
 | It reached the end, and the checksum failed there | All: the damage can be anywhere |
 
 Measured with a 437 kB archive of 58 source files: with 64 bytes damaged, 300 `.tar.gz`
 files had no wrong file without a warning, and 1 of 150 `.tar.zst` files had some (18).
 With one bit flipped, 2 of 400 `.tar.gz` files did (7 in all). The damage there showed
 only in a later header, and nothing tells those files from the right ones around them.
+Of 266 archives with a whole part missing, doubled or swapped, 1 had a wrong file without
+a warning among the 207 that showed damage. In 59 what was left was a valid TAR, which
+nothing reports; 17 of those had a wrong file.
 bzip2 and xz check each block, and a BGZF file or a zstd file of several frames each
 part, so there the files in the parts that passed are confirmed
 (`topics/verification.md` §2.5) and are not named.
+
+`convert --salvage` uses the same rule to leave files out (`cli/repair.py`). The rule
+needs to know how the whole walk ended, and a member over 1 MiB that fails half written
+ends the writer, so the archive is read twice: once to choose, once to write. Hard links
+follow the file they point to. An older copy of a name that salvage found is always left
+out. One that the archive lists is written only together with the current one: alone,
+its contents would pass for the current ones. A
+file with a damaged header (`MEMBER_HEADER_DAMAGED`) counts as one that may be wrong, as
+its name is checked by nothing. Folders and links with such a header are written: they
+have no data to read, so nothing reports them one by one, but the error at the end names
+the header. A plain TAR, and an LZ4 stream without a checksum, show no sign of
+damaged file data, so nothing is named there.
 
 ## 3. Decisions
 

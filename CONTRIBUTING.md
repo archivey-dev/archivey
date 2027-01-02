@@ -271,11 +271,13 @@ Whether a release can be a patch follows
   checkers CI does not run — a comment whose first token is `type:` is a type comment
   to mypy, and prose there makes the file unparseable in the consumer's own run.
   `tests/test_no_stray_type_comments.py` is what keeps that true.
-- **Coverage is reported, never gated.** `pytest-cov` produces a report you can eyeball;
-  there is no `fail_under` threshold. CI measures it on one leg only (ubuntu, py3.15, the
-  `coverage: true` row in `ci.yml`); the others pass `--no-cov`, because tracing doubles
-  the run on 3.11. Aim for meaningful coverage through the tests
-  below, not a number.
+- **Coverage is a local report, never a gate.** A plain `pytest` run prints it
+  (`pytest-cov`); there is no `fail_under` threshold, and CI's test legs pass
+  `--no-cov`, because nobody read the report and tracing multiplied the run time. The
+  heap-corruption soak keeps coverage on to repeat the setup of the recorded crashes,
+  and the small benchmark-gate step keeps it so that a broken coverage setup still fails
+  somewhere. Pass `--no-cov` yourself when you do not need it. Aim for meaningful
+  coverage through the tests below, not a number.
 - **Zero-dependency core.** The core (incl. native 7z read + RAR metadata) imports no
   third-party packages. Everything else is an optional extra (see
   `dev-docs/topics/packaging.md`). Don't add a runtime dependency to the
@@ -638,6 +640,9 @@ review (archiving early is what turns a review round into a revert-and-rework), 
 archive is deliberately batched with a sibling change. The gate reads finished-ness from
 the checkboxes: an unchecked box is an honest "not done yet". Do not check the last box
 to make a progress report look tidy.
+
+The archived folder stays in the tree for now. The ones from before 2027 are in git
+history ([`records.md`](dev-docs/history/records.md#design-documents-and-reviews)).
 
 **Archive with `--skip-specs`**, so that the archive creates no spec files. The rules
 that the change made are on the handbook pages by then.

@@ -43,7 +43,7 @@ from archivey.exceptions import (
 from archivey.internal.streams.verification import raise_member_level
 from archivey.types import ArchiveMember, MemberType, Verification
 from tests.conftest import requires_binary, requires_for
-from tests.streams_util import CountingBytesIO, NonSeekableBytesIO
+from tests.streams_util import CountingBytesIO, NonSeekableBytesIO, open_archive_or_pipe
 from tests.test_sequential_verification_levels import _archive
 
 NONE = Verification.NONE
@@ -903,7 +903,7 @@ def test_the_padding_of_a_tape_record_is_not_a_decompression_bomb(
     data = gzip.compress(raw.getvalue().ljust(8 << 20, b"\0"), 9)
     assert (8 << 20) / len(data) > 800
     source = NonSeekableBytesIO(data) if from_pipe else io.BytesIO(data)
-    with open_archive(source, pipe=from_pipe) as ar:
+    with open_archive_or_pipe(source, pipe=from_pipe) as ar:
         ar.verify_all().raise_for_failure()
 
 
@@ -930,7 +930,7 @@ def test_padding_does_not_change_the_ratio_verdict_near_the_limit(
         data = gzip.compress(tar, 9)
         source = NonSeekableBytesIO(data) if mode == "pipe" else io.BytesIO(data)
         try:
-            with open_archive(
+            with open_archive_or_pipe(
                 source,
                 streaming=mode == "streaming",
                 pipe=mode == "pipe",

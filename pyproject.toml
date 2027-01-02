@@ -425,10 +425,10 @@ filterwarnings = ["ignore:ProcessIsolation.NATIVE_DECODERS is deprecated:Depreca
 # have, so the child searches for a config in its own working directory; one started in a
 # temporary directory finds none, writes statement-only data, and the final combine
 # refuses to merge that with branch data. Other [tool.coverage.run] keys do not reach such
-# a child either. No CI leg can catch the flag's loss (the one leg that measures coverage
-# runs pytest-cov 7, which measures no child), and it is inert once the pytest-cov floor
-# reaches 7. It sits in addopts despite the timeout_method rule below because pytest-cov
-# has no ini key, and every site that overrides addopts drops --cov along with it.
+# a child either. No CI leg can catch the flag's loss (the `all-lowest`
+# leg does not measure coverage), and it is inert once the pytest-cov floor reaches 7. It
+# sits in addopts despite the timeout_method rule below because pytest-cov has no ini key,
+# and every site that overrides addopts drops --cov along with it.
 addopts = "--cov=archivey --cov-branch --cov-report=term-missing --cov-report=xml --timeout=60 -m 'not ppmd_native_stress'"
 # thread, not pytest-timeout's POSIX default of signal. SIGALRM is delivered to the main
 # thread and only runs when it next reaches the interpreter, so a thread blocked in C or a
