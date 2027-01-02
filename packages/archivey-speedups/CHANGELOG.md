@@ -2,12 +2,14 @@
 
 archivey-speedups has its own version and its own releases, tagged `speedups-vX.Y.Z`.
 
-## Unreleased
+## 0.3.0 - 2027-01-02
 
 - `lzh.Decompressor` decodes the LZW of Zoo archives, as the method `"zoo_lzw"`. Zoo's
   LZH is LHA's `-lh5-`.
 - `lzh.Decompressor.ends_clean`: whether the data ended with the member, with nothing
   but zero bits after it. Kernel revision `lzh` 3; the other methods decode as before.
+- `lzw.Decompressor.from_state` refuses, with a `CodecError`, three saved states that no
+  decoder writes. Decoding from two of them panicked. Kernel revision `lzw` stays 1.
 
 ## 0.2.1 - 2026-12-25
 
