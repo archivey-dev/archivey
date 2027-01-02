@@ -740,8 +740,9 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.lowest != 'false' }}
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # On 2026-12-22 installing p7zip took 3 minutes and the tests ran slowly, so a
-    # 20-minute limit cut the main test step off at 93%, with no failure up to there. The runs before took 14 to 19 minutes. 45 since 2027-01-02:
-    # the three daily runs up to then took 23 to 30 minutes.
+    # 20-minute limit cut the main test step off at 93%, with no failure up to there.
+    # The runs before took 14 to 19 minutes. 45 since 2027-01-02: the three daily runs
+    # up to then took 23 to 30 minutes.
     timeout-minutes: 45
     env: *test-env
     strategy:
