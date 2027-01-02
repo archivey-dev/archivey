@@ -338,6 +338,7 @@ from archivey.internal.streams.streamtools import (
     source_byte_size,
 )
 from archivey.internal.streams.verify import VerifyingStream
+from archivey.internal.timestamps import TimestampIssue
 from archivey.internal.trailing_scan import first_nonzero_offset
 from archivey.internal.unix_mode import special_file_type
 from archivey.internal.windows_reparse import FILE_ATTRIBUTE_REPARSE_POINT
@@ -1173,15 +1174,9 @@ class ZipReader(BaseArchiveReader):
         # Salvage mode: the members the search of the unclaimed bytes found, for
         # ``_open_member`` (``_search_unclaimed``).
         self._found: _FoundMembers | None = None
-        # Members whose local header named them differently, already reported once
-        # (``_report_local_name``). Under the reader's lock.
-        self._local_names_reported: set[int] = set()
-        # The same for a local header naming another method (``_report_local_method``).
-        self._local_methods_reported: set[int] = set()
-        # The same for a local header found at its stored offset (``_report_local_offset``).
-        self._local_offsets_reported: set[int] = set()
-        # The same for a local header giving other sizes (``_report_local_sizes``).
-        self._local_sizes_reported: set[int] = set()
+        # The local header differences already reported, as (``_ZipLocator.index``,
+        # field) (``_first_local_report``). Under the reader's lock.
+        self._local_reported: set[tuple[int, str]] = set()
         # A PE program's resources, when the archive may be stored as one: bytes
         # after that resource belong to the program (``_report_trailing_data``).
         self._program_resources = program_resources
@@ -2132,17 +2127,6 @@ class ZipReader(BaseArchiveReader):
         return FoundHeader(
             offset, True, "", descriptor, False, claim.bound, tuple(differs)
         )
-
-    def _local_header_or_none(self, offset: int) -> LocalHeader | None:
-        """The local header at ``offset``, or ``None`` when none is there."""
-        if not 0 <= offset < self._end.cd_start:
-            return None
-        try:
-            return read_local_header(self._read_at, offset)
-        except CorruptionError as exc:
-            if from_source_callback(exc):
-                raise
-            return None
 
     def _walked_claims(
         self, salvage: LocalHeaderSalvage, walked: _WalkedMembers
@@ -3263,24 +3247,82 @@ class ZipReader(BaseArchiveReader):
         if _is_encrypted_entry(entry.flags, method):
             member.is_encrypted = True
         member.create_system = create_system
-        # 7. Diagnostics. Each report below names the member by its position in the
-        # listing, because registration has not stamped `_member_id` yet and stamps
-        # that same position.
-        if decoded_name.fallback_encoding is not None:
-            self._report_name_fallback(member, index, decoded_name)
-        # Skips the call for the common clean entry: one test per report in
-        # `_report_dropped_extra_fields`; a report added there is added here.
+        # 7. Diagnostics, behind one test that a clean entry fails: every condition
+        # ``_report_entry`` reports under has its term here.
         if (
-            decoded_name.unicode_extra_fault is not None
+            decoded_name.fallback_encoding is not None
+            or decoded_name.unicode_extra_fault is not None
             or unicode_comment.fault is not None
             or owner.fault is not None
-        ):
-            self._report_dropped_extra_fields(
-                member, index, decoded_name, unicode_comment, owner
+            or name != name_source
+            or is_reparse_point
+            or entry.offset_correction
+            or size_wrapped
+            or directory_by_attribute
+            or (entry.extra and _UNICODE_PATH_TAG in entry.extra)
+            or entry.undeferred_offset >= 0
+            or (
+                member_type is MemberType.DIRECTORY
+                and _zip_directory_stores_data(entry)
             )
-        # member.name is still ``name``: this is the callee's own early return, kept
-        # here to skip the call for the common unchanged name.
-        if name != name_source:
+            or special is not None
+            or ts_issues
+            or local_crc is not None
+        ):
+            self._report_entry(
+                member,
+                index,
+                entry,
+                fields,
+                decoded_name,
+                unicode_comment=unicode_comment,
+                owner=owner,
+                create_system=create_system,
+                reparse_fallback=reparse_fallback,
+                size_wrapped=size_wrapped,
+                directory_by_attribute=directory_by_attribute,
+                directory_without_anchor=directory_without_anchor,
+                special=special,
+                ts_issues=ts_issues,
+                local_crc=local_crc,
+            )
+        return member
+
+    def _report_entry(
+        self,
+        member: ArchiveMember,
+        index: int,
+        entry: CentralEntry,
+        fields: Sequence[ExtraField],
+        decoded_name: _DecodedName,
+        *,
+        unicode_comment: _UnicodePath,
+        owner: _ZipOwner,
+        create_system: CreateSystem,
+        reparse_fallback: MemberType | None,
+        size_wrapped: bool,
+        directory_by_attribute: bool,
+        directory_without_anchor: bool,
+        special: SpecialFileType | None,
+        ts_issues: Sequence[TimestampIssue],
+        local_crc: int | None,
+    ) -> None:
+        """Report each quirk of ``entry``, from which ``_to_member`` built ``member``,
+        and settle a reparse point that holds no data.
+
+        Called only for an entry with a quirk: a report added here needs its condition
+        added to the test in ``_to_member``. The reports keep their order, which the
+        walk's replay log shows. Each names the member by its position in the listing,
+        because registration has not stamped ``_member_id`` yet and stamps that same
+        position.
+        """
+        name_source = decoded_name.text
+        if decoded_name.fallback_encoding is not None:
+            self._report_name_fallback(member, index, decoded_name)
+        self._report_dropped_extra_fields(
+            member, index, decoded_name, unicode_comment, owner
+        )
+        if member.name != name_source:
             emit_member_name_normalized(
                 self._diagnostics_collector,
                 member=member,
@@ -3293,9 +3335,9 @@ class ZipReader(BaseArchiveReader):
                 # A directory reparse point is stored with the directory convention's
                 # trailing "/" and is still a link, so normalization drops the slash.
                 # Only this backend knows that, so only this backend says so.
-                link_stored_as_directory=is_reparse_point and stored_as_directory,
+                link_stored_as_directory=reparse_fallback is MemberType.DIRECTORY,
             )
-        if is_reparse_point:
+        if reparse_fallback is not None:
             settle_empty_reparse_point(
                 self._reports,
                 member,
@@ -3309,9 +3351,12 @@ class ZipReader(BaseArchiveReader):
         if directory_by_attribute:
             self._report_directory_by_attribute(member, index, name_source)
         if entry.extra and _UNICODE_PATH_TAG in entry.extra:
-            self._check_unicode_path(member, index, entry, fields, raw_name)
+            self._check_unicode_path(
+                member, index, entry, fields, decoded_name.raw_name
+            )
         if entry.undeferred_offset >= 0:
             self._check_undeferred_zip64(member, index, entry, fields)
+        # ``member.type`` from here on: settling a reparse point may have changed it.
         if member.type is MemberType.DIRECTORY and _zip_directory_stores_data(entry):
             # APPNOTE 4.3.8 gives a directory no data; unzip, 7-Zip and bsdtar create
             # the directory and drop the bytes silently. Say so; a read delivers them.
@@ -3323,8 +3368,7 @@ class ZipReader(BaseArchiveReader):
             # with a special mode can settle or re-type to FILE. In ZIP the two
             # attribute families cannot coexist: the mode is read only from a Unix
             # creator and the reparse bit only from a DOS/Windows one, so a member
-            # with `special` set is never a reparse point and `member.type` is
-            # `member_type` here.
+            # with `special` set is never a reparse point.
             self._reports.special_file_has_data(member, index)
         for issue in ts_issues:
             field = _zip_timestamp_field(create_system, issue.field)
@@ -3341,13 +3385,12 @@ class ZipReader(BaseArchiveReader):
                     "is checked against the local header's value, as unzip checks it."
                 ),
             )
-        return member
 
     def _report_name_fallback(
         self, member: ArchiveMember, index: int, decoded_name: _DecodedName
     ) -> None:
         """Report a name decoded with a fallback encoding, and a set UTF-8 flag its
-        bytes refute (``_to_member`` step 7)."""
+        bytes refute (``_report_entry``)."""
         codec = decoded_name.fallback_encoding
         assert codec is not None
         flagged = decoded_name.declared_encoding == "utf-8"
@@ -3374,7 +3417,7 @@ class ZipReader(BaseArchiveReader):
         owner: _ZipOwner,
     ) -> None:
         """Report each malformed extra field the listing dropped: the Unicode Path,
-        the Unicode Comment, the Unix owner (``_to_member`` step 7)."""
+        the Unicode Comment, the Unix owner (``_report_entry``)."""
         if decoded_name.unicode_extra_fault is not None:
             self._emit_extra_field_dropped(
                 member,
@@ -3669,6 +3712,30 @@ class ZipReader(BaseArchiveReader):
             logger=logger,
         )
 
+    def _first_local_report(
+        self,
+        loc: _ZipLocator,
+        member: ArchiveMember,
+        field: Literal["name", "method", "offset", "size"],
+    ) -> bool:
+        """Whether to report that the local header of ``member`` differs on ``field``.
+
+        On the member's first open only, so a password ladder that reads the header once
+        per candidate counts it once; a policy that raises on the code raises on every
+        open.
+
+        Only for a file or a link: extraction never reads a directory's data, so it
+        never reaches a directory's local header.
+        """
+        if member.type not in (MemberType.FILE, MemberType.SYMLINK):
+            return False
+        with self._lock:
+            first = (loc.index, field) not in self._local_reported
+            self._local_reported.add((loc.index, field))
+        return first or (
+            _LOCAL_HEADER_CODES[field] in self._diagnostics_collector.policy.raise_on
+        )
+
     def _report_local_name(
         self,
         loc: _ZipLocator,
@@ -3678,21 +3745,10 @@ class ZipReader(BaseArchiveReader):
         """Report that the local header of ``member`` names it ``local_name``.
 
         Read anyway, by the directory's name: archivey takes every field from the
-        directory, so the local copy decides nothing. Reported
-        on the member's first open only, so a password ladder that reads the header once
-        per candidate counts it once; a policy that raises on the code raises on every
-        open.
-
-        Only a file or a link reports it: extraction never reads a directory's data,
-        so it never reaches a directory's local header.
+        directory, so the local copy decides nothing. Reported as
+        :meth:`_first_local_report` says.
         """
-        if member.type not in (MemberType.FILE, MemberType.SYMLINK):
-            return
-        code = DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
-        with self._lock:
-            first = loc.index not in self._local_names_reported
-            self._local_names_reported.add(loc.index)
-        if not first and code not in self._diagnostics_collector.policy.raise_on:
+        if not self._first_local_report(loc, member, "name"):
             return
         message = (
             f"ZIP member {quoted(member.name)}: its local header stores the name "
@@ -3711,18 +3767,10 @@ class ZipReader(BaseArchiveReader):
         self, loc: _ZipLocator, member: ArchiveMember, local_method: int
     ) -> None:
         """Report that the local header of ``member`` names ``local_method``, which the
-        member is decoded by (:meth:`_with_local_method`).
-
-        Reported on the member's first open only, and by a file or link only, as
-        :meth:`_report_local_name` is and for the same reasons.
+        member is decoded by (:meth:`_with_local_method`), as
+        :meth:`_first_local_report` says.
         """
-        if member.type not in (MemberType.FILE, MemberType.SYMLINK):
-            return
-        code = DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
-        with self._lock:
-            first = loc.index not in self._local_methods_reported
-            self._local_methods_reported.add(loc.index)
-        if not first and code not in self._diagnostics_collector.policy.raise_on:
+        if not self._first_local_report(loc, member, "method"):
             return
         self._emit_local_header_differs(
             member,
@@ -3741,18 +3789,10 @@ class ZipReader(BaseArchiveReader):
         self, loc: _ZipLocator, member: ArchiveMember, sizes: tuple[int, int]
     ) -> None:
         """Report that the local header of ``member`` gives other ``sizes`` than the
-        directory (``_local_sizes_differ``), whose sizes the read uses.
-
-        Reported on the member's first open only, and by a file or link only,
-        as :meth:`_report_local_name` is and for the same reasons.
+        directory (``_local_sizes_differ``), whose sizes the read uses, as
+        :meth:`_first_local_report` says.
         """
-        if member.type not in (MemberType.FILE, MemberType.SYMLINK):
-            return
-        code = DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
-        with self._lock:
-            first = loc.index not in self._local_sizes_reported
-            self._local_sizes_reported.add(loc.index)
-        if not first and code not in self._diagnostics_collector.policy.raise_on:
+        if not self._first_local_report(loc, member, "size"):
             return
         self._emit_local_header_differs(
             member,
@@ -3771,18 +3811,9 @@ class ZipReader(BaseArchiveReader):
     ) -> None:
         """Report that ``member``'s local header is at its stored offset
         ``local_offset``, not where the directory's position puts it
-        (:meth:`_shifted_local_header`).
-
-        Reported on the member's first open only, and by a file or link only, as
-        :meth:`_report_local_name` is and for the same reasons.
+        (:meth:`_shifted_local_header`), as :meth:`_first_local_report` says.
         """
-        if member.type not in (MemberType.FILE, MemberType.SYMLINK):
-            return
-        code = DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
-        with self._lock:
-            first = loc.index not in self._local_offsets_reported
-            self._local_offsets_reported.add(loc.index)
-        if not first and code not in self._diagnostics_collector.policy.raise_on:
+        if not self._first_local_report(loc, member, "offset"):
             return
         shift = loc.header_offset - local_offset
         change = (
