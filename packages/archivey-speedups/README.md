@@ -24,7 +24,7 @@ what archivey calls, plus the saved-state methods its seek points will use.
 | `filters.Arm64Decoder`, `filters.RiscvDecoder` | 7z ARM64 and RISC-V branch filters | `kernels.python.filters` |
 | `lzx.Decompressor` | LZX folders in Microsoft cabinets | `archivey_package_formats.lzx_decoder` |
 | `bcj2.Decompressor` | 7z BCJ2 (four-stream x86 filter) | `kernels.python.bcj2` |
-| `lzh.Decompressor` | LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` members, ARJ methods 1 to 4 | `archivey_legacy_formats.lzh_decoder` |
+| `lzh.Decompressor` | LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` members, ARJ methods 1 to 4, Zoo's LZW and LZH | `archivey_legacy_formats.lzh_decoder` |
 | `zip_legacy.Decompressor` | ZIP members stored with Shrink (1), Reduce (2 to 5), Implode (6) or PKWARE DCL Implode (10) | `archivey_legacy_formats.zip_methods_decoder` |
 | `ppmd.Decompressor` | PPMd in 7z (PPMd7) and ZIP (PPMd8, method 98) | none: pyppmd decodes without the package |
 | `brotli.Decompressor` | Brotli files and 7z members | none: `brotli` decodes without the package |

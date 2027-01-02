@@ -22,7 +22,7 @@ a user what to install.
 | `pip install archivey` installs no other package. What it reads is the first row of [the guide's table](../../docs/install.md#install) | archivey can be added to a project without a second thought ([ADR 0011](../decisions/0011-zero-dependency-core.md)) |
 | `[recommended]` holds the packages that add a format, a method or decryption and install on every supported platform but one, and a few that only make reading faster or draw progress bars. The exception is free-threaded Python 3.13, where `cryptography` does not install, so `[recommended]` and `archivey-cli` do not either | One name is enough for most users. If one package fails to install, the whole command fails |
 | `[seekable]` is separate, and `[all]` is exactly those two | rapidgzip is a large build that can fail to compile |
-| `[bzip3]` is in none of the others | Its package has no wheel for several platforms, and no source package |
+| `[bzip3]` is in none of the others | Its package has no wheel for PyPy or free-threaded 3.13, and no source package |
 | `[free-threaded]` holds only packages that leave the GIL off when they are imported. It can grow | The others turn the GIL on for the whole process. archivey itself needs none of them to be safe there |
 | The names of the extras stay. What is in them may change in any release | A name in someone's requirements file cannot be taken back |
 | No extra brings `unrar`, `unar` or fsspec | The first two are not Python packages. Whoever reads remote files already has fsspec, through `s3fs`, `gcsfs` or `adlfs` |

@@ -56,7 +56,7 @@ A separate CPython 3.14.10t probe is described below.
 
 **Read:** the exact releases' sdists, tests, PyPI artifact metadata, repository sources
 and public issues. The scripts, observations and repro inputs are in
-[`scripts/investigations/snappy_compress_utils/`](../../scripts/investigations/snappy_compress_utils/).
+[`scripts/investigations/snappy_compress_utils/`][snappy_compress_utils].
 `results/packaging.json` records release dates, wheel tags, artifact URLs and SHA-256
 hashes. Source claims and measurements are distinguished below. Windows, macOS, PyPy and
 sanitizer execution are not measured. A passing sample is not a proof of parity on all
@@ -515,11 +515,10 @@ sample.
 
 All matrix differences, including stricter refusals, are saved with their exact input,
 options, reference outcome and candidate outcome in
-[`results/differences.zip`](../../scripts/investigations/snappy_compress_utils/results/differences.zip).
-`replay.py --all` also replays targeted Snappy and archivey LZO cases: **570 saved
-observations reproduced without a changed acceptance, byte hash or error class**. Small
-individual files live in
-[`repros/`](../../scripts/investigations/snappy_compress_utils/repros/).
+[`results/differences.zip`][differences.zip]. `replay.py --all` also replays targeted
+Snappy and archivey LZO cases: **570 saved observations reproduced without a changed
+acceptance, byte hash or error class**. Small individual files live in
+[`repros/`][repros].
 
 | Repro / family | Measured behavior | Disposition |
 | --- | --- | --- |
@@ -819,3 +818,7 @@ python-lzo tests skip rather than imply coverage.
   failures reproduced on clean base (filesystem permissions and inaccessible
   `/proc` peak-reset behavior); one PPMd worker death did not reproduce in the
   focused retry. Those observations are context, not a claim of a fresh full run.
+
+[snappy_compress_utils]: https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/snappy_compress_utils
+[differences.zip]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/snappy_compress_utils/results/differences.zip
+[repros]: https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/snappy_compress_utils/repros

@@ -281,13 +281,13 @@ def _provider_lines(providers: Sequence[ProviderInfo]) -> list[str]:
     and what is wrong."""
     lines: list[str] = []
     for provider in providers:
+        # Neither, when another package has each of them: the problems say so.
+        used = [
+            *(format_format_label(f) for f in provider.formats),
+            *(f"{method.value} (method)" for method in provider.methods),
+        ]
         state = (
-            ", ".join(
-                [
-                    *(format_format_label(f) for f in provider.formats),
-                    *(f"{method.value} (method)" for method in provider.methods),
-                ]
-            )
+            ", ".join(used or ["the default for no format"])
             if provider.status is ProviderStatus.LOADED
             else provider.status.value
         )

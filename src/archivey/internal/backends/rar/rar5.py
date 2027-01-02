@@ -62,6 +62,7 @@ from archivey.internal.backends.rar.headers import (
     RarFound,
     RarMemberInfo,
     RarOwner,
+    RarParseOptions,
     TrailingData,
     _add_damage,
     _append_damaged_service_header,
@@ -105,7 +106,7 @@ from archivey.internal.backends.rar.headers import (
     restore_locale_mapped,
 )
 from archivey.internal.backends.rar.unar import walk_solid_start
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.streamtools import read_exact
 from archivey.internal.timestamps import (
@@ -768,28 +769,22 @@ def _qo_unmatched_copies(
 def _parse_rar5(
     source: BinaryIO,
     *,
+    options: RarParseOptions,
     password: str | bytes | None,
-    kdf_cache: RarKdfCache,
-    excluded: LibrariesOff = NO_EXCLUSIONS,
     sfx_offset: int,
     volume_index: int = 0,
     use_qo: bool = True,
-    max_members: int | None,
-    max_metadata_bytes: int | None,
     salvage: _RarSalvage | None = None,
 ) -> RarArchive:
     """Walk one RAR5 volume from its signature to its end block (:class:`_Rar5Walk`)."""
     _require_exact(source, len(RAR5_ID), "RAR5 signature")
     return _Rar5Walk(
         source,
+        options=options,
         password=password,
-        kdf_cache=kdf_cache,
-        excluded=excluded,
         sfx_offset=sfx_offset,
         volume_index=volume_index,
         use_qo=use_qo,
-        max_members=max_members,
-        max_metadata_bytes=max_metadata_bytes,
         salvage=salvage,
     ).run()
 
@@ -838,24 +833,21 @@ class _Rar5Walk:
         self,
         source: BinaryIO,
         *,
+        options: RarParseOptions,
         password: str | bytes | None,
-        kdf_cache: RarKdfCache,
-        excluded: LibrariesOff,
         sfx_offset: int,
         volume_index: int,
         use_qo: bool,
-        max_members: int | None,
-        max_metadata_bytes: int | None,
         salvage: _RarSalvage | None = None,
     ) -> None:
         self.source = source
         self.password = password
-        self.kdf_cache = kdf_cache
-        self.excluded = excluded
+        self.kdf_cache = options.kdf_cache
+        self.excluded = options.excluded
         self.sfx_offset = sfx_offset
         self.volume_index = volume_index
-        self.max_members = max_members
-        self.max_metadata_bytes = max_metadata_bytes
+        self.max_members = options.max_members
+        self.max_metadata_bytes = options.max_metadata_bytes
 
         self.is_solid = False
         self.is_volume = False

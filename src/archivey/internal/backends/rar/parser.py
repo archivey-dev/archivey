@@ -19,23 +19,19 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, BinaryIO
+from typing import BinaryIO
 
 from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.rar.crypto import (
-    RarKdfCache,
-)
 from archivey.internal.backends.rar.headers import (
-    _DEFAULT_MAX_MEMBERS,
-    _DEFAULT_MAX_METADATA_BYTES,
     _OFFSET_IN_VOLUME,
     _PRIVATE_WALK_ERRORS,
     NEED_FIRST_VOLUME_MSG,
     RarArchive,
+    RarParseOptions,
     _add_damage,
     _append_damaged_service_header,
     _append_member,
@@ -58,14 +54,8 @@ from archivey.internal.backends.rar.rar5 import (
 )
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
-    LibrariesOff,
 )
-from archivey.internal.name_encoding import NO_NAME_FALLBACK, NameFallback
 from archivey.internal.password import wrong_password_error
-
-if TYPE_CHECKING:
-    from archivey.internal.salvage import SalvageState
-
 
 # ---------------------------------------------------------------------------
 # Public entry point
@@ -77,12 +67,7 @@ def parse_rar_archive(
     *,
     password: str | bytes | None = None,
     use_qo: bool = True,
-    max_members: int | None = _DEFAULT_MAX_MEMBERS,
-    max_metadata_bytes: int | None = _DEFAULT_MAX_METADATA_BYTES,
-    kdf_cache: RarKdfCache | None = None,
-    excluded: LibrariesOff = NO_EXCLUSIONS,
-    name_fallback: NameFallback = NO_NAME_FALLBACK,
-    salvage: SalvageState | None = None,
+    options: RarParseOptions | None = None,
 ) -> RarArchive:
     """Parse from current position (archive start). Source must be seekable.
 
@@ -90,39 +75,18 @@ def parse_rar_archive(
     points at a usable QO. Tests compare the two listings; production always
     leaves the default.
 
-    ``max_members`` is ``ListingLimits.max_members`` from the reader config
-    (``None`` = ``ListingLimits.UNLIMITED``). Omitting it uses the same default
-    as ``ListingLimits()``; pass ``None`` to lift the bound. RAR has no
-    header-size analogue, so ``None`` can walk until memory is exhausted.
-
-    ``kdf_cache`` holds the header-key derivations. ``RarReader`` passes its own,
-    so a member's PswCheck reuses the header's; without one the parse makes a
-    fresh cache.
-
-    ``name_fallback`` holds the caller's ``fallback_encoding``, for RAR 1.5-4 names
-    stored as 8-bit bytes that are not valid UTF-8 (``_decode_rar3_8bit_name``). RAR5
-    names are UTF-8.
-
-    ``salvage`` is the reader's salvage state when it was opened in salvage mode:
-    where the walk stops on damage it searches on for the next
-    header (:class:`_RarSalvage`). ``None``, or a state that does not salvage, reads
-    as the default.
+    Omitting ``options`` takes the defaults of :class:`RarParseOptions`, with a fresh
+    KDF cache.
     """
+    if options is None:
+        options = RarParseOptions(excluded=NO_EXCLUSIONS)
     archive = _parse_rar_volume(
         source,
+        options=options,
         password=password,
-        kdf_cache=kdf_cache if kdf_cache is not None else RarKdfCache(),
-        excluded=excluded,
         volume_index=0,
         use_qo=use_qo,
-        max_members=max_members,
-        max_metadata_bytes=max_metadata_bytes,
-        name_fallback=name_fallback,
-        salvage=(
-            _RarSalvage(salvage, None)
-            if salvage is not None and salvage.enabled
-            else None
-        ),
+        salvage=options.salvage_for(None),
     )
     _settle_rar15_solid(archive)
     return archive
@@ -133,13 +97,8 @@ def parse_rar_volumes(
     *,
     password: str | bytes | None = None,
     use_qo: bool = True,
-    max_members: int | None = _DEFAULT_MAX_MEMBERS,
-    max_metadata_bytes: int | None = _DEFAULT_MAX_METADATA_BYTES,
-    kdf_cache: RarKdfCache | None = None,
-    excluded: LibrariesOff = NO_EXCLUSIONS,
-    name_fallback: NameFallback = NO_NAME_FALLBACK,
     volume_numbers: Sequence[int] | None = None,
-    salvage: SalvageState | None = None,
+    options: RarParseOptions | None = None,
 ) -> RarArchive:
     """Parse an ordered multi-volume RAR set, merging split members across volumes.
 
@@ -148,13 +107,9 @@ def parse_rar_volumes(
     space (volume 0 at 0, volume 1 after volume 0's size, …) so a
     :class:`~archivey.internal.volumes.ConcatenatedFile` can serve stored reads.
 
-    ``max_members`` is the same listing budget as :func:`parse_rar_archive`.
+    ``options`` is as for :func:`parse_rar_archive`, one record for the whole set.
     Each volume is capped independently, and the merged table is capped again
     so two volumes that are each under the budget cannot together exceed it.
-
-    Every volume shares one ``kdf_cache`` (the caller's, or a fresh one): each
-    volume of a header-encrypted set carries its own encryption record, normally
-    with the same salt, and would otherwise derive the same keys again.
 
     ``volume_numbers`` gives each volume's 1-based position in its set, when the
     set has gaps (volume 1 missing, or one in the middle); omitted, the volumes are
@@ -166,7 +121,7 @@ def parse_rar_volumes(
     extraction from a previous volume" for it). Either flag left on a merged member
     means part of its data is missing, which is what the reader refuses on.
 
-    ``salvage`` is as for :func:`parse_rar_archive`. Each volume is its own layer
+    In salvage mode (``options.salvage``), each volume is its own layer
     for the search. A volume whose walk ends in damage does not end the set: the
     walk goes on into every later volume given (``method="next_volume"``), the next
     one read as after a gap, whatever the last member said. The exception is a
@@ -194,12 +149,13 @@ def parse_rar_volumes(
         or volume_numbers[0] < 1
     ):
         raise ValueError("volume numbers must be increasing, from 1 up")
-    if kdf_cache is None:
-        kdf_cache = RarKdfCache()
+    if options is None:
+        options = RarParseOptions(excluded=NO_EXCLUSIONS)
 
     merged: RarArchive | None = None
     base_offset = 0
     password_proven = False
+    salvage = options.salvage
     if salvage is not None and not salvage.enabled:
         salvage = None
     # Set once a volume's walk ended in damage, or read its end block with lost
@@ -246,20 +202,12 @@ def parse_rar_volumes(
         try:
             part = _parse_rar_volume(
                 volume,
+                options=options,
                 password=password,
-                kdf_cache=kdf_cache,
-                excluded=excluded,
                 volume_index=number - 1,
                 use_qo=use_qo,
-                max_members=max_members,
-                max_metadata_bytes=max_metadata_bytes,
-                name_fallback=name_fallback,
                 password_proven=password_proven,
-                salvage=(
-                    _RarSalvage(salvage, number - 1 if in_set else None)
-                    if salvage is not None
-                    else None
-                ),
+                salvage=options.salvage_for(number - 1 if in_set else None),
                 first_volume=merged,
             )
             if salvage_only and merged is not None and part.version != merged.version:
@@ -358,8 +306,8 @@ def parse_rar_volumes(
                 merged,
                 part,
                 after_gap=gap or past_damaged_volume,
-                max_members=max_members,
-                max_metadata_bytes=max_metadata_bytes,
+                max_members=options.max_members,
+                max_metadata_bytes=options.max_metadata_bytes,
             )
 
         # Size of this volume for absolute offset adjustment.
@@ -532,14 +480,10 @@ def _settle_rar15_solid(archive: RarArchive) -> None:
 def _parse_rar_volume(
     source: BinaryIO,
     *,
+    options: RarParseOptions,
     password: str | bytes | None,
-    kdf_cache: RarKdfCache,
-    excluded: LibrariesOff = NO_EXCLUSIONS,
     volume_index: int,
     use_qo: bool = True,
-    max_members: int | None,
-    max_metadata_bytes: int | None,
-    name_fallback: NameFallback = NO_NAME_FALLBACK,
     password_proven: bool = False,
     salvage: _RarSalvage | None = None,
     first_volume: RarArchive | None = None,
@@ -573,13 +517,9 @@ def _parse_rar_volume(
             salvage=salvage,
             first_volume=first_volume,
             start=start,
+            options=options,
             password=password,
-            kdf_cache=kdf_cache,
-            excluded=excluded,
             volume_index=volume_index,
-            max_members=max_members,
-            max_metadata_bytes=max_metadata_bytes,
-            name_fallback=name_fallback,
             password_proven=password_proven,
         )
     source.seek(start + sfx_offset)
@@ -587,27 +527,20 @@ def _parse_rar_volume(
         if version == 5:
             archive = _parse_rar5(
                 source,
+                options=options,
                 password=password,
-                kdf_cache=kdf_cache,
-                excluded=excluded,
                 sfx_offset=sfx_offset,
                 volume_index=volume_index,
                 use_qo=use_qo,
-                max_members=max_members,
-                max_metadata_bytes=max_metadata_bytes,
                 salvage=salvage,
             )
         else:
             archive = _parse_rar3(
                 source,
+                options=options,
                 password=password,
-                kdf_cache=kdf_cache,
-                excluded=excluded,
                 sfx_offset=sfx_offset,
                 volume_index=volume_index,
-                max_members=max_members,
-                max_metadata_bytes=max_metadata_bytes,
-                name_fallback=name_fallback,
                 password_proven=password_proven,
                 salvage=salvage,
             )
@@ -644,13 +577,9 @@ def _parse_lost_start(
     salvage: _RarSalvage,
     first_volume: RarArchive | None,
     start: int,
+    options: RarParseOptions,
     password: str | bytes | None,
-    kdf_cache: RarKdfCache,
-    excluded: LibrariesOff,
     volume_index: int,
-    max_members: int | None,
-    max_metadata_bytes: int | None,
-    name_fallback: NameFallback,
     password_proven: bool,
 ) -> RarArchive:
     """Salvage a volume that has no signature: search it from ``start``.
@@ -679,14 +608,10 @@ def _parse_lost_start(
     def rar3_walk() -> _Rar3Walk:
         return _Rar3Walk(
             source,
+            options=options,
             password=password,
-            kdf_cache=kdf_cache,
-            excluded=excluded,
             sfx_offset=0,
             volume_index=volume_index,
-            max_members=max_members,
-            max_metadata_bytes=max_metadata_bytes,
-            name_fallback=name_fallback,
             password_proven=password_proven,
             salvage=salvage,
         )
@@ -723,7 +648,11 @@ def _parse_lost_start(
                 found_first = [found]
                 break
             confirms = prober.found_confirms(found)
-            if confirms or max_members is None or len(found_first) <= max_members:
+            if (
+                confirms
+                or options.max_members is None
+                or len(found_first) <= options.max_members
+            ):
                 found_first.append(found)
             if confirms:
                 version = 4
@@ -733,14 +662,11 @@ def _parse_lost_start(
         if version == 5:
             walk5 = _Rar5Walk(
                 source,
+                options=options,
                 password=password,
-                kdf_cache=kdf_cache,
-                excluded=excluded,
                 sfx_offset=0,
                 volume_index=volume_index,
                 use_qo=False,
-                max_members=max_members,
-                max_metadata_bytes=max_metadata_bytes,
                 salvage=salvage,
             )
             walk5.lose_main(start, found_first[0] if found_first else None)

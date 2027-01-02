@@ -25,6 +25,9 @@ INCOMPLETE_NAME = "archivey-incomplete-archive"
 _QUIET_ATTRIBUTES = 0x10 | 0x80 | 0x20
 _REPARSE_POINT = 0x400
 
+#: From 1601, where Windows file times start, to 1970.
+FILETIME_EPOCH_MICROS = 11_644_473_600 * 1_000_000
+
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND = timedelta(microseconds=1)
 
@@ -45,6 +48,25 @@ def member_comment(member: ArchiveMember) -> str | None:
     return member.extra.get(TarExtra.PAX_HEADERS, {}).get("comment")
 
 
+def has_tar_attributes(member: ArchiveMember) -> bool:
+    """Whether ``member`` has extended attributes or ACLs, which a TAR source keeps in
+    its own records."""
+    return any(
+        key.startswith(("SCHILY.", "LIBARCHIVE.xattr."))
+        for key in member.extra.get(TarExtra.PAX_HEADERS, {})
+    )
+
+
+def times_before_1601(backend: WriteBackend, member: ArchiveMember) -> list[str]:
+    """The times of ``member`` that are too early for a Windows file time."""
+    return [
+        field
+        for field in ("modified", "accessed", "created")
+        if (micros := backend.microseconds(getattr(member, field))) is not None
+        and micros <= -FILETIME_EPOCH_MICROS
+    ]
+
+
 class WriteBackend:
     """The base. ``add`` calls arrive one at a time."""
 
@@ -53,6 +75,8 @@ class WriteBackend:
     #: The compression of a member that picks none, or ``None`` when the format has no
     #: compression of its own for each member.
     member_method: CompressionAlgorithm | None = None
+    #: The compressions a member can pick.
+    member_methods: tuple[CompressionAlgorithm, ...] = ()
     #: Whether a hard link can point at an earlier member.
     hard_links = False
     #: Whether an entry for the archive's root, a TAR's ``./``, can be stored.
