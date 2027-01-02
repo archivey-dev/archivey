@@ -5814,6 +5814,8 @@ class BaseArchiveReader(ArchiveReader):
         if (
             failed is not None
             and not everything
+            # The ordinary open makes that read, too, and raises.
+            and not in_open
             # A source that the caller closed gives no byte at all.
             and not (self._source is not None and self._source.caller_closed)
         ):
