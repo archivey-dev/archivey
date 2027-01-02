@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import zipfile
 from dataclasses import replace
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -219,7 +220,10 @@ def test_the_speedups_target_has_every_kernel_and_reads_its_seeds(
     monkeypatch.setattr(fuzz_speedups, "_push", recorded)
     for seed in seeds:
         speedups_one(seed)
-    assert finished == {"brotli", "lzh", "lzw", "lzx", "ppmd", "zip_legacy"}
+    # Three of them need a package that makes their seeds.
+    encoders = {"brotli": "brotli", "lzw": "ncompress", "ppmd": "pyppmd"}
+    made = {name for name, package in encoders.items() if find_spec(package)}
+    assert finished == {"lzh", "lzx", "zip_legacy"} | made
 
 
 def test_the_speedups_target_reports_a_panic_and_a_change_with_the_splits() -> None:
