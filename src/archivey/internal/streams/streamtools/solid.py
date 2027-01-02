@@ -229,9 +229,11 @@ class SolidBlockReader:
 
     @property
     def spent(self) -> bool:
-        """Whether a read of the block raised or met its end, so that the block has
-        nothing more to give, or cannot be trusted to."""
-        return self._spent
+        """Whether a read of the block raised or met its end, or an interrupt stopped one
+        (``refusal``), so that the block has nothing more to give, or cannot be trusted
+        to. Every later read and open is refused after an interrupt, even one that
+        landed once the bytes were counted."""
+        return self._spent or self._refused is not None
 
     def _stamp(self) -> int:
         self._seq += 1

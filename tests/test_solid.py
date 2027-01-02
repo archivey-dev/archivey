@@ -441,3 +441,18 @@ def test_a_block_is_spent_once_a_read_meets_its_end_or_raises() -> None:
         with pytest.raises(OSError, match="damaged"):
             member.read(1)
         assert solid.spent
+
+
+def test_a_block_is_spent_once_the_refusal_stopped_a_read_that_was_counted() -> None:
+    solid = SolidBlockReader(io.BytesIO(b"abcdef"), refusal=lambda _exc: OSError("no"))
+    consume = solid._consume
+
+    def interrupted(n: int) -> bytes:
+        consume(n)
+        raise KeyboardInterrupt
+
+    solid._consume = interrupted  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        solid.open_member(0, 3).read(2)
+    assert solid.position == 2
+    assert solid.spent

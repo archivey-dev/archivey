@@ -224,6 +224,29 @@ def test_a_read_after_an_interrupt_lost_bytes_is_refused() -> None:
         assert reader.read(_NAMES[2]) == _data(_NAMES[2])
 
 
+def test_an_interrupt_after_the_bytes_were_counted_does_not_stop_the_next_open() -> (
+    None
+):
+    """The decoder stands where it says, but refuses every later read: kept, it would
+    make the open of another member fail."""
+    with open_archive(io.BytesIO(_archive())) as reader:
+        stream = reader.open(_NAMES[1])
+        folder = _solid_reader(stream)
+        consume = folder._consume
+
+        def interrupted(n: int) -> bytes:
+            consume(n)
+            raise KeyboardInterrupt
+
+        folder._consume = interrupted  # type: ignore[method-assign]
+        with pytest.raises(KeyboardInterrupt):
+            stream.read(100)
+        stream.close()
+        assert folder._block.closed
+        assert _kept(reader) is None
+        assert reader.read(_NAMES[2]) == _data(_NAMES[2])
+
+
 class _Reads(io.RawIOBase):
     def __init__(self, inner, read: Callable[[int], bytes]) -> None:
         self._inner = inner
