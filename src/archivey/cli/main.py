@@ -807,8 +807,9 @@ def _add_extract_verb(
         help=(
             "destination directory. By default, extract into a new folder named "
             "after the archive, or into the current directory when the archive holds "
-            "a single top-level folder. Pass -d . to extract into the current "
-            "directory in any case."
+            "a single top-level folder. A folder that is already there is left alone, "
+            "and the new one gets a free name. Pass -d . to extract into the current "
+            "directory in any case, merging into the folders there."
         ),
     )
     p_extract.add_argument(
@@ -823,7 +824,11 @@ def _add_extract_verb(
         choices=cli_choices(OverwritePolicy),
         type=_cli_spelling(OverwritePolicy),
         default="rename",
-        help="collision policy (CLI default: rename; library default remains error)",
+        help=(
+            "what to do with a file that is already there, when -d names the folder or "
+            "the archive is a single compressed file (CLI default: rename; library "
+            "default remains error)"
+        ),
     )
     p_extract.add_argument(
         "--stop-on-error",

@@ -66,6 +66,10 @@ Names that 0.8 deprecated:
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
   damage stay confirmed.
+- **Breaking:** `archivey extract` without `-d` no longer merges an archive's single top
+  folder into a folder of the same name. A folder or file at the top whose name is
+  taken, `data` from `extract -` included, gets a free name, such as `proj (1)/`,
+  whatever `--overwrite` says. Pass `-d .` to merge.
 - `archivey extract --salvage` warns about each file that may have wrong contents, such
   as those past the damage in a `.tar.gz`, where nothing else shows it
   ([Reading a damaged archive](docs/cli.md#reading-a-damaged-archive)).
