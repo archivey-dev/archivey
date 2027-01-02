@@ -22,7 +22,7 @@ from archivey.internal.source import ArchiveSource
 from archivey.types import ArchiveFormat, MagicSignature, MemberStreams
 
 if TYPE_CHECKING:
-    from archivey.internal.backends.zip.reader import ZipReader
+    from archivey.internal.backends.zip.shared_reader import ZipReaderBase
 
 
 class ZipReadBackend(ReadBackend):
@@ -84,19 +84,28 @@ class ZipReadBackend(ReadBackend):
         start_offset: int = 0,
         end_offset: int | None = None,
         program_resources: ProgramResources | None = None,
-    ) -> ZipReader:
-        if source.seekable():
-            from archivey.internal.backends.zip.reader import ZipReader
-
-            reader_cls = ZipReader
-        else:
+    ) -> ZipReaderBase:
+        # `format` is always ZIP here (single-format backend); accepted for the uniform
+        # ReadBackend signature.
+        if not source.seekable():
             # Only open_pipe() gets here with such a source.
             from archivey.internal.backends.zip.pipe_reader import ZipPipeReader
 
-            reader_cls = ZipPipeReader
-        # `format` is always ZIP here (single-format backend); accepted for the uniform
-        # ReadBackend signature.
-        return reader_cls(
+            return ZipPipeReader(
+                source,
+                streaming,
+                passwords,
+                encoding,
+                archive_name,
+                config,
+                collector=collector,
+                member_streams=member_streams,
+                open_site=open_site,
+                start_offset=start_offset,
+            )
+        from archivey.internal.backends.zip.reader import ZipReader
+
+        return ZipReader(
             source,
             streaming,
             passwords,
