@@ -1292,6 +1292,7 @@ class archivey.speedups.LzhDecompressor(Protocol)
 init archivey.speedups.LzhDecompressor(*args, **kwargs)
 method archivey.speedups.LzhDecompressor.close(self) -> None
 method archivey.speedups.LzhDecompressor.decompress(self, data: bytes | bytearray | memoryview, max_length: int = -1) -> bytes
+property archivey.speedups.LzhDecompressor.ends_clean: bool
 property archivey.speedups.LzhDecompressor.eof: bool
 method archivey.speedups.LzhDecompressor.flush(self, max_length: int = -1) -> bytes
 property archivey.speedups.LzhDecompressor.needs_input: bool

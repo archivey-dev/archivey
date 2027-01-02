@@ -1524,9 +1524,9 @@ LZH_WRITERS = {
 def lzh_run(
     codecs: object, method: str, size: int, stored: bytes, seed: int
 ) -> list[object]:
-    """Every call's outcome, and ``eof`` and ``needs_input`` after it, as one decoder
-    of ``codecs`` takes ``stored`` in random runs with random ``max_length``, then
-    flushes."""
+    """Every call's outcome, and ``eof``, ``needs_input`` and ``ends_clean`` after it,
+    as one decoder of ``codecs`` takes ``stored`` in random runs with random
+    ``max_length``, then flushes."""
     rng = random.Random(seed)
     decoder = codecs.lzh.Decompressor(method, size)  # type: ignore[attr-defined]
     trace: list[object] = []
@@ -1547,7 +1547,10 @@ def lzh_run(
             # The error again, from the next call.
             trace.append(outcome(lambda: decoder.flush(max_length)))
             return trace
-        trace.append((decoder.eof, decoder.needs_input))
+        trace.append((decoder.eof, decoder.needs_input, decoder.ends_clean))
+        if decoder.needs_input:
+            # Nothing waits, an error included: a caller reads its source now.
+            assert outcome(lambda: decoder.decompress(b"")) == ("ok", b"")
         if decoder.eof:
             trace.append(outcome(lambda: decoder.decompress(b"x")))
             return trace
@@ -1657,6 +1660,74 @@ def test_lharc_parity_random_bytes(method: str) -> None:
         size = rng.choice((0, 1, 100, 70_000, 200_000))
         assert lzh_run(PYTHON, method, size, stored, case) == lzh_run(
             RUST, method, size, stored, case
+        ), (case, stored.hex() if len(stored) < 40 else len(stored))
+
+
+@pytest.mark.parametrize("after", [b"", b"\0", bytes(4000), b"\1", bytes(4000) + b"\1"])
+@pytest.mark.parametrize(
+    "method", ["-lh5-", "-lh7-", "zoo_lzw", *sorted(LHARC_FIXTURES)]
+)
+def test_ends_clean_parity(method: str, after: bytes) -> None:
+    """What follows the member's data, and a size a little short of it, in both
+    decoders."""
+    from tests.lha_util import compress
+    from tests.zoo_util import lzw_random_codes
+
+    rng = random.Random(25)
+    if method == "zoo_lzw":
+        stored, data = lzw_random_codes(rng, 500)
+        size = len(data)
+    elif method in LHARC_FIXTURES:
+        stored, size = lharc_stored(method)
+    else:
+        size = 5000
+        stored = compress(sample_data(rng, size), LZH_WRITERS[method])
+    for short in (0, 1, 2):
+        ends = []
+        for codecs in (PYTHON, RUST):
+            d = codecs.lzh.Decompressor(method, size - short)
+            try:
+                assert not d.ends_clean
+                d.decompress(stored + after)
+                d.flush()
+            except (CorruptionError, archivey_speedups.CorruptDataError):
+                assert method == "zoo_lzw"
+                assert short
+            assert not (d.ends_clean and not d.eof)
+            ends.append((d.eof, d.ends_clean))
+        assert ends[0] == ends[1]
+        if method in ("-lh5-", "-lh7-", "zoo_lzw"):
+            assert ends[0][1] is (not short and not any(after))
+
+
+def test_zoo_lzw_parity_clean_cut_and_damaged() -> None:
+    from tests.zoo_util import lzw_random_codes
+
+    rng = random.Random(26)
+    for case in range(SEEDS // 3 + 1):
+        stored, data = lzw_random_codes(rng, rng.choice((0, 1, 40, 300, 2000, 9000)))
+        size = len(data)
+        python = lzh_run(PYTHON, "zoo_lzw", size, stored, case)
+        assert python == lzh_run(RUST, "zoo_lzw", size, stored, case), case
+        assert lzh_data(python) == data, case
+        bad = damage(rng, stored)
+        sizes = (size + 1, max(0, size - 1), rng.randrange(size + 1))
+        for packed, n in (*((stored, n) for n in sizes), (bad, size)):
+            assert lzh_run(PYTHON, "zoo_lzw", n, packed, case) == lzh_run(
+                RUST, "zoo_lzw", n, packed, case
+            ), (case, n)
+
+
+def test_zoo_lzw_parity_random_bytes() -> None:
+    rng = random.Random(27)
+    for case in range(SEEDS * 4):
+        # Most start with a clear, or a byte, so that the decode goes on.
+        stored = rng.choice((b"", b"\0\1", b"a")) + rng.randbytes(
+            rng.choice((0, 3, 300))
+        )
+        size = rng.choice((0, 1, 100, 70_000))
+        assert lzh_run(PYTHON, "zoo_lzw", size, stored, case) == lzh_run(
+            RUST, "zoo_lzw", size, stored, case
         ), (case, stored.hex() if len(stored) < 40 else len(stored))
 
 
