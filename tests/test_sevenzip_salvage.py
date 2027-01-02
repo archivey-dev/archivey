@@ -48,13 +48,13 @@ from archivey.internal.backends.sevenzip import (
     salvage_walk as sevenzip_salvage_walk,
 )
 from archivey.internal.backends.sevenzip.parser import SIGNATURE_HEADER_SIZE
-from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.backends.sevenzip.salvage import (
     R3_WORK_FACTOR,
     R4_MAX_CANDIDATES,
     RefusedHeaders,
     one_byte_candidates,
 )
+from archivey.internal.backends.sevenzip.salvage_open import SalvageOpen
 from archivey.internal.backends.sevenzip.salvage_walk import (
     LEAD_WORK_FACTOR,
     BytesReader,
@@ -1786,14 +1786,14 @@ def test_r4_decodes_few_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
         tail = b"\x17\x06\x00\x00\x30" + _number(len(tail)) + tail + bytes(2)
     data = _ZERO_START + tail
     loads = 0
-    load = SevenZipReader._try_salvage_load
+    load = SalvageOpen._try_load
 
-    def counted(self: SevenZipReader, *args: Any, **kwargs: Any) -> bool:
+    def counted(self: SalvageOpen, *args: Any, **kwargs: Any) -> bool:
         nonlocal loads
         loads += 1
         return load(self, *args, **kwargs)
 
-    monkeypatch.setattr(SevenZipReader, "_try_salvage_load", counted)
+    monkeypatch.setattr(SalvageOpen, "_try_load", counted)
     assert _salvage(data).names == []
     assert loads == R4_MAX_CANDIDATES
 

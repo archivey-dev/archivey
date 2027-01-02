@@ -5,6 +5,8 @@ Module split:
 - :mod:`.methods` — method-id registry / :class:`MethodKind`
 - :mod:`.parser` — signature + header property tree → :class:`SevenZipArchive`
 - :mod:`.pipeline` — folder coder plan/execute + encoded-header decode
+- :mod:`.salvage_open` — salvage mode's open, over :mod:`.salvage` and
+  :mod:`.salvage_walk`
 - this module — passwords, member list, solid-folder demux, CRC/encryption mapping,
   and the archive-open flow (:func:`load_sevenzip_archive`), which lives here because
   decrypting an encoded header needs the password candidates
@@ -61,8 +63,6 @@ from archivey.internal.backends.sevenzip.methods import (
     lookup,
 )
 from archivey.internal.backends.sevenzip.parser import (
-    MAGIC_7Z,
-    MAX_NEXT_HEADER_SIZE,
     SIGNATURE_HEADER_SIZE,
     ZEROED_START_ERROR,
     EncodedHeader,
@@ -72,7 +72,6 @@ from archivey.internal.backends.sevenzip.parser import (
     SevenZipCoder,
     SevenZipFileRecord,
     SevenZipFolder,
-    SignatureHeaderFields,
     SignatureInfo,
     compression_method_for_coder,
     empty_archive,
@@ -85,8 +84,6 @@ from archivey.internal.backends.sevenzip.parser import (
     parse_decoded_header,
     parse_header_block,
     read_signature_and_next_header,
-    start_header_is_zero,
-    unpack_signature_header,
 )
 from archivey.internal.backends.sevenzip.pipeline import (
     LZMA2_GROWTH,
@@ -101,24 +98,9 @@ from archivey.internal.backends.sevenzip.pipeline import (
     open_folder_pipeline,
     plain_lzma2_filters,
 )
-from archivey.internal.backends.sevenzip.salvage import (
-    EndHeaderFind,
-    RefusedHeaders,
-    TailBudget,
-    header_parses_to_end,
-    lost_start_origin,
-    repair_one_byte,
-    repair_stored_fields,
-    search_tail_crc,
-    zeroed_start_candidates,
-)
-from archivey.internal.backends.sevenzip.salvage_walk import (
-    ContentStream,
-    DecoderCap,
-    ReadAt,
-    check_stream_count,
-    content_archive,
-    walk_packed_area,
+from archivey.internal.backends.sevenzip.salvage_open import (
+    SalvagedArchive,
+    SalvageOpen,
 )
 from archivey.internal.base_reader import (
     UNREADABLE_LINK_TARGET_ERRORS,
@@ -136,7 +118,6 @@ from archivey.internal.diagnostic_contexts import (
     ArchiveEofContext,
     ArchiveStructureContext,
     DigestContext,
-    SalvageScanContext,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
@@ -182,7 +163,6 @@ from archivey.internal.password_confirm import (
 )
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.reader_state import refuse_reentered_read
-from archivey.internal.salvage import HeaderSearch, search_forward
 from archivey.internal.solid_opens import SolidRun
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
@@ -190,7 +170,6 @@ from archivey.internal.streams.archive_stream import (
     MemberStreamParts,
 )
 from archivey.internal.streams.callers_source import from_source_callback
-from archivey.internal.streams.codecs.isolated import natives_for_trials
 from archivey.internal.streams.codecs.lzma2_restarts import (
     MIN_RESTART_DISTANCE,
     Lzma2Restarts,
@@ -215,7 +194,6 @@ from archivey.internal.streams.streamtools import (
     SolidBlockReader,
     check_seek_args,
     is_seekable,
-    read_exact,
 )
 from archivey.internal.streams.streamtools.binaryio import read_blocking
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
@@ -379,40 +357,6 @@ def _compression_coders(folder: SevenZipFolder) -> list[SevenZipCoder]:
     return walk
 
 
-@dataclass
-class _SalvageOutcome:
-    """What salvage found where the default open failed: the archive read from an
-    end header it found (``find``) or from the streams of the packed area
-    (``content``), whether a CRC-32 confirmed that header, where the start header
-    puts the next header when it passes or was repaired (the packed area ends
-    there), whether ``SalvageLimits.max_search_bytes`` stopped a search, and where
-    the stream search's decode bound left candidates untried."""
-
-    archive: SevenZipArchive | None = None
-    find: EndHeaderFind | None = None
-    confirmed: bool = False
-    header_start: int | None = None
-    limit_reached: bool = False
-    #: The streams of the packed area listed as content members, when no end header
-    #: was usable (``__salvaged__/7z-stream-NNNN.bin``), in archive order.
-    content: list[ContentStream] | None = None
-    #: The range, in the source, where the checks of a stream-search window ran
-    #: out and its candidates were not tried (``WalkResult.work_cut``).
-    work_cut: tuple[int, int] | None = None
-    #: How many files the end header names whose folder starts in the bytes lost from
-    #: the archive's start, and which are therefore not listed.
-    lost_files: int = 0
-
-
-@dataclass(frozen=True)
-class _SalvageOpen:
-    """A salvage open: the default's error, raised at the end of the pass, and what
-    salvage found."""
-
-    error: CorruptionError | TruncatedError
-    outcome: _SalvageOutcome
-
-
 @dataclass(frozen=True)
 class _MemberRaw:
     """What the reader keeps on ``ArchiveMember._raw`` to find a member's data.
@@ -449,21 +393,6 @@ HEADER_PASSWORD_REJECTED = "Password(s) rejected for the 7z header"
 # default, as in sevenzip.parser and rar.parser. None is the explicit UNLIMITED opt-out.
 _DEFAULT_MAX_MEMBERS = ListingLimits().max_members
 _DEFAULT_MAX_METADATA_BYTES = ListingLimits().max_metadata_bytes
-
-
-class _ShiftedPaid:
-    """A :class:`TailBudget`, which counts from the 7z's own start, as the
-    ``PaidBytes`` of a search that counts in the source, from ``origin``."""
-
-    def __init__(self, budget: TailBudget, origin: int) -> None:
-        self._budget = budget
-        self._origin = origin
-
-    def unpaid(self, low: int, high: int) -> int:
-        return self._budget.unpaid(low - self._origin, high - self._origin)
-
-    def reach(self, low: int, budget: int) -> int:
-        return self._budget.reach(low - self._origin, budget) + self._origin
 
 
 def load_sevenzip_archive(
@@ -689,10 +618,6 @@ def _folder_position(member: ArchiveMember) -> int:
     raw = member._raw
     assert isinstance(raw, _MemberRaw) and raw.file_in_folder is not None
     return raw.file_in_folder
-
-
-def _count(count: int, noun: str) -> str:
-    return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
 def _member_stream_size(member: ArchiveMember) -> int:
@@ -1254,7 +1179,7 @@ class SevenZipReader(BaseArchiveReader):
         self._volume_count = source.volume_count
         # Set when the default open failed and salvage read the archive anyway: the
         # pass ends in the default's error (``_iter_members``).
-        self._salvaged: _SalvageOpen | None = None
+        self._salvaged: SalvagedArchive | None = None
         self._archive = self._load_archive()
         self._report_recovered_start_header()
         self._init_folder_caches(self._archive)
@@ -1348,490 +1273,69 @@ class SevenZipReader(BaseArchiveReader):
     def _salvage_archive(
         self, error: CorruptionError | TruncatedError
     ) -> SevenZipArchive:
-        """Read the archive the default open refused with ``error``, in salvage mode.
+        """Read the archive the default open refused with ``error``, in salvage mode
+        (:class:`SalvageOpen`).
 
-        Tries the start-header and end-header repairs and reads the archive from the
-        first end header that passes. With no usable end header it walks the packed
-        area: a copy of the end header found there is read as the end header, and
-        otherwise the streams found there are listed as content members. Either way
-        the open succeeds and the pass ends in ``error`` (``_iter_members``), whose
-        message then says what salvage did. Only a source with no signature in which
-        salvage finds nothing is refused at open. ``dev-docs/formats/7z.md`` §2.6 has
-        the rules.
+        Whether salvage finds an archive or not, the open succeeds and the pass ends in
+        ``error`` (``_iter_members``), whose message then says what salvage did. Two
+        cases are refused at open: a source with no signature in which salvage finds
+        nothing, and a header whose own error :meth:`SalvageOpen.run` raises.
         """
         view = self._view(0)
         try:
-            outcome = self._find_salvage_header(view)
+            salvaged = SalvageOpen(
+                view,
+                error,
+                origin=self._origin,
+                signature_lost=self._signature_error is not None,
+                load=self._load_found_header,
+                state=self._salvage_mode,
+                config=self._config,
+                usage=self._usage,
+            ).run()
         finally:
             view.close()
-        self._salvaged = _SalvageOpen(error, outcome)
-        if outcome.archive is not None:
-            return outcome.archive
+        self._salvaged = salvaged
+        self._origin = salvaged.origin
+        if salvaged.archive is not None:
+            return salvaged.archive
         if self._signature_error is not None:
             # No signature, and nothing else that says this is a 7z: only the name or
             # ``format=`` did (``dev-docs/topics/salvage.md``).
-            raise self._salvage_error() from error
+            raise salvaged.pass_error() from error
         return empty_archive(SignatureInfo(0, 4, b"", SIGNATURE_HEADER_SIZE))
 
-    def _find_salvage_header(self, view: BinaryIO) -> _SalvageOutcome:
-        file_size = view.seek(0, io.SEEK_END)
-
-        def read_at(offset: int, size: int) -> bytes:
-            view.seek(offset)
-            return read_exact(view, size)
-
-        outcome = _SalvageOutcome()
-        refused = RefusedHeaders()
-        signature = read_at(0, SIGNATURE_HEADER_SIZE)
-        if len(signature) < SIGNATURE_HEADER_SIZE:
-            return outcome
-        fields = unpack_signature_header(signature)
-        start_header = signature[12:SIGNATURE_HEADER_SIZE]
-        budget = TailBudget(self._salvage_mode)
-        if self._signature_error is not None:
-            # The version is by the signature, so as likely damaged.
-            signature = MAGIC_7Z + b"\x00\x04" + signature[8:]
-            if not fields.start_header_crc_ok:
-                self._find_lost_start_header(
-                    view, signature, read_at, file_size, budget, outcome, refused
-                )
-                self._raise_refused(refused, outcome)
-                return outcome
-        elif fields.major_version != 0:
-            return outcome
-        if fields.start_header_crc_ok:
-            outcome.header_start = SIGNATURE_HEADER_SIZE + fields.next_header_offset
-            find = self._reused_next_header(fields, read_at, file_size, refused)
-            if find is None and self._signature_error is not None:
-                find = repair_stored_fields(start_header, read_at, file_size)
-                if find is not None:
-                    find = replace(find, rule="signature")
-            if find is not None:
-                self._try_salvage_load(view, signature, find, outcome)
-        elif start_header_is_zero(signature):
-            # The default's rule for a zeroed start header failed; R4 looks further.
-            for start, data in zeroed_start_candidates(
-                read_at,
-                file_size,
-                budget,
-                max_members=self._config.listing_limits.max_members,
-                refused=refused,
-            ):
-                find = EndHeaderFind(start, data, "R4", crc_checked=False)
-                if self._try_salvage_load(view, signature, find, outcome):
-                    break
-        else:
-            stored_crc = int.from_bytes(signature[8:12], "little")
-            find = (
-                repair_stored_fields(start_header, read_at, file_size)
-                or repair_one_byte(start_header, stored_crc, read_at, file_size)
-                or search_tail_crc(start_header, read_at, file_size, budget)
-            )
-            if find is not None:
-                outcome.header_start = find.start
-                self._try_salvage_load(view, signature, find, outcome)
-        if outcome.archive is None:
-            budget.stopped(file_size)
-            outcome.limit_reached = self._salvage_mode.limit_reached
-        if outcome.archive is None and not outcome.limit_reached:
-            self._walk_packed_area(
-                view, signature, read_at, file_size, budget, outcome, refused
-            )
-        self._raise_refused(refused, outcome)
-        return outcome
-
-    @staticmethod
-    def _raise_refused(refused: RefusedHeaders, outcome: _SalvageOutcome) -> None:
-        """Raise the error of a header that names more than ``max_members`` members,
-        and may be the real one, when no other header loaded."""
-        if refused.first is not None and (outcome.archive is None or outcome.content):
-            raise refused.first
-
-    def _find_lost_start_header(
-        self,
-        view: BinaryIO,
-        signature: bytes,
-        read_at: ReadAt,
-        file_size: int,
-        budget: TailBudget,
-        outcome: _SalvageOutcome,
-        refused: RefusedHeaders,
-    ) -> None:
-        """Read an archive whose start is lost from the end header in its tail, found
-        as for a zeroed start header (R4). Every offset in it counts from the
-        signature header, whose place the end header's own gives
-        (:func:`lost_start_origin`): that becomes the reader's origin, before the
-        source's start when bytes are gone. A folder that starts in the lost bytes
-        cannot be read, so its files are left out. With no end header, the streams of
-        the source are searched for from its first byte."""
-        source_start = self._origin
-        for start, data in zeroed_start_candidates(
-            read_at,
-            file_size,
-            budget,
+    def _load_found_header(
+        self, view: BinaryIO, signature: SignatureInfo, origin: int
+    ) -> SevenZipArchive:
+        """Load an end header that salvage found (``LoadHeader``)."""
+        return _load_from_signature(
+            view,
+            signature,
+            passwords=self._passwords,
+            key_cache=self._key_cache,
+            stream_config=self._stream_config,
+            collector=self._diagnostics_collector,
             max_members=self._config.listing_limits.max_members,
-            refused=refused,
-        ):
-            origin = lost_start_origin(start, data)
-            if origin is None:
-                continue
-            find = EndHeaderFind(start - origin, data, "lost", crc_checked=False)
-            if self._try_salvage_load(view, signature, find, outcome, origin=origin):
-                self._origin = source_start + origin
-                self._drop_lost_folders(source_start, outcome)
-                return
-        budget.stopped(file_size)
-        outcome.limit_reached = self._salvage_mode.limit_reached
-        if not outcome.limit_reached:
-            self._walk_packed_area(
-                view, signature, read_at, file_size, budget, outcome, refused
-            )
-
-    def _drop_lost_folders(self, source_start: int, outcome: _SalvageOutcome) -> None:
-        """Leave out the files of each folder with a packed stream that starts before
-        ``source_start``, and record the bytes before the first folder kept."""
-        archive, find = outcome.archive, outcome.find
-        assert archive is not None and find is not None
-        base = self._origin + archive.pack_pos
-        # Where the first folder kept starts, or the end header when none is.
-        first = self._origin + find.start
-        lost: set[int] = set()
-        pack = 0
-        for index, folder in enumerate(archive.folders):
-            count = len(folder.packed_indices)
-            starts = archive.pack_positions[pack : pack + count]
-            pack += count
-            if any(base + position < source_start for position in starts):
-                lost.add(index)
-            else:
-                first = min([first, *(base + position for position in starts)])
-        kept = [record for record in archive.files if record.folder_index not in lost]
-        outcome.lost_files = len(archive.files) - len(kept)
-        archive.files = kept
-        if first > source_start:
-            self._salvage_mode.record_region(
-                offset=source_start, length=first - source_start
-            )
-
-    def _walk_packed_area(
-        self,
-        view: BinaryIO,
-        signature: bytes,
-        read_at: ReadAt,
-        file_size: int,
-        budget: TailBudget,
-        outcome: _SalvageOutcome,
-        refused: RefusedHeaders,
-    ) -> None:
-        """With no usable end header, walk the packed area. A header
-        copy the walk finds is read as the end header; otherwise each stream found is
-        a content member. The area ends where the start header puts the next header,
-        when it passes or was repaired and that is inside the file, and otherwise at
-        the end of the file."""
-        end = file_size
-        header_start = outcome.header_start
-        if header_start is not None and SIGNATURE_HEADER_SIZE <= header_start < end:
-            end = header_start
-        origin = self._origin
-        state = self._salvage_mode
-        # R3 and R4 claimed the file's tail already: the walk's tail search and its
-        # stream search count only the bytes no claim counted.
-
-        paid = _ShiftedPaid(budget, origin)
-
-        def search(
-            start: int, stop: int, finder: HeaderSearch, read: ReadAt
-        ) -> int | None:
-            # The search driver counts in the source, as the regions it records do.
-            # The bytes a claim counted are free to it, where it examines them, and
-            # only there: credit given before the search runs would pay for bytes
-            # no claim counted.
-            result = search_forward(
-                state,
-                lambda offset, size: read(offset - origin, size),
-                finder,
-                start=origin + start,
-                end=origin + stop,
-                base=origin,
-                paid=paid,
-            )
-            return None if result.found is None else result.found - origin
-
-        def claim(lo: int, stop: int) -> int:
-            claimed = budget.claim(lo, stop)
-            budget.stopped(stop)
-            return claimed
-
-        # A header copy is held to the listing's text limit as well as to the
-        # parser's limit on a next header, before it is decoded.
-        max_metadata = self._config.listing_limits.max_metadata_bytes
-        max_header = MAX_NEXT_HEADER_SIZE
-        if max_metadata is not None:
-            max_header = min(max_header, max_metadata)
-        natives = natives_for_trials(self._config.process_isolation)
-        cap = DecoderCap(self._config.decoder_limits, self._usage, natives)
-        max_members = self._config.listing_limits.max_members
-        try:
-            walk = walk_packed_area(
-                read_at,
-                end,
-                search=search,
-                claim=claim,
-                cap=cap,
-                max_members=max_members,
-                refused=refused,
-                max_header=max_header,
-                lost_start=self._signature_error is not None and header_start is None,
-            )
-        finally:
-            natives.end_trials()
-        outcome.limit_reached = state.limit_reached
-        if walk.work_cut is not None:
-            outcome.work_cut = (origin + walk.work_cut[0], origin + walk.work_cut[1])
-        if walk.copy is not None:
-            find = EndHeaderFind(walk.copy.start, walk.copy.data, "copy", False)
-            if self._try_salvage_load(view, signature, find, outcome, end_offset=end):
-                # The pack layout agrees with the walk, and the file CRCs in the copy
-                # check every read.
-                outcome.confirmed = True
-                return
-        if not walk.streams:
-            return
-        check_stream_count(len(walk.streams), max_members)
-        outcome.content = walk.streams
-        outcome.archive = content_archive(
-            walk.streams,
-            major_version=signature[6],
-            minor_version=signature[7],
-            decoder_limits=self._config.decoder_limits,
-            end_offset=end,
+            max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
+            budget=self._stage_draws,
+            origin=origin,
         )
-
-    def _reused_next_header(
-        self,
-        fields: SignatureHeaderFields,
-        read_at: Callable[[int, int], bytes],
-        file_size: int,
-        refused: RefusedHeaders,
-    ) -> EndHeaderFind | None:
-        """A next header that fails its CRC, or is cut, parsed as it stands: an
-        encoded one is then checked by its folder CRC. ``None`` when it passes its CRC
-        (the default failed after it) or
-        does not parse to its ``kEnd``."""
-        start = SIGNATURE_HEADER_SIZE + fields.next_header_offset
-        size = fields.next_header_size
-        if not 0 < size <= MAX_NEXT_HEADER_SIZE or start >= file_size:
-            return None
-        data = read_at(start, min(size, file_size - start))
-        if len(data) == size and zlib.crc32(data) == fields.next_header_crc:
-            return None
-        consumed = header_parses_to_end(
-            data,
-            max_members=self._config.listing_limits.max_members,
-            refused=refused,
-        )
-        if consumed is None:
-            return None
-        return EndHeaderFind(start, data[:consumed], "next_header", crc_checked=False)
-
-    def _try_salvage_load(
-        self,
-        view: BinaryIO,
-        signature: bytes,
-        find: EndHeaderFind,
-        outcome: _SalvageOutcome,
-        *,
-        end_offset: int | None = None,
-        origin: int = 0,
-    ) -> bool:
-        """Parse and decode the end header ``find``, and keep the archive in
-        ``outcome`` when it loads. ``end_offset`` is where the archive ends, when the
-        header's bytes do not end it (a header copy decoded from a stream).
-        ``origin`` is where the signature header is in ``view``, when not at its
-        start."""
-        if end_offset is None:
-            end_offset = find.start + len(find.data)
-        info = SignatureInfo(signature[6], signature[7], find.data, end_offset)
-        max_members = self._config.listing_limits.max_members
-        try:
-            block = parse_header_block(find.data, max_members=max_members)
-            archive = _load_from_signature(
-                view,
-                info,
-                passwords=self._passwords,
-                key_cache=self._key_cache,
-                stream_config=self._stream_config,
-                collector=self._diagnostics_collector,
-                max_members=max_members,
-                max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                budget=self._stage_draws,
-                origin=origin,
-            )
-        except (CorruptionError, TruncatedError):
-            return False
-        except UnsupportedFeatureError:
-            # A candidate found only by a byte pattern or its parse (R4, a header
-            # copy) may be no header at all: an unknown property or coder id in it
-            # says so as often as a parse failure, and the next candidate, or the
-            # walk, comes next. A CRC-32 confirmed an R1 to R3 find's bytes, so the
-            # feature it names is real and the caller hears of it.
-            if find.crc_checked:
-                raise
-            return False
-        # A CRC-32 confirmed the end header's bytes, or its decode passed the folder
-        # CRC of the encoded header; a plain header found by its parse alone, or an
-        # encoded one with no CRC, is confirmed by nothing.
-        confirmed = find.crc_checked or (
-            isinstance(block, EncodedHeader)
-            and all(f.digest_defined for f in block.streams.folders or [])
-        )
-        outcome.archive = archive
-        outcome.find = find
-        outcome.confirmed = confirmed
-        return True
 
     def _report_salvaged_members(self) -> None:
-        """Record a salvage code for each member salvage listed: ``MEMBER_FOUND_BY_SCAN``
-        for one listed from an end header the default open could not use, and
-        ``MEMBER_NAME_UNKNOWN`` for a content member (:meth:`_report_content_members`).
-        The default raised at open and listed nothing, so every member here is added
-        and flagged."""
+        """Set each content member's ``read_size``, which is in this module's own
+        ``_MemberRaw``, and have :meth:`SalvagedArchive.report_members` do the rest."""
         salvaged = self._salvaged
-        if salvaged is not None and salvaged.outcome.content is not None:
-            self._report_content_members(salvaged.outcome.content)
+        if salvaged is None:
             return
-        if salvaged is None or salvaged.outcome.find is None:
-            return
-        find = salvaged.outcome.find
-        confirmed = salvaged.outcome.confirmed
-        offset = self._origin + find.start
-        unchecked: tuple[str, ...] = () if confirmed else ("position",)
-        if find.rule == "copy":
-            check = "the file CRCs in it check each read"
-        elif confirmed:
-            check = "a CRC-32 confirms that end header"
-        else:
-            check = "only its parse checks that end header"
-        for index, member in enumerate(self._members):
-            self._diagnostics_collector.emit(
-                code=DiagnosticCode.MEMBER_FOUND_BY_SCAN,
-                message=(
-                    f"7z member {quoted(member.name)} was listed by salvage from the "
-                    f"end header at offset {offset}, found by {find.description}: "
-                    f"{check}."
-                ),
-                context=SalvageScanContext(
-                    archive_name=self._archive_name,
-                    member_name=member.name,
-                    member_id=index,
-                    format=ArchiveFormat.SEVEN_Z.display_name,
-                    method=find.method,
-                    offset=offset,
-                    confirmed=confirmed,
-                    unchecked=unchecked,
-                ),
-                member=member,
-                logger=backends_logger,
-            )
-
-    def _report_content_members(self, streams: list[ContentStream]) -> None:
-        """Settle each content member and record ``MEMBER_NAME_UNKNOWN`` for it:
-        archivey made up its name, nothing says which filter followed
-        its codec, and nothing checks its bytes (``verifiable`` is ``UNLOCKED``)."""
-        for index, (member, stream) in enumerate(
-            zip(self._members, streams, strict=True)
-        ):
-            raw = member._raw
-            assert isinstance(raw, _MemberRaw)
-            member.size = stream.size
-            member.create_system = None
-            member._verifiable = Verification.UNLOCKED
-            member._raw = replace(raw, read_size=stream.read_size)
-            unchecked: tuple[str, ...] = ("name", "filters")
-            if stream.size is None:
-                unchecked += ("size",)
-            offset = self._origin + stream.start
-            codec = "LZMA2" if stream.codec == "lzma2" else "LZMA"
-            size = (
-                f"{stream.size} bytes"
-                if stream.size is not None
-                else "of a size not known"
-                + (
-                    "; its last bytes may not be content (LZMA has no end marker)"
-                    if stream.codec == "lzma"
-                    else ""
-                )
-            )
-            self._diagnostics_collector.emit(
-                code=DiagnosticCode.MEMBER_NAME_UNKNOWN,
-                message=(
-                    f"7z content member {quoted(member.name)} is the {codec} stream "
-                    f"at offset {offset}, {size}, listed by salvage with no header to "
-                    "name it. Its bytes are the codec's output: a filter that "
-                    "followed it (BCJ, Delta) is not undone."
-                ),
-                context=SalvageScanContext(
-                    archive_name=self._archive_name,
-                    member_name=member.name,
-                    member_id=index,
-                    format=ArchiveFormat.SEVEN_Z.display_name,
-                    method="content",
-                    offset=offset,
-                    confirmed=stream.confirmed,
-                    unchecked=unchecked,
-                ),
-                member=member,
-                logger=backends_logger,
-            )
-
-    def _salvage_error(self) -> ArchiveyError:
-        """The error a salvaged pass ends in: the default's, saying what salvage did."""
-        salvaged = self._salvaged
-        assert salvaged is not None
-        error = salvaged.error
-        outcome = salvaged.outcome
-        notes: list[str] = []
-        if outcome.content is not None:
-            notes.append(
-                "salvage found no end header it could use and listed "
-                f"{_count(len(outcome.content), 'stream')} of the packed area as "
-                "content members, flagged MEMBER_NAME_UNKNOWN"
-            )
-        elif outcome.find is not None:
-            notes.append(
-                "salvage read the end header at offset "
-                f"{self._origin + outcome.find.start}, found by "
-                f"{outcome.find.description}, and flagged every member it lists "
-                "with MEMBER_FOUND_BY_SCAN"
-            )
-            if outcome.lost_files:
-                notes.append(
-                    f"it left out {_count(outcome.lost_files, 'file')} whose data "
-                    "started in the bytes lost from the archive's start"
-                )
-        else:
-            notes.append("salvage found no end header it could use")
-        # An end header, found or a copy, names every member: nothing the search
-        # did not reach could change the listing.
-        if outcome.limit_reached and outcome.find is None:
-            notes.append(
-                "SalvageLimits.max_search_bytes stopped the search, so nothing after "
-                "that point is listed"
-            )
-        if outcome.work_cut is not None and outcome.find is None:
-            low, high = outcome.work_cut
-            notes.append(
-                "the stream search's decode bound stopped its checks from offset "
-                f"{low} to {high}, so a stream that starts there may not be listed"
-            )
-        message = (
-            f"{raw_message_of(error).rstrip('.')}. In salvage mode, "
-            + "; ".join(notes)
-            + "."
+        if salvaged.content is not None:
+            for member, stream in zip(self._members, salvaged.content, strict=True):
+                raw = member._raw
+                assert isinstance(raw, _MemberRaw)
+                member._raw = replace(raw, read_size=stream.read_size)
+        salvaged.report_members(
+            self._members, self._archive_name, self._diagnostics_collector
         )
-        salvage_error = type(error)(message)
-        salvage_error.__cause__ = error
-        return salvage_error
 
     def _report_recovered_start_header(self) -> None:
         """Report a start header that was zero, whose next header was found by its
@@ -2008,7 +1512,7 @@ class SevenZipReader(BaseArchiveReader):
             # The default open raised. Salvage lists past the damage, but the
             # damage is still the error at the end of the pass.
             self._salvage_mode.finish()
-            raise self._salvage_error()
+            raise self._salvaged.pass_error()
 
     @override
     def _iter_with_data(

@@ -18,8 +18,8 @@ from its start header when that still passes its CRC, and otherwise from the end
 R4 finds: :func:`lost_start_origin` then says where the signature header was.
 
 Everything here is pure on bytes, through a ``read_at(offset, size)`` of the archive
-counted from its signature header. The reader parses and decodes what is found
-(``SevenZipReader``).
+counted from its signature header. :class:`.salvage_open.SalvageOpen` runs them in
+order, and parses and decodes what is found.
 """
 
 from __future__ import annotations
