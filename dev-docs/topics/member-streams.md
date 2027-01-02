@@ -119,7 +119,9 @@ nothing.
 The stream is the same `ArchiveStreamImpl` either way: what differs is its inner stream,
 which is the checked bytes (`CheckedBytes`) or the layers above. Every stream of the
 default pass starts with neither (`for_small_member`), whatever the format and the size,
-and its first call that needs data decides; `open()` decides before it returns. With the
+and its first call that needs data decides: a read of no bytes, `tell()`, `seekable()` and
+`size` leave it open, while `verified`, `verifiable`, `verify()` and a `seek()`, refused
+ones too, take the layers above. `open()` decides before it returns. With the
 bytes inside, no check of the data can fail later, because
 every one ran before the bytes were kept. A closed stream, an overlapping call, a call
 from a callback inside another call on the reader, a bad argument and a source that the

@@ -2236,3 +2236,16 @@ def test_an_interrupted_seek_in_kept_bytes_leaves_the_position_it_had(
                     assert here in (start, to)
                     assert stream.read(4) == _FILES["a.txt"][here : here + 4]
     assert raised > 10
+
+
+@pytest.mark.parametrize("call", ["read", "readline"])
+def test_a_read_of_no_bytes_leaves_the_one_step_open(call: str) -> None:
+    """It needs no data, so the next read still takes the whole file at once."""
+    with open_archive(io.BytesIO(_archive("zip"))) as ar:
+        members = ar.stream_members()  # Held: dropped, it closes its streams.
+        stream = next(s for m, s in members if m.name == "a.txt")
+        assert isinstance(stream, ArchiveStreamImpl)
+        assert getattr(stream, call)(0) == b""
+        assert stream._unread is not None
+        assert stream.read(3) == _FILES["a.txt"][:3]
+        assert type(stream._inner) is CheckedBytes

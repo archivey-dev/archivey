@@ -672,7 +672,7 @@ class ArchiveStreamImpl(ArchiveStream):
             reader._state.refuse_callback_read(running.depth)
         n = check_read_size(n)
         if n == 0:
-            return  # It needs no data.
+            return  # It needs no data, so it settles nothing.
         size = member.size
         everything = not line and (n < 0 or (size is not None and n >= size))
         data: bytes | None = None
@@ -1401,8 +1401,10 @@ class ArchiveStreamImpl(ArchiveStream):
                 inner = self._inner
                 if type(inner) is CheckedBytes:
                     out = self._read_checked(inner, io.BytesIO.read, n)
-                else:
+                elif self._unread is None:
                     out = self._in_scope(self._read, n)
+                else:
+                    out = b""  # ``read(0)``: the next read still settles it.
                 if calls.lifecycle is not _OPEN:
                     self._stop_if_closed(calls, "read()")
             except BaseException as e:
@@ -1633,8 +1635,10 @@ class ArchiveStreamImpl(ArchiveStream):
                 inner = self._inner
                 if type(inner) is CheckedBytes:
                     line = self._read_checked(inner, io.BytesIO.readline, size)
-                else:
+                elif self._unread is None:
                     line = self._in_scope(self._readline, size)
+                else:
+                    line = b""  # ``readline(0)``, as in ``read()``.
                 if calls.lifecycle is not _OPEN:
                     self._stop_if_closed(calls, "readline()")
             except BaseException as e:

@@ -27,6 +27,7 @@ import inspect
 import io
 import textwrap
 import threading
+import zipfile
 import zlib
 from collections.abc import Callable, Mapping, Set as AbstractSet
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
@@ -34,6 +35,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, cast
 import pytest
 from _pytest.mark import ParameterSet
 
+from archivey import open_archive
 from archivey.config import DecoderLimits
 from archivey.exceptions import CorruptionError, StreamChecksumError
 from archivey.formats import WrapperStream
@@ -55,7 +57,7 @@ from archivey.internal.format_adapter import _ForwardInput, _full_count
 from archivey.internal.measurement import ByteCounter, SeekCounter
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
 from archivey.internal.source import ArchiveSource, PipeView
-from archivey.internal.streams.archive_stream import ArchiveStreamImpl
+from archivey.internal.streams.archive_stream import ArchiveStreamImpl, CheckedBytes
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.internal.streams.codecs.rapidgzip_select import _StdlibSeekContract
@@ -254,6 +256,61 @@ class _CloseRaises(io.BytesIO):
         super().close()
 
 
+def _unread_small(_inner: BinaryIO) -> io.IOBase:
+    """A small member's stream from a pass, before its first read."""
+    reader = open_archive(io.BytesIO(_small_zip()))
+    members = reader.stream_members()
+    _, stream = next(iter(members))
+    assert type(stream) is ArchiveStreamImpl
+    assert stream._unread is not None
+    # The pass closes its stream when it goes.
+    stream._keep = (reader, members)  # type: ignore[attr-defined]
+    return stream
+
+
+def _served_small(inner: BinaryIO) -> io.IOBase:
+    """The same stream once it serves the member's bytes from memory."""
+    stream = _unread_small(inner)
+    assert stream.read(1) == DATA[:1]  # type: ignore[attr-defined]
+    assert type(stream._inner) is CheckedBytes  # type: ignore[attr-defined]
+    return stream
+
+
+def _opened_small(_inner: BinaryIO) -> io.IOBase:
+    """A small member's stream from ``open()``, which can seek."""
+    reader = open_archive(io.BytesIO(_small_zip()), seekable_members=True)
+    reader.members()  # ``open()`` takes the one step for a listed member.
+    stream = reader.open("data")
+    assert type(stream) is ArchiveStreamImpl
+    assert type(stream._inner) is CheckedBytes
+    stream._keep = reader  # type: ignore[attr-defined]
+    return stream
+
+
+def _small_zip() -> bytes:
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("data", DATA)
+    return archive.getvalue()
+
+
+# ``ArchiveStreamImpl`` in the states that a small member's stream has. The table above
+# is by class, so it builds only the ordinary one. None of them has an inner stream that
+# a test can give it.
+_SMALL_STATES: dict[str, Factory] = {
+    "small-unread": _unread_small,
+    "small-served": _served_small,
+    "small-opened": _opened_small,
+}
+
+
+def _params_and_small_states() -> list[ParameterSet]:
+    return _params() + [
+        pytest.param(ArchiveStreamImpl, factory, id=name)
+        for name, factory in _SMALL_STATES.items()
+    ]
+
+
 def _params(
     *,
     skip: AbstractSet[type] = frozenset(),
@@ -289,7 +346,7 @@ def test_every_stream_class_is_in_the_matrix_or_says_why_not() -> None:
     assert not stale, f"_NOT_BUILT names no class: {stale}"
 
 
-@pytest.mark.parametrize(("cls", "factory"), _params())
+@pytest.mark.parametrize(("cls", "factory"), _params_and_small_states())
 @pytest.mark.parametrize(
     "call",
     [
@@ -307,7 +364,9 @@ def test_a_closed_stream_refuses_io(
 ) -> None:
     # Over an inner whose close fails, the inner stays open: the refusal must come
     # from the stream's own closed check, not from the inner's.
-    if inner_kind == "close-raises" and cls in _NO_INNER:
+    if inner_kind == "close-raises" and (
+        cls in _NO_INNER or factory in _SMALL_STATES.values()
+    ):
         pytest.skip("no inner")
     inner = io.BytesIO(DATA) if inner_kind == "plain" else _CloseRaises(DATA)
     stream = factory(inner)
@@ -356,7 +415,7 @@ def test_a_stream_that_says_it_cannot_seek_refuses_seek(
         stream.close()
 
 
-@pytest.mark.parametrize(("cls", "factory"), _params())
+@pytest.mark.parametrize(("cls", "factory"), _params_and_small_states())
 def test_a_seekable_stream_moves_where_bytesio_moves(
     cls: type, factory: Factory
 ) -> None:
