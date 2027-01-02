@@ -10,16 +10,11 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
-from archivey.config import ArchiveyConfig
 from archivey.internal.base_reader import ReadBackend
-from archivey.internal.diagnostics_collector import DiagnosticCollector
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
-from archivey.internal.password import _PasswordCandidates
-from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.sfx import HitOutcome
-from archivey.internal.source import ArchiveSource
-from archivey.types import ArchiveFormat, MagicSignature, MemberStreams
+from archivey.types import ArchiveFormat, MagicSignature
 
 if TYPE_CHECKING:
     from archivey.internal.backends.sevenzip.reader import SevenZipReader
@@ -58,36 +53,7 @@ class SevenZipReadBackend(ReadBackend):
     OPTIONAL_DEPENDENCY = None
 
     @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> SevenZipReader:
+    def open_read(self, request: OpenRequest) -> SevenZipReader:
         from archivey.internal.backends.sevenzip.reader import SevenZipReader
 
-        del format
-        return SevenZipReader(
-            source,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-            start_offset=start_offset,
-            end_offset=end_offset,
-            program_resources=program_resources,
-        )
+        return SevenZipReader(request)

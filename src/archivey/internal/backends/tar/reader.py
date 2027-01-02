@@ -70,7 +70,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never
 
-from archivey.config import ArchiveyConfig
 from archivey.cost import (
     AccessCost,
     CostReceipt,
@@ -118,7 +117,6 @@ from archivey.internal.diagnostic_contexts import (
     ReaderDisagreementContext,
     UnknownMemberTypeContext,
 )
-from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.link_target_data import link_target_length
 from archivey.internal.logs import (
     backends as backends_logger,
@@ -129,9 +127,8 @@ from archivey.internal.naming import (
     emit_member_name_normalized,
     normalize_member_name,
 )
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
-from archivey.internal.password import _PasswordCandidates
 from archivey.internal.reader_state import OverlapTripwire, refuse_reentered_read
 from archivey.internal.salvage import (
     ARCHIVE_LAYER,
@@ -705,32 +702,15 @@ class TarReader(BaseArchiveReader):
     # open, so its peek has a list.) Once iterated, the base serves the cached list anyway.
     _MEMBER_LIST_UPFRONT = False
 
-    def __init__(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-    ) -> None:
+    def __init__(self, request: OpenRequest) -> None:
         # password rejection is central: open_archive checks ReadBackend.SUPPORTS_PASSWORD.
-        super().__init__(
-            format,
-            streaming,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
+        super().__init__(request)
+        source = request.source
+        format = request.format
+        streaming = request.streaming
+        member_streams = request.member_streams
         # Decodes names and other text that is not valid UTF-8.
-        self._names = NameFallback(encoding)
-        self._source = source
+        self._names = NameFallback(self._config.fallback_encoding)
         # More than one only for a file cut into byte slices (``x.tar.gz.part01`` …),
         # or a GNU ``tar -M`` set, joined before this reader sees it.
         self._volume_count = source.volume_count
@@ -806,7 +786,7 @@ class TarReader(BaseArchiveReader):
             if not self._salvage_mode.repeat:
                 emit_salvage_unavailable(
                     self._diagnostics_collector,
-                    archive_name=archive_name,
+                    archive_name=self._archive_name,
                     format_name=format.display_name,
                     reason="forward_only_reader",
                 )
@@ -918,7 +898,6 @@ class TarReader(BaseArchiveReader):
         A plain file's length is a fact, so a member read is clamped to the bytes the
         file holds and issued once. A compressed stream's length is not: ``None``.
         """
-        assert self._source is not None
         return None if self._compressed else self._source.size
 
     def _new_walker(self) -> TarWalker:
@@ -934,7 +913,6 @@ class TarReader(BaseArchiveReader):
         """
         end = self._plain_source_size
         if self._streaming:
-            assert self._source is not None
             return TarWalker(
                 self._stream,
                 seekable=False,
@@ -1853,7 +1831,6 @@ class TarReader(BaseArchiveReader):
         )
 
     def _source_stream_capability(self) -> StreamCapability:
-        assert self._source is not None
         if self._source.seekable():
             return StreamCapability.SEEKABLE
         return StreamCapability.FORWARD_ONLY

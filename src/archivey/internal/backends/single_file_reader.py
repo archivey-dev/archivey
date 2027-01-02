@@ -29,7 +29,6 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from typing import BinaryIO, TypeVar
 
-from archivey.config import ArchiveyConfig
 from archivey.cost import (
     AccessCost,
     CostReceipt,
@@ -63,13 +62,11 @@ from archivey.internal.naming import (
     archive_file_name,
     infer_member_name_from_archive,
 )
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
-from archivey.internal.password import _PasswordCandidates
-from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.reader_state import refuse_reentered_read
 from archivey.internal.salvage import emit_salvage_unavailable
-from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
+from archivey.internal.source import seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs import (
@@ -237,34 +234,15 @@ class SingleFileReader(BaseArchiveReader):
 
     _MEMBER_LIST_UPFRONT = True
 
-    def __init__(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-    ) -> None:
+    def __init__(self, request: OpenRequest) -> None:
         # password rejection is central: open_archive checks ReadBackend.SUPPORTS_PASSWORD.
-        super().__init__(
-            format,
-            streaming,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
-        self._source = source
+        super().__init__(request)
+        source = request.source
+        format = request.format
         # More than one only for a file cut into byte slices (``x.gz.part01`` …),
         # joined before this reader sees it.
         self._volume_count = source.volume_count
-        chosen = config.formats._codec_for(format.stream)
+        chosen = self._config.formats._codec_for(format.stream)
         self._stream_codec = chosen or stream_codec_for_format(format.stream)
         self._codec = self._stream_codec.codec
         self._seekable = source.seekable()
@@ -276,7 +254,7 @@ class SingleFileReader(BaseArchiveReader):
         # regardless of the archive's streaming flag. Declared seek demand
         # (MemberStreams.SEEKABLE) also gates accelerator AUTO resolution, which for the
         # DEFLATE family also takes a large sequential read from a seekable source.
-        seek_declared = MemberStreams.SEEKABLE in member_streams
+        seek_declared = MemberStreams.SEEKABLE in request.member_streams
         # The codec stream is the whole file, so bytes after its end are reported.
         self._codec_config = replace(
             stream_config_from_archivey(
@@ -318,7 +296,7 @@ class SingleFileReader(BaseArchiveReader):
         # reader, whether or not a stream ever seeks, and holds at most MAX_SEEK_POINTS
         # points (xz.md §6).
         self._seek_index: PrebuiltIndex | None = None
-        self._member = self._build_member(archive_name)
+        self._member = self._build_member(self._archive_name)
 
         # Concurrent/re-entrant member open:
         # - Path source: each open hands the path to the codec (independent FD).
@@ -343,7 +321,7 @@ class SingleFileReader(BaseArchiveReader):
             # whole source, else waits for the first read (see _validate_at_open).
             self._pending_parts = self._open_codec_parts()
         # Salvage mode: the later segments of a damaged stream, listed as members.
-        self._segments = self._segment_members(archive_name)
+        self._segments = self._segment_members(self._archive_name)
         if self._segments is not None:
             # The listing decodes the stream to find them.
             self._MEMBER_LIST_UPFRONT = False
@@ -375,7 +353,6 @@ class SingleFileReader(BaseArchiveReader):
         if shared is None:
             # A path source shares one handle here, which the search and every segment
             # read; the default member keeps its own.
-            assert self._source is not None  # always set in __init__
             shared = SharedSource(
                 self._source,
                 wrap_handle=self._seek_handle_wrapper(),
@@ -428,7 +405,6 @@ class SingleFileReader(BaseArchiveReader):
         """
         held: bytes | None = None
         if not self._seekable:
-            assert self._source is not None  # always set in __init__
             held = self._source.held_rest()
             if held is None:
                 return
@@ -1028,37 +1004,7 @@ class SingleFileBackend(ReadBackend):
     SUPPORTS_SALVAGE = True
 
     @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> SingleFileReader:
+    def open_read(self, request: OpenRequest) -> SingleFileReader:
         # A stream behind a ``#!`` script starts past it (detection's payload offset).
-        open_at_script_payload(
-            source, start_offset, format, archive_name, end_offset, program_resources
-        )
-        # `format` is the resolved single-file format (from detection or the caller); its
-        # stream codec is exactly what to decompress with — no re-inspection needed.
-        return SingleFileReader(
-            source,
-            format,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
+        open_at_script_payload(request)
+        return SingleFileReader(request)

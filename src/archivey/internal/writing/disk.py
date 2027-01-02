@@ -18,11 +18,13 @@ from archivey.internal.backends.directory_reader import (
     _changed_since_listing,
     _Identity,
 )
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
+from archivey.internal.source import ArchiveSource
 from archivey.internal.unix_mode import special_file_type
 from archivey.internal.windows_reparse import FILE_ATTRIBUTE_REPARSE_POINT
 from archivey.internal.writing.writer import CHUNK
-from archivey.types import EXTRA_SPECIAL_FILE_TYPE, MemberType
+from archivey.types import EXTRA_SPECIAL_FILE_TYPE, ArchiveFormat, MemberType
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -45,12 +47,17 @@ class DiskReader(DirectoryReader):
         owners: bool,
     ) -> None:
         super().__init__(
-            Path(root),
-            True,
-            root,
-            # These are the caller's own files, not an archive that may lie.
-            dataclasses.replace(config, listing_limits=ListingLimits.UNLIMITED),
-            collector=collector,
+            OpenRequest(
+                source=ArchiveSource.for_directory(Path(root), name=root),
+                format=ArchiveFormat.DIRECTORY,
+                streaming=True,
+                # These are the caller's own files, not an archive that may lie.
+                config=dataclasses.replace(
+                    config, listing_limits=ListingLimits.UNLIMITED
+                ),
+                archive_name=root,
+                collector=collector,
+            )
         )
         self._owners = owners
         #: Folders the walk must not enter, by the name it gave them.

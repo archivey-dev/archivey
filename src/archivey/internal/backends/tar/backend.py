@@ -10,16 +10,11 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
-from archivey.config import ArchiveyConfig
 from archivey.internal.base_reader import ReadBackend, open_at_script_payload
-from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.naming import COMPRESSED_TAR_SHORT_SUFFIXES
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
-from archivey.internal.password import _PasswordCandidates
-from archivey.internal.pe_resources import ProgramResources
-from archivey.internal.source import ArchiveSource
-from archivey.types import ArchiveFormat, ContainerFormat, MagicSignature, MemberStreams
+from archivey.types import ArchiveFormat, ContainerFormat, MagicSignature
 
 if TYPE_CHECKING:
     from archivey.internal.backends.tar.reader import TarReader
@@ -74,39 +69,9 @@ class TarReadBackend(ReadBackend):
     USES_ENCODING = True  # the fallback codec for names that are not valid UTF-8
 
     @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> TarReader:
+    def open_read(self, request: OpenRequest) -> TarReader:
         from archivey.internal.backends.tar.reader import TarReader
 
         # A stream behind a ``#!`` script starts past it (detection's payload offset).
-        open_at_script_payload(
-            source, start_offset, format, archive_name, end_offset, program_resources
-        )
-        # `format` carries the concrete (TAR, <stream>) variant the detector/caller
-        # resolved; the backend uses its stream to pick the codec to decompress with.
-        return TarReader(
-            source,
-            format,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
+        open_at_script_payload(request)
+        return TarReader(request)

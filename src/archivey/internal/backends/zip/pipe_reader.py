@@ -151,18 +151,13 @@ from archivey.types import (
     EXTRA_SIZE_MOD_2_32,
     ArchiveFormat,
     ArchiveMember,
-    MemberStreams,
     MemberType,
 )
 
 if TYPE_CHECKING:
-    from archivey.config import ArchiveyConfig
     from archivey.diagnostics import ExtractionReport
     from archivey.internal.base_reader import FileCopyPass, MemberStreamParts
-    from archivey.internal.diagnostics_collector import DiagnosticCollector
-    from archivey.internal.open_site import OpenSite
-    from archivey.internal.password import _PasswordCandidates
-    from archivey.internal.source import ArchiveSource
+    from archivey.internal.open_request import OpenRequest
     from archivey.internal.streams.archive_stream import (
         ArchiveStreamImpl,
         ExceptionTranslator,
@@ -801,31 +796,9 @@ class ZipPipeReader(ZipReaderBase):
     _MEMBER_LIST_UPFRONT = False
     _REREADS_DATA = False
 
-    def __init__(
-        self,
-        source: ArchiveSource,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-    ) -> None:
-        super().__init__(
-            source,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
-        self._walker = LocalHeaderWalk(cast("BinaryIO", source))
+    def __init__(self, request: OpenRequest) -> None:
+        super().__init__(request)
+        self._walker = LocalHeaderWalk(cast("BinaryIO", request.source))
         self._current: _EntryData | None = None
         # Each member read, by its header's offset; dropped once the index has been
         # checked against them.
@@ -846,7 +819,8 @@ class ZipPipeReader(ZipReaderBase):
         # This pass hands members to the caller, not to a method of the reader.
         self._to_caller = False
         try:
-            if self._walker.source.skip(start_offset) < start_offset:
+            start = request.start_offset
+            if self._walker.source.skip(start) < start:
                 raise TruncatedError(
                     "ZIP stream ends inside the program in front of the archive"
                 )

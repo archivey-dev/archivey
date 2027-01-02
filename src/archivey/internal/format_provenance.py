@@ -15,9 +15,8 @@ extension, no inner-TAR upgrade): a later decode failure then stamps
 ``chosen_by == "extension"`` is stamped the same way and emits
 ``EXTENSION_FORMAT_UNCONFIRMED``. Confidence is not part of either channel.
 
-It lives on the reader rather than in ``ReadBackend.open_read``'s signature because no
-backend uses it: adding a parameter would touch every backend for a fact none of them
-reads.
+It reaches the reader in its :class:`~archivey.internal.open_request.OpenRequest`; no
+backend reads it.
 
 :func:`stamp_error_context` is the stamp itself: the reader applies it to every error
 it raises, ``open_archive`` to an error a backend raises while its reader is built,
