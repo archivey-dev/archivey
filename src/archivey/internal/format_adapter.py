@@ -2567,8 +2567,10 @@ class _Span:
         self.unlocked: PasswordConfirmVerdict | None = None
 
     def hashes_of(self, member: ArchiveMember) -> Mapping[HashAlgorithm, bytes]:
-        """The digests archivey computes itself that a read of ``member``, whose record
-        this is, checks: with no digests on its span, the ones it was listed with."""
+        """The ``expected_hashes`` of a read of ``member``, whose record this is (the
+        kinds the plugin computes are ``custom``): with no digests on its span, the ones
+        it was listed with. A name archivey has no hasher for can be among them, and the
+        read skips it."""
         return self.expected if self.expected is not None else member.hashes
 
     def has_own_check(self, member: ArchiveMember) -> bool:
