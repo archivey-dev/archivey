@@ -781,7 +781,7 @@ Choices made after the sweep:
 
 On macOS, `scripts/investigations/dmg_macos_check.py` checks the test writer's images
 with `hdiutil verify`, `fsck_hfs -n` and a read-only mount, and archivey against fresh
-`hdiutil create` images in every format. The `dmg-macos` workflow runs it weekly and
+`hdiutil create` images in every format. The `dmg-macos` workflow runs it on demand and
 after a merge that touches the DMG code; the table is its job summary.
 
 | Claim |

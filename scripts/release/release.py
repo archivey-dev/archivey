@@ -82,14 +82,15 @@ _LINK_RE = re.compile(r"^\[[^\]]+\]: ", re.MULTILINE)
 #: content. A squash merge also brings in whatever reached ``main`` while the release
 #: pull request was open, which only ``ci.yml`` has seen; when that matters, merge
 #: ``main`` into the release branch and run the gates again before merging.
-#: ``benchmark-wall.yml`` is left out: the release checklist §2 runs
-#: the benchmark by hand. ``scripts/tests/test_release_script.py`` fails when a
-#: scheduled workflow is neither here nor in its list of workflows that are not gates.
+#: ``benchmark-wall.yml`` and ``dmg-macos.yml`` are left out: the release checklist §2
+#: runs the benchmark by hand, and the DMG check is not a gate.
+#: ``scripts/tests/test_release_script.py`` fails when a scheduled workflow is neither
+#: here nor in its list of workflows that are not gates.
 RELEASE_GATE_WORKFLOWS = (
     "accelerator-crash-search.yml",
     "accelerator-fuzz-soak.yml",
-    # Nothing else fuzzes before a release: the nightly skips when main has been quiet
-    # for three days, and neither pull requests nor the merge queue run it.
+    # Nothing else fuzzes before a release: it has no schedule, and neither pull
+    # requests nor the merge queue run it.
     "atheris-fuzz.yml",
     # pandas, pyarrow and dask are installed nowhere else, so their archivey:// tests
     # skip in ci.yml.
@@ -104,8 +105,8 @@ RELEASE_GATE_WORKFLOWS = (
     # run only there too: a release that breaks them breaks a fresh install.
     "ci.yml",
     # The library on python.org, Ubuntu, Fedora and conda-forge Pythons, whose codec
-    # libraries differ from uv's. It runs daily, on a dispatch, and on a pull request
-    # that changes it, never in the merge queue, so the release dispatches it.
+    # libraries differ from uv's. It runs on a dispatch and on a pull request that
+    # changes it, never in the merge queue, so the release dispatches it.
     "python-distributions.yml",
 )
 
