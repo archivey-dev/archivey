@@ -761,9 +761,10 @@ the first short read.
 #### Decoder memory
 
 With `decode_threads` above 1, a pass runs several decoders at once. They are held to
-the cap together ([decoding ahead](topics/decode-ahead.md)). The bzip2 blocks of one
-stream that threads decode are held to half the cap, with their input. The first of
-them, which the reader needs next, may pass that, but is held to the cap by itself.
+the cap together ([decoding ahead](topics/decode-ahead.md)). The blocks of one stream
+that threads decode are held to half the cap, with their input. Their LZMA dictionaries
+and the ordinary decoder's have to fit in the rest. The next bzip2 block, which the
+reader waits for, may pass that half, but is held to the cap by itself.
 
 **Property.** A codec never allocates a working set larger than
 `DecoderLimits.max_decoder_memory` (2 GiB) because the archive declared one. A decoder
@@ -1118,7 +1119,7 @@ writes itself) is exercised against mutated and coverage-guided input.
    ZIP member or 7z coder does, since `AUTO` engages rapidgzip on them only with one.
    libFuzzer's own `-timeout` and `-rss_limit_mb` bound those targets: unlike a Python
    alarm, they fire while the main thread is inside native code. The full partition runs
-   on a change-guarded nightly and on `workflow_dispatch`, which the release gates use
+   on `workflow_dispatch`, which the release gates use
    (`.github/workflows/atheris-fuzz.yml`, `dev-docs/fuzzing.md`).
    `atheris` is in the `fuzz` dependency group only.
 

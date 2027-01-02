@@ -1364,7 +1364,9 @@ def test_a_filter_the_policy_excludes_is_no_damage_in_a_later_segment() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _outcome(blob: bytes, *, listing_first: bool) -> tuple[list[Any], list[int]]:
+def _outcome(
+    blob: bytes, *, listing_first: bool, threads: int = 1
+) -> tuple[list[Any], list[int]]:
     """Each member's name with its decoded length or its error's type, and where
     each lost range starts. ``listing_first`` lists every member before any read;
     otherwise each is read as a pass yields it."""
@@ -1380,7 +1382,7 @@ def _outcome(blob: bytes, *, listing_first: bool) -> tuple[list[Any], list[int]]
     with open_archive(
         io.BytesIO(blob),
         format="xz",
-        config=ArchiveyConfig(salvage=SalvageLimits()),
+        config=ArchiveyConfig(salvage=SalvageLimits(), decode_threads=threads),
         on_diagnostic=found.append,
     ) as archive:
         if listing_first:
@@ -1404,6 +1406,7 @@ def _outcome(blob: bytes, *, listing_first: bool) -> tuple[list[Any], list[int]]
     return members, lost
 
 
+@pytest.mark.parametrize("threads", [1, 4])
 @pytest.mark.parametrize("change", ["deleted", "inserted", "flipped"])
 @pytest.mark.parametrize(
     ("size", "blocks"),
@@ -1419,7 +1422,7 @@ def _outcome(blob: bytes, *, listing_first: bool) -> tuple[list[Any], list[int]]
     ],
 )
 def test_the_listing_names_the_same_lost_blocks_as_a_pass(
-    change: str, size: int, blocks: list[int]
+    change: str, size: int, blocks: list[int], threads: int
 ) -> None:
     """salvage-segments.md Guarantees: each lost range is one
     ``ARCHIVE_REGION_SKIPPED`` that tells where; DR-5: the same whatever reads first.
@@ -1447,8 +1450,8 @@ def test_the_listing_names_the_same_lost_blocks_as_a_pass(
 
     shift = {"deleted": -7, "inserted": 7, "flipped": 0}[change]
     want = [starts[block][0] + shift * i for i, block in enumerate(blocks)]
-    listed = _outcome(bytes(damaged), listing_first=True)
-    passed = _outcome(bytes(damaged), listing_first=False)
+    listed = _outcome(bytes(damaged), listing_first=True, threads=threads)
+    passed = _outcome(bytes(damaged), listing_first=False, threads=threads)
     assert passed[1] == want
     assert listed == passed
 
@@ -1554,9 +1557,10 @@ def test_a_resume_walks_only_the_blocks_it_gives_liblzma(blockwise: bool) -> Non
     ]
 
 
+@pytest.mark.parametrize("threads", [1, 4])
 @pytest.mark.parametrize("mode", ["list", "pass"])
 def test_salvage_over_many_small_damaged_blocks_walks_each_block_a_few_times(
-    mode: str, monkeypatch: pytest.MonkeyPatch
+    mode: str, threads: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """threat-model.md: the walk's steps grow with the damaged blocks, not with
     their count times the read size. 1000 blocks of 32 bytes with every other one
@@ -1574,7 +1578,7 @@ def test_salvage_over_many_small_damaged_blocks_walks_each_block_a_few_times(
     with open_archive(
         io.BytesIO(damaged),
         format="xz",
-        config=ArchiveyConfig(salvage=SalvageLimits()),
+        config=ArchiveyConfig(salvage=SalvageLimits(), decode_threads=threads),
         on_diagnostic=lambda _d: None,
     ) as archive:
         if mode == "list":

@@ -20,8 +20,7 @@ open issue per workflow, titled ``Scheduled run failing: <workflow>``:
   names the lost jobs, so a shortage that lasts, or a job no runner can ever take, is
   not silent. A job that failed, timed out, or started and was then cancelled always
   reports the run.
-- **A green scheduled run** closes the issue. A green ``push`` run closes nothing: some
-  workflows search for much less time after a merge than on their schedule.
+- **A green run** closes the issue, scheduled or post-merge.
 
 Only text this workflow posted is read for the previous list: anyone can comment on a
 public issue, and a planted list would hide new failures.
@@ -172,7 +171,7 @@ def decide(
     """
     line = f"`{conclusion}` on {sha[:12]}: {run_url}"
     if conclusion == "success":
-        if issue is not None and event == "schedule":
+        if issue is not None:
             return Action("close", f"Green again, {line}")
         return Action("none")
     previous = previous_jobs(issue) if issue is not None else None
@@ -191,7 +190,7 @@ def decide(
         "create",
         f"The `{event}` run of `{workflow}` on `main` failed, {line}{block}\n\n"
         "This issue gets a comment on each further failed scheduled or post-merge run\n"
-        "and closes on the next green scheduled run. See dev-docs/maintenance.md for "
+        "and closes on the next green one. See dev-docs/maintenance.md for "
         "what a red run of each\nworkflow means.\n\n"
         "Opened by `.github/workflows/scheduled-failure-alert.yml`.",
     )

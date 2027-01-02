@@ -33,9 +33,9 @@ def _load() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
-def test_it_runs_daily_on_a_dispatch_and_when_it_changes() -> None:
+def test_it_runs_on_a_dispatch_and_when_it_changes() -> None:
     on = _load()[True]
-    assert set(on) == {"schedule", "workflow_dispatch", "pull_request"}
+    assert set(on) == {"workflow_dispatch", "pull_request"}
     assert set(on["pull_request"]["paths"]) == {
         ".github/workflows/python-distributions.yml",
         "scripts/ci/print_codec_libraries.py",

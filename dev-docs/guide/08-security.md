@@ -219,9 +219,10 @@ non-guarantee with its reason. The ones to know:
   Accepting a new residual risk is the maintainer's call.
 - Hostile fixtures are built in code, and property tests (Hypothesis) generate names and
   link shapes (`tests/risky_text.py`).
-- Atheris fuzzes every parser and decoder briefly in the merge queue and for longer
-  nightly ([fuzzing](../fuzzing.md)); pull request pushes do not fuzz. Every test archive is also cut, bit-flipped, zeroed and padded,
-  and must either read or raise an `ArchiveyError`.
+- Atheris fuzzes every parser and decoder before each release
+  ([fuzzing](../fuzzing.md)); pull requests and the merge queue do not fuzz. Every test
+  archive is also cut, bit-flipped, zeroed and padded, and must either read or raise an
+  `ArchiveyError`.
 - Whole-codebase audits run from time to time, each with one goal; their reports and
   reproducers are kept outside the repo, and their fixes land as normal PRs.
 - Vulnerability reports go through [`SECURITY.md`](../../SECURITY.md) and

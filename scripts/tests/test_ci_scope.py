@@ -105,7 +105,7 @@ def test_a_library_test_dependency_or_ci_change_runs_everything(
 @pytest.mark.parametrize(
     "paths",
     [
-        ["scripts/review/review_prep.py", "scripts/review/review_tally.py"],
+        ["scripts/review/review_prep.py", "scripts/review/review_shape.py"],
         # A script with its tests: those run in the lint job, which every run has.
         ["scripts/review/review_prep.py", "scripts/tests/test_review_prep.py"],
         ["scripts/tests/test_ci_scope.py"],

@@ -24,7 +24,7 @@ comparable data on one side (added, removed, or skipped in every run there) are
 listed apart, a skipped case with its note.
 
 By default the script never fails on a timing. With ``--fail-on-slower`` (the
-nightly ``benchmark-wall.yml``) it exits 1 when a case is slower: ``x`` and, where
+``benchmark-wall.yml``) it exits 1 when a case is slower: ``x`` and, where
 both sides have a peer, ``x vs peer`` are past the band, and the gap is at least
 ``--min-ms``. A case whose input differs between the refs measures different work,
 so it never fails.
@@ -210,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--fail-on-slower",
         action="store_true",
-        help="Exit 1 when a case is slower in both x and x vs peer (the nightly gate)",
+        help="Exit 1 when a case is slower in both x and x vs peer (benchmark-wall.yml)",
     )
     args = parser.parse_args(argv)
     baseline, candidate = _load(args.baseline), _load(args.candidate)

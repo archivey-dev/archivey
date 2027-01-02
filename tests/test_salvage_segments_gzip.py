@@ -207,7 +207,7 @@ def test_the_next_member_is_found(kind: str) -> None:
     assert segment.every_unit_checked
     # A stored size is followed without examining the bytes it steps over.
     lost = starts[4] - starts[3]
-    assert (state.position("archive") < starts[4]) == (kind != "gzip")
+    assert (state.position() < starts[4]) == (kind != "gzip")
     assert state.searched_bytes > 0 and lost > 0
 
 

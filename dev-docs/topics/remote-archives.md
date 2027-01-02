@@ -183,8 +183,8 @@ interrupted `close()` leaves the reader to the next one, or to collection.
     tests/test_fsspec_filesystem.py
 ```
 
-The daily `fsspec-consumers.yml` job runs the file system's tests with pandas, pyarrow
-and dask installed.
+The `fsspec-consumers.yml` job, a release gate, runs the file system's tests with
+pandas, pyarrow and dask installed.
 
 ## 5. References
 

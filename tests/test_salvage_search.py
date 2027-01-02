@@ -17,11 +17,13 @@ from archivey.config import SalvageLimits
 from archivey.internal.diagnostic_contexts import RegionSkippedContext
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import (
+    ARCHIVE_PLACE,
     FIRST_WINDOW_SIZE,
     WINDOW_SIZE,
     HeaderSearch,
     QuietSalvageState,
     SalvageState,
+    SearchPlace,
     requesting_salvage,
     search_forward,
     take_salvage_request,
@@ -238,14 +240,14 @@ def test_revisiting_searches_a_stepped_over_range_once() -> None:
     search = _magic_search()
     assert search_forward(state, _Layer(data).read_at, search, start=60).found == 88
     assert state.searched_bytes == 29
-    with state.revisiting("archive", 0, 60):
+    with state.revisiting(ARCHIVE_PLACE, 0, 60):
         found = search_forward(state, _Layer(data).read_at, search, start=0, end=60)
         assert found.found == 40
         rest = search_forward(state, _Layer(data).read_at, search, start=41, end=60)
         assert rest.found is None
     assert state.searched_bytes == 29 + 60
     assert state.position() == 89
-    with pytest.raises(AssertionError), state.revisiting("archive", 10, 5):
+    with pytest.raises(AssertionError), state.revisiting(ARCHIVE_PLACE, 10, 5):
         pass
 
 
@@ -254,10 +256,12 @@ def test_layers_have_their_own_positions_and_share_the_budget() -> None:
     state, collector = _state(max_search_bytes=50)
     search = _magic_search()
     assert search_forward(state, _Layer(data).read_at, search, start=0).found == 30
-    result = search_forward(state, _Layer(data).read_at, search, start=0, layer="gzip")
+    result = search_forward(
+        state, _Layer(data).read_at, search, start=0, place=SearchPlace("gzip")
+    )
     # 31 bytes spent on the archive layer leave 19 for the gzip one.
     assert result.found is None and result.limit_reached
-    assert state.position("gzip") == 19
+    assert state.position(SearchPlace("gzip")) == 19
     assert state.searched_bytes == 50
     last = _regions(collector)[-1]
     assert (last.layer, last.offset, last.length, last.reason) == (
@@ -309,7 +313,9 @@ def test_after_the_limit_every_search_stops_without_a_new_record() -> None:
     search = _magic_search()
     data = b"\x00" * 100
     assert search_forward(state, _Layer(data).read_at, search, start=0).limit_reached
-    again = search_forward(state, _Layer(data).read_at, search, start=50, layer="xz")
+    again = search_forward(
+        state, _Layer(data).read_at, search, start=50, place=SearchPlace("xz")
+    )
     assert again.limit_reached
     assert [r.reason for r in _regions(collector)] == ["search_limit"]
 
@@ -493,7 +499,7 @@ def test_the_cursor_never_moves_back() -> None:
     state, _ = _state()
     search_forward(state, _Layer(b"\x00" * 100).read_at, _magic_search(), start=0)
     with pytest.raises(AssertionError, match="back"):
-        state._examined("archive", 40, 50)
+        state._examined(ARCHIVE_PLACE, 40, 50)
 
 
 def test_the_search_limit_message_says_where_the_search_started_and_stopped() -> None:

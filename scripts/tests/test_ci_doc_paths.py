@@ -6,7 +6,7 @@ rather than as a red check. This cannot run GitHub's matcher; it pins the edit t
 break the scheme silently: a doc file that a test reads losing its re-include (or the
 re-include moving above the `!` entries, where GitHub's in-order evaluation would exclude
 it again). `atheris-fuzz.yml` used to carry a copy; it no longer runs on pull requests
-(it runs nightly and on a dispatch), and a test here keeps it that way, so a second
+(it runs on a dispatch only), and a test here keeps it that way, so a second
 list cannot come back unchecked.
 """
 
@@ -64,7 +64,7 @@ def test_ci_has_the_filter(lists: dict[str, list[str]]) -> None:
 
 
 def test_atheris_does_not_run_on_pull_requests() -> None:
-    """The fuzz runs nightly and on a dispatch only: neither a pull request push nor the
+    """The fuzz runs on a dispatch only: neither a pull request push nor the
     merge queue (ci.yml no longer calls it) starts it."""
     text = (WORKFLOWS / "atheris-fuzz.yml").read_text(encoding="utf-8")
     assert "\n  pull_request:" not in text
@@ -74,7 +74,7 @@ def test_atheris_does_not_run_on_pull_requests() -> None:
 
 
 #: Side workflows: stress runs, soaks, probes and the fsspec consumers. They run on a
-#: schedule, on a dispatch, or after a merge to main, never on a pull request push,
+#: dispatch or after a merge to main, never on a pull request push,
 #: where their setup and runner wait cost more than they caught.
 NOT_ON_PULL_REQUESTS = (
     "accelerator-crash-search.yml",
