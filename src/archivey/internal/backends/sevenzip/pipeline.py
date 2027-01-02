@@ -1299,7 +1299,8 @@ class KeptBlock:
     needs them. Without the block, a decoder that starts at a restart reads them,
     ``FEED_SLICE`` at a time from there, and is kept for the files after (:meth:`_origin`
     follows it). The slices here end where those do, so a source that fails past the
-    last byte needed fails both or neither. What ``fetch`` raises goes to the caller, and
+    last byte needed fails both or neither, except after an ``open()`` closed part way,
+    which counts here as read to its end. What ``fetch`` raises goes to the caller, and
     the block stays as it was: a later read asks for the same bytes again. One before
     that decoder's start raises :class:`FailedBeforeStart` instead.
     """
