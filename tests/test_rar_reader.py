@@ -18,6 +18,7 @@ import zlib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -5240,6 +5241,27 @@ class _FakeUnrarProc:
         return None
 
 
+class _LateUnrarProc(_FakeUnrarProc):
+    """A ``Popen`` stand-in still running at end of file: it exits when told to, or
+    when it is stopped."""
+
+    def __init__(self, returncode: int) -> None:
+        super().__init__(returncode)
+        self.exited = False
+        self.terminated = False
+
+    def poll(self) -> int | None:  # type: ignore[override]
+        return self.returncode if self.exited else None
+
+    def wait(self, timeout: float | None = None) -> int:
+        if not self.exited:
+            raise subprocess.TimeoutExpired("unrar", timeout or 0)
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.exited = self.terminated = True
+
+
 class _CloseRaises(io.BytesIO):
     """Stdout stand-in whose close() fails after the BytesIO close succeeds."""
 
@@ -5248,7 +5270,7 @@ class _CloseRaises(io.BytesIO):
         raise OSError("stdout close failed")
 
 
-def _close_unrar_owned(
+def _read_unrar_owned(
     *,
     rc: int,
     named_member: bool = False,
@@ -5265,27 +5287,31 @@ def _close_unrar_owned(
         has_verifiable_hash=has_verifiable_hash,
         password_in_doubt=lambda: encrypted,
     )
-    stream.close()
+    try:
+        stream.read()
+        assert stream.read() == b""
+    finally:
+        stream.close()
 
 
 def test_unrar_owned_stream_maps_exit_11_to_encryption_error() -> None:
     """F4: unrar exit 11 (bad password) always maps, even when a hash is present."""
     with pytest.raises(EncryptionError):
-        _close_unrar_owned(rc=11, has_verifiable_hash=True)
+        _read_unrar_owned(rc=11, has_verifiable_hash=True)
 
 
 @pytest.mark.parametrize("rc", [2, 3])
 def test_unrar_owned_stream_maps_fatal_crc_when_no_hash(rc: int) -> None:
     """F4: exits 2/3 map to CorruptionError when archivey has no verifiable hash."""
     with raises_corruption_not_truncation(match="fatal or CRC"):
-        _close_unrar_owned(rc=rc, named_member=True, has_verifiable_hash=False)
+        _read_unrar_owned(rc=rc, named_member=True, has_verifiable_hash=False)
 
 
 @pytest.mark.parametrize("rc", [2, 3])
 def test_unrar_owned_stream_suppresses_fatal_crc_when_hash_present(rc: int) -> None:
     """F4: with a verifiable hash, archivey's digest check is authoritative — ignore
     unrar's sometimes-spurious CRC/fatal codes (legacy RAR 1.5 false positives)."""
-    _close_unrar_owned(rc=rc, named_member=True, has_verifiable_hash=True)
+    _read_unrar_owned(rc=rc, named_member=True, has_verifiable_hash=True)
 
 
 def test_unrar_owned_stream_zero_length_read_is_not_end_of_file() -> None:
@@ -5325,27 +5351,61 @@ def test_unrar_owned_stream_encrypted_empty_maps_to_encryption_error_on_read(
     stream.close()  # already mapped on read — must not raise again
 
 
-@pytest.mark.parametrize("rc", [2, 3])
-def test_unrar_owned_stream_encrypted_empty_maps_to_encryption_error_on_close(
-    rc: int,
+@pytest.mark.parametrize("read", [0, 2], ids=["unread", "part-read"])
+@pytest.mark.parametrize("rc", [2, 3, 8, 10, 11, 255, -9])
+def test_unrar_owned_stream_close_before_the_end_raises_nothing(
+    rc: int, read: int
 ) -> None:
-    """Early-stop close still maps encrypted empty exit 2/3 when no completing read."""
-    with pytest.raises(EncryptionError):
-        _close_unrar_owned(
-            rc=rc,
-            named_member=True,
-            has_verifiable_hash=True,
-            encrypted=True,
-        )
+    """A caller who stops early gets no verdict, also when ``unrar`` has exited by
+    then: whether it has is chance, so one call order would give two results."""
+    from archivey.internal.backends.rar.reader import _UnrarOwnedStream
+
+    stream = _UnrarOwnedStream(
+        io.BytesIO(b"some"),
+        _FakeUnrarProc(rc),  # type: ignore[arg-type]
+        named_member=True,
+        password_in_doubt=lambda: True,
+    )
+    assert len(stream.read(read)) == read
+    stream.close()
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize("exited", [False, True], ids=["running", "exited"])
+def test_closing_an_unread_member_with_no_password_does_not_depend_on_timing(
+    exited: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``unrar`` refuses the member (exit 11) a few milliseconds after the open. The
+    close gives the same result before and after that; a read raises."""
+    from archivey.internal.backends.rar import unrar as rar_unrar
+
+    real_spawn = rar_unrar.spawn_for_stdout
+    started: list[Any] = []
+
+    def spawn(*args: Any, **kwargs: Any) -> Any:
+        spawned = real_spawn(*args, **kwargs)
+        started.append(spawned[0])
+        return spawned
+
+    monkeypatch.setattr(rar_unrar, "spawn_for_stdout", spawn)
+    path = Path(__file__).parent / "fixtures" / "corpus" / "rar" / "encrypted.rar"
+    with open_archive(path) as archive:
+        member = next(m for m in archive.members() if m.is_file)
+        stream = archive.open(member)
+        if exited:
+            assert started[-1].wait(timeout=30) == 11
+        stream.close()
+        with pytest.raises(EncryptionError):
+            archive.read(member)
 
 
 @pytest.mark.parametrize("rc", [2, 3])
 def test_unrar_owned_stream_does_not_blame_a_confirmed_password(rc: int) -> None:
     """With the password confirmed, no output is damage: the digest check says so, or,
     without one, the exit code."""
-    _close_unrar_owned(rc=rc, named_member=True, has_verifiable_hash=True)
+    _read_unrar_owned(rc=rc, named_member=True, has_verifiable_hash=True)
     with raises_corruption_not_truncation(match="fatal or CRC"):
-        _close_unrar_owned(rc=rc, named_member=True)
+        _read_unrar_owned(rc=rc, named_member=True)
 
 
 @pytest.mark.parametrize("rc", [2, 3])
@@ -5367,41 +5427,56 @@ def test_unrar_owned_stream_names_both_causes_after_some_output(rc: int) -> None
 def test_unrar_owned_stream_maps_exit_10_for_named_open() -> None:
     """F4: exit 10 (no files matched) on a named ``-n`` open is CorruptionError."""
     with raises_corruption_not_truncation(match="no matching member"):
-        _close_unrar_owned(rc=10, named_member=True, has_verifiable_hash=False)
+        _read_unrar_owned(rc=10, named_member=True, has_verifiable_hash=False)
 
 
 def test_unrar_owned_stream_suppresses_exit_10_when_hash_present() -> None:
     """F4: exit 10 is also suppressed when archivey verifies the member itself."""
-    _close_unrar_owned(rc=10, named_member=True, has_verifiable_hash=True)
+    _read_unrar_owned(rc=10, named_member=True, has_verifiable_hash=True)
 
 
 def test_unrar_owned_stream_ignores_exit_10_on_solid_all_pipe() -> None:
     """F4: exit 10 on the solid ALL-pipe is not an error (empty match is expected
     when no named filter is used)."""
-    _close_unrar_owned(rc=10, named_member=False, has_verifiable_hash=False)
+    _read_unrar_owned(rc=10, named_member=False, has_verifiable_hash=False)
 
 
 def test_unrar_owned_stream_success_and_warning_pass() -> None:
     """F4: exits 0 (success) and 1 (warning) close cleanly."""
-    _close_unrar_owned(rc=0, named_member=True)
-    _close_unrar_owned(rc=1, named_member=True)
+    _read_unrar_owned(rc=0, named_member=True)
+    _read_unrar_owned(rc=1, named_member=True)
 
 
 def test_unrar_owned_stream_negative_rc_from_terminate_is_not_error() -> None:
-    """F4: a negative return code means we terminated the process (early close)."""
-    _close_unrar_owned(rc=-15, named_member=True, has_verifiable_hash=False)
+    """A program still running after end of file is stopped on close, and its negative
+    status, archivey's own signal, is not mapped."""
+    from archivey.internal.backends.rar.reader import _UnrarOwnedStream
+
+    proc = _LateUnrarProc(-15)
+    stream = _UnrarOwnedStream(
+        io.BytesIO(b""),
+        proc,  # type: ignore[arg-type]
+        named_member=True,
+    )
+    assert stream.read() == b""
+    stream.close()
+    assert proc.terminated
 
 
 def test_unrar_owned_stream_close_does_not_mask_inner_close_error() -> None:
     """inner.close() must not be replaced by the exit-mapped error in close()."""
     from archivey.internal.backends.rar.reader import _UnrarOwnedStream
 
+    # unrar exits between the read at end of file and the close, so the close maps it.
+    proc = _LateUnrarProc(11)
     stream = _UnrarOwnedStream(
         _CloseRaises(b""),
-        _FakeUnrarProc(11),  # type: ignore[arg-type]
+        proc,  # type: ignore[arg-type]
         named_member=True,
         has_verifiable_hash=True,
     )
+    assert stream.read() == b""
+    proc.exited = True
     with pytest.raises(OSError, match="stdout close failed") as caught:
         stream.close()
     assert isinstance(caught.value.__cause__, EncryptionError)

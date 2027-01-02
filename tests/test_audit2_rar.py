@@ -591,11 +591,11 @@ def test_unrar_out_of_memory_is_not_reported_as_truncation(
 
 
 @requires_binary("unrar")
-def test_unrar_out_of_memory_raises_from_close_after_a_partial_read(
+def test_unrar_out_of_memory_raises_from_the_read_and_not_from_an_early_close(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``unrar`` gave some bytes and exited 8 by itself before the caller closed the
-    stream: archivey did not stop it, so the close reports it."""
+    stream. The caller who stops there gets no error; the one who reads on does."""
     from archivey.internal.backends.rar import unrar as rar_unrar
 
     real_spawn = rar_unrar.spawn_for_stdout
@@ -613,8 +613,12 @@ def test_unrar_out_of_memory_raises_from_close_after_a_partial_read(
         stream = ar.open(member)
         assert stream.read(1) == b"x"
         started[0].wait(timeout=30)
-        with pytest.raises(ResourceUnavailableError, match="memory"):
-            stream.close()
+        stream.close()
+        with (
+            ar.open(member) as stream,
+            pytest.raises(ResourceUnavailableError, match="memory"),
+        ):
+            stream.read()
 
 
 # --- R23: the RAR5 archive comment is read by its unpacked size ----------------

@@ -199,17 +199,13 @@ teardown only; HMAC still fires from the completing read. Compressed members alr
 skipped the drain (S1-F1); removing it made STORED match them rather than wiring
 compressed members to authenticate on close.
 
-One known gap remains and is **debt to close**, not a blessed carve-out:
+One gap was left as debt and closed on 2027-01-02:
 
 - **`unrar` / subprocess backends** may only surface wrong-password or CRC exit codes
-  when the process is reaped. **Eager-finalize on the completing/empty read** (reap
-  and map the exit there) is the parity path — #183 does this for
-  `_UnrarOwnedStream` so RAR4 encrypted empty exit 2/3 becomes `EncryptionError` on
-  `read()`, not only on `close()`. Early-stop `close()` still maps if no completing
-  read ran; the longer-term follow-up is to **suppress** teardown-only content-class
-  faults on early-stop close (emit the suppressed-fault diagnostic instead). Until
-  that lands, a content error from early-stop `close()` on those paths remains a
-  known inconsistency, not the contract.
+  when the process is reaped. The completing (empty) read reaps it and maps the exit
+  there (#183), so the fault raises from `read()`. An early `close()` used to map the
+  exit too, but only when the program had already exited, so the same calls raised or
+  not by chance. It now maps nothing, and emits no diagnostic for the same reason.
 
 `close()` MAY still propagate a true resource teardown signal (`OSError` closing a
 file descriptor, and similar non-content failures).
@@ -606,9 +602,8 @@ does neither.
 - **Eager finalize on completing reads (parity path).** Where a backend only reports
   content faults at process/resource teardown (`unrar` exit codes, similar), the
   completing/empty-read path should reap/finalize immediately so the fault raises on
-  that `read()` (#183 for `_UnrarOwnedStream`). Early-stop `close()` should eventually
-  not promote those teardown-only content faults into the caller's close — emit the
-  suppressed-fault diagnostic instead (when that code lands).
+  that `read()` (#183 for `_UnrarOwnedStream`). Early-stop `close()` does not promote
+  those teardown-only content faults into the caller's close.
 - **Seek-forfeit diagnostic.** When a true intra-stream seek disables the checksum
   verdict for the handle, emit the forfeited-checksum diagnostic once; length /
   over-run / truncation checks remain active without a diagnostic of their own.
