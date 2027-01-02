@@ -33,6 +33,7 @@ from archivey import (
 )
 from archivey.config import AcceleratorMode, DecoderLimits, ListingLimits
 from archivey.exceptions import CorruptionError
+from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.nesting import (
     CAPPED_STEP,
     MAX_NESTED_DEPTH,
@@ -40,6 +41,7 @@ from archivey.internal.nesting import (
     NestDraws,
 )
 from tests.conftest import requires, requires_binary, requires_for
+from tests.open_requests import bare_request
 from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 
 _MEMBER = 100_000
@@ -1635,3 +1637,13 @@ def test_a_nest_on_a_pipe_passes_its_cap_by_at_most_one_step(kind: str) -> None:
                     assert data is not None
                     data.read(2_500_000)
     assert cap < budget.decoded_bytes <= cap + CAPPED_STEP
+
+
+def test_a_request_names_a_parent_or_an_outer_reader_not_both() -> None:
+    """They are different nests: ``outer`` shares the outer reader's decode limits,
+    ``parent`` keeps the reader's own."""
+    with archivey.open_archive(io.BytesIO(_zip(1))) as reader:
+        inside = cast(BaseArchiveReader, reader)
+        request = bare_request(ArchiveFormat.ZIP)
+        with pytest.raises(AssertionError, match="not both"):
+            replace(request, parent=inside, outer=inside)

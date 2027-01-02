@@ -2224,11 +2224,7 @@ class RarReader(BaseArchiveReader):
         volumes, a missing volume's message ends with the remedy: pass the parts as
         a list (``REMOTE_VOLUMES_AS_LIST``).
         """
-        remedy = (
-            REMOTE_VOLUMES_AS_LIST
-            if self._source is not None and self._source.is_lone_remote
-            else None
-        )
+        remedy = REMOTE_VOLUMES_AS_LIST if self._source.is_lone_remote else None
         salvage = self._salvage_mode
         if salvage.enabled:
             # Each parse searches from the start again (``_parse_headers``): only
@@ -2409,7 +2405,7 @@ class RarReader(BaseArchiveReader):
                 # 2.x later volume whose first member starts on its boundary
                 # records neither, and lists as volume 1 of an incomplete set.
                 message = "Incomplete RAR multi-volume set: additional volumes required"
-                if self._source is not None and self._source.is_lone_remote:
+                if self._source.is_lone_remote:
                     # A lone OpenFile is never searched for the other volumes.
                     message += f". {REMOTE_VOLUMES_AS_LIST}"
                 raise TruncatedError(message)
@@ -6082,7 +6078,7 @@ class RarReader(BaseArchiveReader):
             feeder,
             volumes,
             release,
-            on_read=None if self._source is None else self._source.flush_progress,
+            on_read=self._source.flush_progress,
             named_member=named_member,
             has_verifiable_hash=has_hash,
             password_in_doubt=password_in_doubt,

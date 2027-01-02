@@ -3434,11 +3434,7 @@ class SevenZipReader(BaseArchiveReader):
 
     @override
     def _small_members_supported(self) -> bool:
-        return (
-            self._salvaged is None
-            and self._source is not None
-            and not self._stream_config.natives.isolated
-        )
+        return self._salvaged is None and not self._stream_config.natives.isolated
 
     def _is_one_step_folder(self, folder_index: int) -> bool:
         """Whether the folder may be decoded by :meth:`_small_member_data`: one file with

@@ -3548,7 +3548,7 @@ class ZipReader(BaseArchiveReader):
         start = loc.header_offset
         room = self._data_bounds().end_for(loc) - start
         name_end = LOCAL_HEADER_SIZE + len(loc.name)
-        assert self._source is not None and self._source.size is not None
+        assert self._source.size is not None
         if room < name_end or start >= self._source.size:
             # An offset past the end may be past what a seek takes, too.
             return None

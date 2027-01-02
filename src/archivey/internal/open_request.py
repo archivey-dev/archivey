@@ -109,3 +109,8 @@ class OpenRequest:
     source_reads: tuple[OnSourceRead, int] | None = None
     """The ``on_source_read`` callback and step that the source reports to, for a reader
     a later ``open_archive(parent=)`` opens without a callback of its own."""
+
+    def __post_init__(self) -> None:
+        # The two are different nests, with different limits.
+        if self.parent is not None and self.outer is not None:
+            raise AssertionError("a reader has a parent or an outer reader, not both")

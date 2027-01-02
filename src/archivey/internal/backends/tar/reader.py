@@ -1117,7 +1117,6 @@ class TarReader(BaseArchiveReader):
         A plain file's length is a fact, so a member read is clamped to the bytes the
         file holds and issued once. A compressed stream's length is not: ``None``.
         """
-        assert self._source is not None
         return None if self._compressed else self._source.size
 
     def _new_walker(self) -> TarWalker:
@@ -1133,7 +1132,6 @@ class TarReader(BaseArchiveReader):
         """
         end = self._plain_source_size
         if self._streaming:
-            assert self._source is not None
             return TarWalker(
                 self._stream,
                 seekable=False,
@@ -3154,7 +3152,6 @@ class TarReader(BaseArchiveReader):
         )
 
     def _source_stream_capability(self) -> StreamCapability:
-        assert self._source is not None
         if self._source.seekable():
             return StreamCapability.SEEKABLE
         return StreamCapability.FORWARD_ONLY

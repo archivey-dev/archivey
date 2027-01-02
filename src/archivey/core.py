@@ -1701,13 +1701,13 @@ def _open_resolved(
         if typed is not None and (
             reader is None or isinstance(typed, SourceChangedError)
         ):
-            # A backend that reads its first headers while it is built (7z, RAR,
-            # ZIP) raises before the reader that stamps its errors exists, and the
-            # change that ends the open is raised past it. Stamp them here, so a cut
-            # download names the file and the format, and says when only the
-            # filename chose that format, as every later error does. An error from
-            # the built reader's own check is the reader's to stamp.
-            # A constructor that stamped its own error (TAR's) has emitted for it.
+            # 7z and RAR read their first headers while the reader is built, and raise
+            # without a stamp, and the change that ends the open is raised past the
+            # reader. Stamp them here, so a cut download names the file and the
+            # format, and says when only the filename chose that format, as every
+            # later error does. An error from the built reader's own check is the
+            # reader's to stamp. A constructor that stamped its own error (TAR's,
+            # ZIP's) has emitted for it.
             marked = typed.format_unconfirmed
             stamp_error_context(
                 typed,
