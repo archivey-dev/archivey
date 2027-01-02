@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import bz2
 import contextlib
+import dis
 import functools
 import gzip
 import hashlib
@@ -634,6 +635,9 @@ def _set_jit(param: str) -> None:
         importlib.import_module("pypyjit").set_param(param)
 
 
+_NOP = dis.opmap["NOP"]
+
+
 def _no_interrupt_here(frame: FrameType) -> bool:
     """Whether a trace function must not raise at this line of ``frame``.
 
@@ -644,8 +648,21 @@ def _no_interrupt_here(frame: FrameType) -> bool:
     object is not callable`` when the ``with`` block is left by a ``return`` of some
     shapes (``DecompressorStream._read`` has one). That is the interpreter's fault,
     with or without a trace function, so no line of an ``__exit__`` is taken there.
+
+    CPython 3.12 comes back to the line of a ``return`` in a ``try`` once its value is
+    there, for a ``NOP`` that the block's handlers do not cover. A signal handler runs
+    at a call or a jump back, never at a ``NOP``, so only a trace function can raise
+    there.
     """
-    if _PYPY and frame.f_code.co_name == "__exit__":
+    if _PYPY:
+        if frame.f_code.co_name == "__exit__":
+            return True
+    elif (
+        linecache.getline(frame.f_code.co_filename, frame.f_lineno)
+        .lstrip()
+        .startswith("return ")
+        and frame.f_code.co_code[frame.f_lasti] == _NOP
+    ):
         return True
     at: FrameType | None = frame
     while at is not None:
