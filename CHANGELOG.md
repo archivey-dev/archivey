@@ -65,6 +65,10 @@ line. How to write the entry: see
   index is read once instead of twice.
 - Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
   a ZIP went from 0.22 s to 0.16 s on one machine.
+- Zoo archives decode in Rust with archivey-speedups 0.3.0 or later: reading a 1.5 MB
+  LZW file went from 0.39 s to 0.014 s on one machine, and a 0.6 MB LZH file from
+  0.064 s to 0.005 s. LHA and ARJ need that version too: with an older one they decode
+  in Python.
 
 ### Plugins
 

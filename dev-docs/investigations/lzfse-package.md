@@ -8,7 +8,7 @@ Part H, next to the pure-Python decoder that Part A ports from the prototype.
 Measured on 2026-11-21 with `lzfse` 0.4.2.post1 on Linux x86-64 (a 4-core Xeon at
 2.1 GHz). The interpreters were CPython 3.13.18, CPython 3.14.6 free-threaded and PyPy
 3.11.15. The scripts are in
-[`scripts/investigations/lzfse_package/`](../../scripts/investigations/lzfse_package/),
+[`scripts/investigations/lzfse_package/`][lzfse_package],
 and their output is in `results/` next to them.
 
 ## Result
@@ -61,8 +61,7 @@ D3 in the design prefers an established package as an extra.
 ## What `decompress()` does
 
 Read from `pylzfse.c` and checked by running it
-([`probes.py`](../../scripts/investigations/lzfse_package/probes.py),
-`results/probes-*.json`):
+([`probes.py`][probes.py], `results/probes-*.json`):
 
 - **The first allocation comes from the input.** The binding reads the eight bytes at
   offset 4 as a `size_t` and keeps the low 32 bits. That is the first block's raw size,
@@ -94,12 +93,11 @@ Read from `pylzfse.c` and checked by running it
 
 ## Agreement on real data
 
-[`agreement.py`](../../scripts/investigations/lzfse_package/agreement.py),
-`results/agreement.json`. The prototype read every file of the ten unencrypted
-`hdiutil` fixtures. Each LZFSE run and each LZVN decmpfs chunk it decoded was recorded
-and decoded again with the package. The test image was VSCodium 1.92.2 for arm64,
-LZFSE image `VSCodium.arm64.1.92.2.24228.dmg` from the corpus URL list. Each of its runs
-was decoded with both decoders.
+[`agreement.py`][agreement.py], `results/agreement.json`. The prototype read every file
+of the ten unencrypted `hdiutil` fixtures. Each LZFSE run and each LZVN decmpfs chunk it
+decoded was recorded and decoded again with the package. The test image was VSCodium
+1.92.2 for arm64, LZFSE image `VSCodium.arm64.1.92.2.24228.dmg` from the corpus URL
+list. Each of its runs was decoded with both decoders.
 
 | Source | Records | Decoded | Mismatches |
 | --- | ---: | ---: | ---: |
@@ -109,9 +107,9 @@ was decoded with both decoders.
 
 ## Speed
 
-[`bench.py`](../../scripts/investigations/lzfse_package/bench.py),
-`results/bench.json`. The test was the VSCodium image's 342 LZFSE runs (1009 KiB each
-on average) on CPython 3.13. Each figure is the fastest of three passes.
+[`bench.py`][bench.py], `results/bench.json`. The test was the VSCodium image's 342
+LZFSE runs (1009 KiB each on average) on CPython 3.13. Each figure is the fastest of
+three passes.
 
 | Decoder | MB/s | ms per run |
 | --- | ---: | ---: |
@@ -126,9 +124,7 @@ in pure Python.
 
 ## Fuzz
 
-[`fuzz.py`](../../scripts/investigations/lzfse_package/fuzz.py),
-`results/fuzz.json`; causes from
-[`classify.py`](../../scripts/investigations/lzfse_package/classify.py),
+[`fuzz.py`][fuzz.py], `results/fuzz.json`; causes from [`classify.py`][classify.py],
 `results/classify.txt`.
 
 The seeds were the package's own encoder output for 45 inputs: text, random bytes, mixed
@@ -197,6 +193,9 @@ call it like this:
 
 ## Reproduce
 
+The scripts [left the tree](../history/records.md); run these on the commit that page
+names.
+
 ```sh
 python3 -m venv /tmp/lzfse-venv && /tmp/lzfse-venv/bin/pip install lzfse==0.4.2.post1
 cd scripts/investigations/lzfse_package
@@ -209,3 +208,10 @@ cd scripts/investigations/lzfse_package
 
 Set `PROBE_LIMIT_GIB=3` for a free-threaded interpreter. It reserves more address space
 at start, and every probe fails under 1 GiB.
+
+[lzfse_package]: https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/lzfse_package
+[probes.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/lzfse_package/probes.py
+[agreement.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/lzfse_package/agreement.py
+[bench.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/lzfse_package/bench.py
+[fuzz.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/lzfse_package/fuzz.py
+[classify.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/lzfse_package/classify.py

@@ -5,6 +5,9 @@ record of its date. It is not rewritten when the code changes, so for what archi
 today read the [handbook page](../formats/README.md) of the format or topic. Most pages
 open with their status, and one that has been overtaken says so there.
 
+Scripts that only backed a finished page are in the git history, not in the tree:
+[What left the tree](../history/records.md) lists them.
+
 Add a line here when you add a page.
 
 ## Containers: ZIP, 7z, RAR, CAB, deb, RPM

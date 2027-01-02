@@ -23,7 +23,6 @@ from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, DiagnosticPolicy
 from archivey.exceptions import (
     ArchiveyError,
-    ArchiveyUsageError,
     CorruptionError,
     DiagnosticRaisedError,
     ResourceLimitError,
@@ -45,7 +44,7 @@ from archivey.types import (
     Verification,
 )
 from tests.lha_util import crc16
-from tests.zoo_util import Entry, build_single_file_zoo, build_zoo
+from tests.zoo_util import Entry, build_single_file_zoo, build_zoo, lzw_random_codes
 
 SAMPLES = Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "zoo_210"
 
@@ -633,7 +632,7 @@ def test_lzw_raises_the_error_of_the_stream_it_reads(
 ) -> None:
     """Damage of the archive that a Zoo archive is stored in: the error is not taken for
     damage of the LZW data, and keeps what it says."""
-    from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwStream
+    from archivey_legacy_formats.lzh_decoder import LzhStream, decompressor
 
     error = error_type("outer", member_name="outer.zoo")
 
@@ -646,7 +645,7 @@ def test_lzw_raises_the_error_of_the_stream_it_reads(
 
     codes = [256, *b"ABCDE", *b"ABC"]  # 9 bits each, so whole bytes: 72 bits
     packed = sum(code << 9 * i for i, code in enumerate(codes)).to_bytes(11, "little")
-    stream = ZooLzwStream(Fails(packed[:9]), 100)
+    stream = LzhStream(Fails(packed[:9]), "zoo_lzw", 100, decompressor)
     got = stream.read(100)
     assert b"ABCDEABC".startswith(got)
     assert got
@@ -656,18 +655,78 @@ def test_lzw_raises_the_error_of_the_stream_it_reads(
         assert raised.value is error
 
 
-def test_an_interrupted_lzw_read_is_not_gone_on_with() -> None:
-    from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwStream
+def test_lzw_damage_raises_before_the_source_is_read_again() -> None:
+    """Damage met after output that one read returned raises from the next read, which
+    does not read the source first: its error would hide the damage."""
+    from archivey_legacy_formats.lzh_decoder import LzhStream, decompressor
+
+    class OneRead(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            data = super().read(n)
+            if not data:
+                raise OSError("read after the damage")
+            return data
+
+    packed = sum(code << 9 * i for i, code in enumerate((256, 65, 400)))
+    stream = LzhStream(
+        OneRead(packed.to_bytes(4, "little")), "zoo_lzw", 9, decompressor
+    )
+    assert stream.read(9) == b"A"
+    for _ in range(2):
+        with pytest.raises(CorruptionError, match="code 400"):
+            stream.read(9)
+
+
+def test_an_lzw_read_goes_on_after_its_source_raised_an_interrupt() -> None:
+    """A read of the source that raised took nothing from the decoder."""
+    from archivey_legacy_formats.lzh_decoder import LzhStream, decompressor
 
     class Interrupted(io.BytesIO):
-        def read(self, n: int | None = -1, /) -> bytes:
-            raise KeyboardInterrupt
+        armed = True
 
-    stream = ZooLzwStream(Interrupted(), 10)
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.armed:
+                self.armed = False
+                raise KeyboardInterrupt
+            return super().read(n)
+
+    source = Interrupted(_packed("methods.zoo", "lzw.txt"))
+    content = METHODS_FILES["lzw.txt"]
+    stream = LzhStream(source, "zoo_lzw", len(content), decompressor)
     with pytest.raises(KeyboardInterrupt):
         stream.read(5)
-    with pytest.raises(ArchiveyUsageError, match="open the member again"):
-        stream.read(5)
+    got = b""
+    while piece := stream.read(1000):
+        got += piece
+    assert got == content
+
+
+@pytest.mark.parametrize("read_size", [1, 1000, 1 << 16])
+def test_lzw_reads_random_codes_as_a_plain_table_does(read_size: int) -> None:
+    """A full table, clears at any point and a code for the entry it makes itself, which
+    zoo's own files seldom have."""
+    rng = random.Random(5)
+    for codes in (1, 30, 300, 9000):
+        packed, content = lzw_random_codes(rng, codes)
+        entry = Entry(
+            name=b"a",
+            data=packed,
+            method=1,
+            org_size=len(content),
+            file_crc=crc16(content),
+        )
+        if read_size == 1:
+            content = content[:5000]
+        with (
+            archivey.open_archive(io.BytesIO(build_zoo([entry]))) as reader,
+            reader.open("a") as stream,
+        ):
+            got = b""
+            while len(got) < len(content):
+                piece = stream.read(read_size)
+                assert piece
+                got += piece
+            assert got == content
 
 
 def test_hostile_lzw_streams() -> None:
@@ -891,7 +950,11 @@ def test_hostile_lzh_streams_and_bomb_protection() -> None:
 def _packed(sample: str, name: str) -> bytes:
     """The stored bytes of a member of a sample."""
     archive = (SAMPLES / sample).read_bytes()
-    at = archive.index(name.encode()) - 58  # the long name's place in its entry
+    at = struct.unpack_from("<I", archive, 24)[0]
+    # A name that DOS allows is 38 bytes into its entry, and a longer one 58.
+    while not any(archive.startswith(name.encode() + b"\0", at + n) for n in (38, 58)):
+        at = struct.unpack_from("<I", archive, at + 6)[0]
+        assert at, name
     offset = struct.unpack_from("<I", archive, at + 10)[0]
     stored = struct.unpack_from("<I", archive, at + 24)[0]
     return archive[offset : offset + stored]
