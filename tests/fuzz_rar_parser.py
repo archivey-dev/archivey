@@ -16,7 +16,7 @@ from random import Random
 import pytest
 
 from archivey import ArchiveyError
-from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID
+from archivey.internal.backends.rar.headers import RAR5_ID, RAR_ID, RarParseOptions
 from archivey.internal.backends.rar.parser import parse_rar_archive
 
 pytestmark = pytest.mark.skipif(
@@ -68,6 +68,8 @@ def test_parse_rar_archive_fuzz_harness() -> None:
     for index, seed in enumerate(_seed_bytes()):
         for mutated in _mutations(seed, str(index)):
             try:
-                parse_rar_archive(io.BytesIO(mutated), max_members=10_000)
+                parse_rar_archive(
+                    io.BytesIO(mutated), options=RarParseOptions(max_members=10_000)
+                )
             except ArchiveyError:
                 pass

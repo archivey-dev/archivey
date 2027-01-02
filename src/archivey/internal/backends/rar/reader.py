@@ -119,6 +119,7 @@ from archivey.internal.backends.rar.headers import (
     RarEncryptionInfo,
     RarMemberInfo,
     RarOwner,
+    RarParseOptions,
     _Rar3Comment,
     _rar5_redirect_target,
     comment_metadata_bytes,
@@ -190,6 +191,7 @@ from archivey.internal.backends.rar.unrar import (
     unrar_plain_name_max,
     unrar_reads_rolling_volumes,
 )
+from archivey.internal.backends.rar.volume_set import RarVolumeSet
 from archivey.internal.base_reader import (
     BaseArchiveReader,
     pass_has_data,
@@ -1795,7 +1797,7 @@ class RarReader(BaseArchiveReader):
 
         The steps, in order: set up per-reader state; refuse a non-seekable source;
         find the volumes and where the RAR starts and ends in the source
-        (:meth:`RarSpool.open_shared`); note what the source's shape will cost to copy
+        (:meth:`RarVolumeSet.open`); note what the source's shape will cost to copy
         (:meth:`_source_copy_notes`); parse the headers, trying the passwords
         (:meth:`_parse_archive`); decide how ``unrar`` will reach the volumes
         (:meth:`RarSpool.choose_unrar_paths`); work out what is encrypted and what a
@@ -1832,6 +1834,15 @@ class RarReader(BaseArchiveReader):
             passwords or _PasswordCandidates(), kdf_budget, self._archive_name
         )
         self._watch_provider_of(passwords)
+        # What every parse of this archive takes, a retry with another password too.
+        self._parse_options = RarParseOptions(
+            max_members=self._config.listing_limits.max_members,
+            max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
+            kdf_cache=self._passwords.kdf_cache,
+            excluded=self._excluded,
+            name_fallback=self._names,
+            salvage=self._salvage_mode,
+        )
         # The members a mask on the original selects alone (_plain_unrar_masks).
         self._plain_masks: dict[int, str] | None = None
         # Whether reads may be fed rolling volumes (:meth:`_rolling_ok`).
@@ -1852,11 +1863,14 @@ class RarReader(BaseArchiveReader):
             self._unrar_program,
             self._unar_program,
         )
-        # The volume set, the files ``unrar`` and ``unar`` read, and the one spool
+        # The volumes the header walk reads.
+        self._volume_set = RarVolumeSet(source, discover=self._config.discover_volumes)
+        # The files ``unrar`` and ``unar`` read, and the one spool
         # budget every copy of this reader is charged to. Its lock also guards the
         # synthetic-archive state above.
         self._spool = RarSpool(
             source=source,
+            volumes=self._volume_set,
             config=self._config,
             archive_name=self._archive_name,
             decompressor=self._decompressor,
@@ -1899,14 +1913,14 @@ class RarReader(BaseArchiveReader):
         # identified candidate if none validate), but pinning volume 1 to that
         # origin still avoids a second scan, and still matters for a CRC-valid
         # decoy that would win as first-VALID. A discovered multi-volume set moves
-        # it to ``RarSpool.volume0_parse_origin`` and reads from 0
-        # (:meth:`RarSpool.open_shared`).
-        self._shared, count = self._spool.open_shared(
+        # it to ``RarVolumeSet.volume0_parse_origin`` and reads from 0
+        # (:meth:`RarVolumeSet.open`).
+        self._shared, count = self._volume_set.open(
             self._seek_handle_wrapper(), start_offset
         )
         if count is not None:
             self._volume_count = count
-        self._origin = self._spool.origin
+        self._origin = self._volume_set.origin
         # Where a lone archive's region ends: a signed executable's certificate table
         # follows it, read from the executable's headers by detection or, under a
         # forced ``format=``, by ``open_archive`` (``ReadBackend.open_read``). The
@@ -1915,10 +1929,10 @@ class RarReader(BaseArchiveReader):
         # ``unrar`` reads the real file: the end bounds archivey's own checks only. A
         # volume set is left as it is: its parts are joined, and no part's table ends
         # the join.
-        self._end: int | None = end_offset if self._spool.set_size() <= 1 else None
+        self._end: int | None = end_offset if self._volume_set.set_size() <= 1 else None
         self._cost_notes = self._source_copy_notes(source)
         self._archive, self._unrar_password = self._parse_archive()
-        self._spool.old_numbering = self._archive.old_volume_naming
+        self._volume_set.old_numbering = self._archive.old_volume_naming
         if self._salvage_mode.enabled and self._archive.has_header_encryption:
             if self._salvage_mode.searched_bytes or any(
                 info.found is not None for info in self._archive.members
@@ -1970,7 +1984,9 @@ class RarReader(BaseArchiveReader):
             note_crypto_use(self._usage)
         self._behind_encryption = self._members_behind_encryption()
         if self._in_set:
-            self._volume_count = max(self._volume_count, self._spool.set_size() or 1)
+            self._volume_count = max(
+                self._volume_count, self._volume_set.set_size() or 1
+            )
         # Each compressed member's solid run under unar (``_unar_solid_runs``).
         self._unar_runs: dict[int, SolidRun] | None = None
         # ``_member_for`` and ``_measured_size``: a pass over members of unknown size.
@@ -2056,7 +2072,7 @@ class RarReader(BaseArchiveReader):
         if (
             self._unar_policy is not None
             and source.path is not None
-            and self._spool.set_size() <= 1
+            and self._volume_set.set_size() <= 1
             and self._origin + self._archive.sfx_offset > 0
         ):
             # ``_unar_archive_path`` copies a prefixed file from where the RAR starts,
@@ -2148,7 +2164,7 @@ class RarReader(BaseArchiveReader):
             detail = "starts in a volume that is missing from the set"
         elif (
             self._archive.is_solid
-            and (start := self._spool.segment_start(info.volume_index)) is not None
+            and (start := self._volume_set.segment_start(info.volume_index)) is not None
             and start > 1
         ):
             detail = (
@@ -2203,7 +2219,7 @@ class RarReader(BaseArchiveReader):
             return None
         if end <= size:
             return None
-        if self._spool.set_size() > 1:
+        if self._volume_set.set_size() > 1:
             # Offsets in a volume set are in the volumes laid end to end, which
             # locate nothing in any one file.
             where = "its packed data runs past the end of the set's volumes"
@@ -2255,9 +2271,9 @@ class RarReader(BaseArchiveReader):
             mark_missing_next_volume(
                 archive,
                 volumes_read=(
-                    self._spool.numbers[-1]
-                    if self._spool.numbers
-                    else max(self._spool.set_size(), 1)
+                    self._volume_set.numbers[-1]
+                    if self._volume_set.numbers
+                    else max(self._volume_set.set_size(), 1)
                 ),
                 remedy=remedy,
             )
@@ -2304,14 +2320,14 @@ class RarReader(BaseArchiveReader):
         return archive
 
     def _parse_headers_in_shape(self, password: bytes | None) -> RarArchive:
-        if len(self._spool.paths) > 1:
+        if len(self._volume_set.paths) > 1:
             return self._parse_volume_files(password)
-        if len(self._spool.stream_items) > 1:
+        if len(self._volume_set.stream_items) > 1:
             return self._parse_stream_volumes(password)
         # Single volume: a path source, or a lone stream. Nothing is copied here: a
         # stream volume *set* is parsed from views over the originals (above), and
         # any copy waits for a member read.
-        if self._spool.paths:
+        if self._volume_set.paths:
             return self._parse_lone_file(password)
         return self._parse_lone_stream(password)
 
@@ -2319,21 +2335,16 @@ class RarReader(BaseArchiveReader):
         """Parse a set of volume files, each opened on its own."""
         handles: list[BinaryIO] = []
         try:
-            for index, path in enumerate(self._spool.paths):
+            for index, path in enumerate(self._volume_set.paths):
                 handle = path.open("rb")
-                if index == 0 and self._spool.volume0_parse_origin:
-                    handle.seek(self._spool.volume0_parse_origin)
+                if index == 0 and self._volume_set.volume0_parse_origin:
+                    handle.seek(self._volume_set.volume0_parse_origin)
                 handles.append(handle)
             return parse_rar_volumes(
                 handles,
                 password=password,
-                max_members=self._config.listing_limits.max_members,
-                max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._passwords.kdf_cache,
-                excluded=self._excluded,
-                salvage=self._salvage_mode,
-                name_fallback=self._names,
-                volume_numbers=self._spool.numbers,
+                options=self._parse_options,
+                volume_numbers=self._volume_set.numbers,
             )
         finally:
             for handle in handles:
@@ -2347,20 +2358,17 @@ class RarReader(BaseArchiveReader):
         # lock, so nothing here touches the caller's streams.
         views: list[BinaryIO] = []
         try:
-            for index, (start, size) in enumerate(self._spool.stream_volume_ranges()):
+            for index, (start, size) in enumerate(
+                self._volume_set.stream_volume_ranges()
+            ):
                 view = self._shared.view(start, size)
                 views.append(view)
-                if index == 0 and self._spool.volume0_parse_origin:
-                    view.seek(self._spool.volume0_parse_origin)
+                if index == 0 and self._volume_set.volume0_parse_origin:
+                    view.seek(self._volume_set.volume0_parse_origin)
             return parse_rar_volumes(
                 views,
                 password=password,
-                max_members=self._config.listing_limits.max_members,
-                max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._passwords.kdf_cache,
-                excluded=self._excluded,
-                salvage=self._salvage_mode,
-                name_fallback=self._names,
+                options=self._parse_options,
             )
         finally:
             for view in views:
@@ -2368,9 +2376,7 @@ class RarReader(BaseArchiveReader):
 
     def _parse_lone_file(self, password: bytes | None) -> RarArchive:
         """Parse one archive file; a later volume alone is read as an incomplete set."""
-        max_members = self._config.listing_limits.max_members
-        max_metadata_bytes = self._config.listing_limits.max_metadata_bytes
-        with self._spool.paths[0].open("rb") as file:
+        with self._volume_set.paths[0].open("rb") as file:
             handle: BinaryIO = (
                 file
                 if self._end is None
@@ -2382,35 +2388,25 @@ class RarReader(BaseArchiveReader):
                 archive = parse_rar_archive(
                     handle,
                     password=password,
-                    max_members=max_members,
-                    max_metadata_bytes=max_metadata_bytes,
-                    kdf_cache=self._passwords.kdf_cache,
-                    excluded=self._excluded,
-                    salvage=salvage,
-                    name_fallback=self._names,
+                    options=self._parse_options,
                 )
             except UnsupportedFeatureError:
                 # "Need first volume": a later volume alone. Its name says
                 # which one, so it is read as a set missing the others.
-                if self._spool.lone_number is None:
+                if self._volume_set.lone_number is None:
                     raise
-                self._spool.numbers = [self._spool.lone_number]
+                self._volume_set.numbers = [self._volume_set.lone_number]
                 handle.seek(self._origin)
                 if salvage.enabled:
                     # Drops what the first walk made, held back (``_parse_archive``):
                     # the walk below records the same ranges, in volume
-                    # ``RarSpool.lone_number``.
+                    # ``RarVolumeSet.lone_number``.
                     salvage.restart()
                 return parse_rar_volumes(
                     [handle],
                     password=password,
-                    max_members=max_members,
-                    max_metadata_bytes=max_metadata_bytes,
-                    kdf_cache=self._passwords.kdf_cache,
-                    excluded=self._excluded,
-                    salvage=self._salvage_mode,
-                    name_fallback=self._names,
-                    volume_numbers=self._spool.numbers,
+                    options=self._parse_options,
+                    volume_numbers=self._volume_set.numbers,
                 )
             return archive
 
@@ -2422,12 +2418,7 @@ class RarReader(BaseArchiveReader):
             archive = parse_rar_archive(
                 view,
                 password=password,
-                max_members=self._config.listing_limits.max_members,
-                max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-                kdf_cache=self._passwords.kdf_cache,
-                excluded=self._excluded,
-                salvage=self._salvage_mode,
-                name_fallback=self._names,
+                options=self._parse_options,
             )
             if archive.is_volume and not archive.needs_next_volume:
                 if archive.main_lost:
@@ -2915,8 +2906,8 @@ class RarReader(BaseArchiveReader):
 
         Decided from the volume set alone, so it is the same for every member.
         """
-        if self._spool.set_size() > 1 and (
-            self._spool.volume0_parse_origin or self._archive.sfx_offset
+        if self._volume_set.set_size() > 1 and (
+            self._volume_set.volume0_parse_origin or self._archive.sfx_offset
         ):
             return (
                 "unar does not find a RAR after a prefix, and a prefixed multi-volume "
@@ -2925,7 +2916,7 @@ class RarReader(BaseArchiveReader):
             )
         if (
             self._archive.old_volume_naming
-            and self._spool.set_size() > _UNAR_MAX_OLD_STYLE_VOLUMES
+            and self._volume_set.set_size() > _UNAR_MAX_OLD_STYLE_VOLUMES
         ):
             return (
                 f"unar reads at most {_UNAR_MAX_OLD_STYLE_VOLUMES} volumes of an "
@@ -3042,7 +3033,7 @@ class RarReader(BaseArchiveReader):
         are."""
         volumes = self._archive.trailing_data_volumes
         trailing = volumes.get(0)
-        if resources is None or trailing is None or self._spool.set_size() > 1:
+        if resources is None or trailing is None or self._volume_set.set_size() > 1:
             return
         end = trailing.archive_end
         data_at = resources.data_after(end, end + trailing.offset)
@@ -4246,7 +4237,7 @@ class RarReader(BaseArchiveReader):
         the original archive's pipe does, so the demultiplexing offsets do not
         change. A group that is empty is left out.
         """
-        if self._spool.paths:
+        if self._spool.in_place:
             return None
         groups, blocked_through = self._solid_stream_groups()
         return groups if blocked_through < 0 and groups else None
@@ -5882,7 +5873,7 @@ class RarReader(BaseArchiveReader):
             return self._solid_synthetic(member, raw)
         # The member alone: no other member's dictionary is decoded.
         self._check_dictionary_memory(member, self._dictionary_costs[id(member)])
-        in_place = bool(self._spool.paths) and self._plain_mask(member) is not None
+        in_place = self._spool.in_place and self._plain_mask(member) is not None
         if in_place and raw.compress_size > _SYNTHETIC_IN_PLACE_THRESHOLD:
             return None
         entry = self._synthetic_entry(member.name, raw, 0)
@@ -5980,7 +5971,7 @@ class RarReader(BaseArchiveReader):
             return None
         # The chain alone: a member before the stream start is not decoded.
         self._check_dictionary_memory(member, _chain_dictionary_cost(members, span))
-        in_place = bool(self._spool.paths) and self._plain_mask(member) is not None
+        in_place = self._spool.in_place and self._plain_mask(member) is not None
         overhead = SyntheticArchive.overhead(self._archive.version)
         what = "the packed bytes of this member's solid stream up to it"
         mask = placeholder_mask(len(chain) - 1, raw, self._archive.version)
@@ -6584,12 +6575,16 @@ class RarReader(BaseArchiveReader):
         is_multivolume = (
             self._archive.is_volume
             or self._volume_count > 1
-            or self._spool.set_size() > 1
+            or self._volume_set.set_size() > 1
         )
         archive_comment = self._archive.comment
         assert not isinstance(archive_comment, _Rar3Comment)
         info_extra = ArchiveInfoExtra(
-            {RarExtra.VOLUME_COUNT: max(self._volume_count, self._spool.set_size())}
+            {
+                RarExtra.VOLUME_COUNT: max(
+                    self._volume_count, self._volume_set.set_size()
+                )
+            }
         )
         return ArchiveInfo(
             format=ArchiveFormat.RAR,
@@ -6608,4 +6603,5 @@ class RarReader(BaseArchiveReader):
         self._synthetics.close()
         with self._spool.lock:
             self._shared.close()
+            self._volume_set.close()
             self._spool.discard_files()

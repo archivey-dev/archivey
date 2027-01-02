@@ -33,7 +33,7 @@ from archivey.internal.backends.rar.crypto import (
     rar5_data_key,
     rar5_hash_key,
 )
-from archivey.internal.backends.rar.headers import _Rar3Comment
+from archivey.internal.backends.rar.headers import RarParseOptions, _Rar3Comment
 from archivey.internal.backends.rar.parser import (
     _settle_rar15_solid,
     parse_rar_archive,
@@ -431,11 +431,15 @@ def test_kdf_cache_carries_header_keys_between_parses(
     cache = RarKdfCache()
     path = _fixture(name)
     with path.open("rb") as handle:
-        first = parse_rar_archive(handle, password="header_password", kdf_cache=cache)
+        first = parse_rar_archive(
+            handle, password="header_password", options=RarParseOptions(kdf_cache=cache)
+        )
     derived = len(rounds) + len(rar3_calls)
     assert derived > 0
     with path.open("rb") as handle:
-        second = parse_rar_archive(handle, password="header_password", kdf_cache=cache)
+        second = parse_rar_archive(
+            handle, password="header_password", options=RarParseOptions(kdf_cache=cache)
+        )
     assert len(rounds) + len(rar3_calls) == derived
     assert [m.filename for m in second.members] == [m.filename for m in first.members]
 
@@ -457,11 +461,17 @@ def test_kdf_cache_does_not_answer_for_another_password(name: str) -> None:
     ):
         with path.open("rb") as handle:
             if ok:
-                archive = parse_rar_archive(handle, password=password, kdf_cache=cache)
+                archive = parse_rar_archive(
+                    handle, password=password, options=RarParseOptions(kdf_cache=cache)
+                )
                 assert archive.members
             else:
                 with pytest.raises((CorruptionError, EncryptionError)):
-                    parse_rar_archive(handle, password=password, kdf_cache=cache)
+                    parse_rar_archive(
+                        handle,
+                        password=password,
+                        options=RarParseOptions(kdf_cache=cache),
+                    )
 
 
 def test_rar5_key_hash_key_and_check_match_one_unrar_chain() -> None:
@@ -493,7 +503,9 @@ def test_kdf_caches_keep_passwords_and_keys_out_of_repr() -> None:
     """Both caches hold candidate passwords and the keys derived from them."""
     rar = RarKdfCache()
     with _fixture("encrypted_header__.rar").open("rb") as handle:
-        parse_rar_archive(handle, password="header_password", kdf_cache=rar)
+        parse_rar_archive(
+            handle, password="header_password", options=RarParseOptions(kdf_cache=rar)
+        )
     sevenzip = SevenZipKeyCache()
     # NumCyclesPower 4, IV flag only: no salt, one IV byte.
     sevenzip.aes_params_from_properties(
@@ -1196,7 +1208,7 @@ def test_a_comment_over_the_metadata_budget_is_refused_before_it_is_read(
         cmt = _rar5_stored(3, b"CMT", _BIG_COMMENT)
     source = _CountingReader(start + cmt + b"x" * _BIG_COMMENT + end)
     with pytest.raises(ResourceLimitError, match="max_metadata_bytes=1024"):
-        parse_rar_archive(source, max_metadata_bytes=1024)
+        parse_rar_archive(source, options=RarParseOptions(max_metadata_bytes=1024))
     assert source.bytes_read < _BIG_COMMENT
 
 

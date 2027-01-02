@@ -259,7 +259,7 @@ class Transfer:
             if size is None and not backend.unknown_size:
                 raise UnsupportedFeatureError(
                     f"The size of {quoted(member.name)} is not known before it is read, "
-                    f"and a TAR stores it first. Write a ZIP, or extract the file.",
+                    f"and a TAR stores it first. Write a ZIP or a 7z, or extract the file.",
                     member_name=member.name,
                 )
             self._add(member, self._counted(member, size, iter(pieces)), size)

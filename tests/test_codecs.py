@@ -64,6 +64,7 @@ from archivey.types import HashAlgorithm, OptionalLibrary, StreamFormat
 from tests import moved_formats
 from tests.conftest import (
     UNUSED_UNDER_PYPY_NAMES,
+    importorskip,
     requires,
     requires_binary,
     requires_zstd,
@@ -76,6 +77,7 @@ from tests.corruption_util import (
 from tests.lzw_util import SEVEN_ZIP_WIDENS_NINE_BITS
 from tests.source_trees import source_files
 from tests.streams_util import (
+    NonSeekableBytesIO,
     compress_lzma2_raw,
     lzma2_raw_filters,
 )
@@ -507,6 +509,16 @@ def test_accelerator_path_translates_errors_no_raw_leak() -> None:
         pytest.raises(ArchiveyError),
     ):  # never a raw rapidgzip ValueError
         stream.read()
+
+
+def test_seek_demand_on_a_forward_only_source_keeps_auto_off_the_accelerator() -> None:
+    """``open_codec_stream`` drops the demand. Kept, it makes AUTO pick rapidgzip, which
+    refuses such a source."""
+    importorskip("rapidgzip")
+    config = StreamConfig(use_indexed_bzip2=AcceleratorMode.AUTO, seekable=True)
+    source = NonSeekableBytesIO(bz2.compress(CONTENT))
+    with open_codec_stream(Codec.BZIP2, source, config=config) as stream:
+        assert stream.read() == CONTENT
 
 
 def test_corrupt_lzma2_translates_to_corruption() -> None:

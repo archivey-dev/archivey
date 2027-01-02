@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveFormat, open_archive
+from archivey import ArchiveFormat, open_archive, open_pipe
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import TruncatedError
 from archivey.internal.backends.rar.headers import RarMemberInfo
@@ -127,7 +127,7 @@ def _open_pipe(cut: Path, data: bytes, pw: list[str] | None) -> ArchiveReader:
     # A pipe has no name to detect from, and a TAR cut before its ``ustar`` magic at
     # byte 257 has no magic either, so the caller names the format.
     source = NonSeekableBytesIO(data)
-    return open_archive(source, password=pw, pipe=True, format=ArchiveFormat.TAR)
+    return open_pipe(source, password=pw, format=ArchiveFormat.TAR)
 
 
 def _mode_pipe(cut: Path, data: bytes, scratch: Path, pw: list[str] | None) -> bool:

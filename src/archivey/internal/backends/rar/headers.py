@@ -39,12 +39,15 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.internal.backends.rar.crypto import (
+    RarKdfCache,
     _HeaderDecryptStream,
     convert_blake2sp_to_mac,
     convert_crc_to_mac,
 )
+from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
 from archivey.internal.hashing.blake2sp import blake2sp
 from archivey.internal.listing_limits import metadata_limit_error, text_bytes
+from archivey.internal.name_encoding import NO_NAME_FALLBACK, NameFallback
 from archivey.internal.password import wrong_password_error
 from archivey.internal.sfx import (
     SFX_MAX,
@@ -952,6 +955,45 @@ def _charge_metadata(
             owner=None,
         )
     members.metadata_bytes = total
+
+
+@dataclass(frozen=True, slots=True)
+class RarParseOptions:
+    """What a parse takes from the reader and passes down unchanged: the same for
+    every volume of a set and for both header walks.
+
+    ``max_members`` and ``max_metadata_bytes`` are the reader's ``ListingLimits``
+    (``None`` is ``ListingLimits.UNLIMITED``). RAR has no header-size analogue, so
+    with both lifted a walk can go on until memory is exhausted.
+
+    ``kdf_cache`` holds the header-key derivations. ``RarReader`` passes its own, so a
+    member's PswCheck reuses the header's. Each volume of a header-encrypted set
+    carries its own encryption record, normally with the same salt, so the volumes
+    share the cache too.
+
+    ``name_fallback`` holds the caller's ``fallback_encoding``, for RAR 1.5-4 names
+    stored as 8-bit bytes that are not valid UTF-8 (``_decode_rar3_8bit_name``). RAR5
+    names are UTF-8.
+
+    ``salvage`` is the reader's salvage state when it was opened in salvage mode:
+    where the walk stops on damage it searches on for the next header
+    (:class:`_RarSalvage`). ``None``, or a state that does not salvage, reads as the
+    default.
+    """
+
+    max_members: int | None = _DEFAULT_MAX_MEMBERS
+    max_metadata_bytes: int | None = _DEFAULT_MAX_METADATA_BYTES
+    kdf_cache: RarKdfCache = field(default_factory=RarKdfCache)
+    excluded: LibrariesOff = NO_EXCLUSIONS
+    name_fallback: NameFallback = NO_NAME_FALLBACK
+    salvage: SalvageState | None = None
+
+    def salvage_for(self, volume: int | None) -> _RarSalvage | None:
+        """The search for one volume (:class:`_RarSalvage`), or ``None`` when the
+        reader does not salvage."""
+        if self.salvage is None or not self.salvage.enabled:
+            return None
+        return _RarSalvage(self.salvage, volume)
 
 
 class _RarSalvage:

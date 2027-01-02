@@ -1353,7 +1353,7 @@ def test_filesystem_calls_take_the_long_path_form(
 def test_a_dry_run_reaches_a_long_name_in_a_short_scratch_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The dry run's scratch walks (``scratch_tree``, ``remove_scratch``) list a
+    """The dry run's scratch walks (``scratch_links``, ``remove_scratch``) list a
     folder, then act on the entries they find in it. A folder short enough to pass as
     given can hold an entry whose path is past the limit, so each entry's path must go
     through the helper itself rather than take the folder's form. On Windows with long

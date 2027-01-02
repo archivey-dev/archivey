@@ -183,6 +183,10 @@ class ChildLzhDecompressor(_KernelProxy):
     def needs_input(self) -> bool:
         return self._child.flag("needs_input")
 
+    @property
+    def ends_clean(self) -> bool:
+        return cast("bool", self._child.reported("ends_clean"))
+
 
 class ChildStreamDecompressor(_KernelProxy):
     """``brotli.Decompressor`` in a child."""

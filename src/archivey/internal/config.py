@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.resource_usage import ResourceUsageRecorder
+    from archivey.internal.streams.codecs.base import StreamCodec
     from archivey.internal.streams.codecs.isolated import Natives
     from archivey.internal.streams.decompressor_stream import PrebuiltIndex
 
@@ -200,6 +201,11 @@ class StreamConfig:
     every compressed offset it names in an error or a diagnostic, so the offset counts
     from the file's first byte as every other message's does. It is 0 for any other
     source. It changes no decode, so equality leaves it out."""
+
+    chosen_codec: StreamCodec | None = None
+    """What decodes in place of the registered codec (``FormatPolicy._codec_for``), for
+    a stream that is the whole file. A stream inside an archive never has it: its
+    decoder is part of the archive's format."""
 
     child_stream: object | None = field(default=None, compare=False)
     """Under ``NATIVE_DECODERS``, an object that stands for the one stream this config
