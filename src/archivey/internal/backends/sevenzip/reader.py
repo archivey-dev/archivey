@@ -3746,14 +3746,18 @@ class SevenZipReader(BaseArchiveReader):
             with self._view(start + offset, length) as view:
                 return view.read(length)
 
-        def starts() -> int:
-            if served is None:
-                # A pass decodes the folder from its start.
-                return 0
-            return self._restart_point(index, raw.folder_prefix)[1]
-
+        # A pass decodes the folder from its start.
+        restart = (
+            None if served is None else functools.partial(self._restart_point, index)
+        )
         try:
-            return kept.block.read(raw.folder_prefix, size, fetch, starts)
+            return kept.block.read(
+                raw.folder_prefix,
+                size,
+                fetch,
+                restart,
+                reads_on=self._keeps_folders(),
+            )
         except FailedBeforeStart:
             # Each file after this one would decode up to the failure again.
             self._one_step_folders[index] = False

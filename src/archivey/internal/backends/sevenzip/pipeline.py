@@ -1296,12 +1296,12 @@ class KeptBlock:
     threads take turns.
 
     The packed bytes come from the read's ``fetch(offset, size)``, as far as the decoder
-    needs them. The ordinary decoder of the file starts at the packed offset that
-    ``starts()`` gives, a restart, and reads ``FEED_SLICE`` at a time from there. The
-    slices here end where those do, so a source that fails past the last byte needed
-    fails both or neither. What ``fetch`` raises goes to the caller, and the block stays
-    as it was: a later read asks for the same bytes again. One before that start raises
-    :class:`FailedBeforeStart` instead, as the ordinary decoder does not read there.
+    needs them. Without the block, a decoder that starts at a restart reads them,
+    ``FEED_SLICE`` at a time from there, and is kept for the files after (:meth:`_origin`
+    follows it). The slices here end where those do, so a source that fails past the
+    last byte needed fails both or neither. What ``fetch`` raises goes to the caller, and
+    the block stays as it was: a later read asks for the same bytes again. One before
+    that decoder's start raises :class:`FailedBeforeStart` instead.
     """
 
     _STEP = 64 * 1024
@@ -1319,6 +1319,11 @@ class KeptBlock:
         self._data = bytearray()
         self._ended_well = False
         self._lock = threading.Lock()
+        #: The packed offset where the decoder that would serve the reads without this
+        #: block started, and where in the output it stands; ``None`` for no decoder.
+        self._without: tuple[int, int] | None = None
+        #: The start and end of each read since, in order, which it is still to follow.
+        self._reads: list[tuple[int, int]] = []
         #: Whether not all is decoded and nothing failed. True during a decode too.
         self.has_decoder = True
 
@@ -1340,22 +1345,52 @@ class KeptBlock:
         start: int,
         size: int,
         fetch: Callable[[int, int], bytes],
-        starts: Callable[[], int],
+        restart: Callable[[int], tuple[int, int]] | None,
+        *,
+        reads_on: bool,
     ) -> bytes | None:
         """``size`` bytes at ``start``, or ``None`` when the folder does not decode that
-        far, or ends there otherwise than it should. The caller checks their CRC."""
+        far, or ends there otherwise than it should. The caller checks their CRC.
+        ``restart(at)``: the last restart at or before ``at``, as an offset in the output
+        and one in the packed bytes. ``None`` for a pass, which decodes from the start.
+        ``reads_on``: whether a read goes on with the last one's decoder."""
         end = start + size
-        origin: int | None = None
+        origin = None if restart is not None else 0
         with self._lock:
-            while len(self._data) < end or (end == self._size and self._decoder):
-                if origin is None:
-                    origin = starts()
-                if not self._decode_more(end, origin, fetch):
-                    break
+            if restart is not None:
+                if not reads_on or (self._reads and start < self._reads[-1][1]):
+                    # For one that goes back too: a new decoder, whatever came before.
+                    self._without, self._reads = None, []
+                self._reads.append((start, end))
+            try:
+                while len(self._data) < end or (end == self._size and self._decoder):
+                    if origin is None:
+                        assert restart is not None
+                        origin = self._origin(restart)
+                    if not self._decode_more(end, origin, fetch):
+                        break
+            except BaseException:
+                # A decoder whose read failed is not kept.
+                self._without, self._reads = None, []
+                raise
             if len(self._data) < end or (end == self._size and not self._ended_well):
                 return None
             # A ``memoryview`` that PyPy has not freed yet would refuse the next step.
             return bytes(self._data[start:end])
+
+    def _origin(self, restart: Callable[[int], tuple[int, int]]) -> int:
+        """Where the decoder that would serve the last read without this block started:
+        it reads on from the read before, unless a restart lies between them. Asked only
+        when there is more to decode, because ``restart`` may read the source."""
+        for start, end in self._reads:
+            at, packed = restart(start)
+            if self._without is None or not at <= self._without[1] <= start:
+                self._without = (packed, end)
+            else:
+                self._without = (self._without[0], end)
+        self._reads = []
+        assert self._without is not None
+        return self._without[0]
 
     def _decode_more(
         self, end: int, origin: int, fetch: Callable[[int, int], bytes]

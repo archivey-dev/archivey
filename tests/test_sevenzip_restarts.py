@@ -151,6 +151,51 @@ def test_a_failing_source_costs_what_a_decode_from_the_restart_reads(
 
 
 @pytest.mark.parametrize("seekable", [False, True])
+@pytest.mark.parametrize("how", ["past", "at", "once"])
+@pytest.mark.parametrize(
+    ("first", "then", "bad", "fails"),
+    [
+        # The decoder of the read before goes on, in the slices it began: from the
+        # folder's start, and from a restart.
+        ((2,), 3, 1_033_192, True),
+        ((2,), 4, 1_295_336, True),
+        ((7,), 8, 2_311_144, False),
+        ((5, 6, 7), 8, 2_311_144, False),
+        # A read back, which the kept data serves, leaves a decoder of its own.
+        ((7, 0), 8, 2_311_144, True),
+    ],
+)
+def test_a_failing_source_costs_what_a_decoder_that_reads_on_reads(
+    archive: bytes,
+    how: str,
+    first: tuple[int, ...],
+    then: int,
+    bad: int,
+    fails: bool,
+    seekable: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def outcome() -> bool:
+        source = _Failing(archive)
+        with open_archive(source, seekable_members=seekable) as reader:
+            reader.members()
+            for i in first:
+                assert reader.read(_NAMES[i]) == _FILES[_NAMES[i]]
+            source.how, source.bad = how, bad
+            try:
+                assert reader.read(_NAMES[then]) == _FILES[_NAMES[then]]
+            except OSError:
+                return True
+            return False
+
+    failed = outcome()
+    if not seekable:
+        assert failed is fails
+    monkeypatch.setattr(sevenzip_reader, "_KEPT_BLOCK_SIZE", 0)
+    assert failed is outcome()
+
+
+@pytest.mark.parametrize("seekable", [False, True])
 @pytest.mark.parametrize("seed", range(4))
 def test_every_order_reads_the_same_bytes(
     archive: bytes, seed: int, seekable: bool

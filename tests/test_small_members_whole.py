@@ -757,9 +757,9 @@ def test_a_second_decode_is_reported_after_a_race(
     with open_archive(io.BytesIO(data), concurrent_operations=True) as ar:
         ar.members()
 
-        def read(self: KeptBlock, *args: Any) -> bytes | None:
+        def read(self: KeptBlock, *args: Any, **kwargs: Any) -> bytes | None:
             monkeypatch.setattr(KeptBlock, "read", real)
-            got = real(self, *args)
+            got = real(self, *args, **kwargs)
             other = threading.Thread(target=ar.read, args=("b0",))
             other.start()
             other.join(30)
