@@ -46,9 +46,9 @@ from archivey.internal.streams.streamtools.binaryio import (
 )
 from archivey.internal.streams.streamtools.solid import skip_forward
 
-# ``_inner_pos`` after an inner read that raised: matches no stored offset. On a
-# seekable inner the next stored read seeks; on a forward-only one it refuses.
-_POSITION_UNKNOWN = -1
+# ``_chunk_index`` while ``_pos`` moves to another chunk: an interrupt between the two
+# stores leaves this, and the next read searches for the index.
+_INDEX_UNKNOWN = -1
 
 
 class SparseStream(DelegatingStream):
@@ -66,6 +66,13 @@ class SparseStream(DelegatingStream):
     that met them even when bytes are already gathered, rather than wait one read
     (for example a stop the caller's own source raised). Without it, every such
     error waits.
+
+    ``position_lost``, when given, makes the error that a read raises when a
+    forward-only inner handed out bytes that an earlier, stopped read lost, so that
+    the bytes due next cannot be read again. Without it, a ``ValueError``.
+
+    A forward-only inner whose ``tell()`` counts the bytes it handed out is read on
+    after a read of it raised, if none was lost. One that has no ``tell()`` is not.
     """
 
     # read() transforms the inner's bytes, so readinto must go through it.
@@ -80,8 +87,10 @@ class SparseStream(DelegatingStream):
         *,
         draw_hole: Callable[[int], int] | None = None,
         raise_now: Callable[[BaseException], bool] | None = None,
+        position_lost: Callable[[], Exception] | None = None,
     ) -> None:
         super().__init__(inner)
+        self._position_lost = position_lost
         self._draw_hole = draw_hole
         self._raise_now = raise_now
         # A zero-length chunk's end equals its start. Keeping it can make a
@@ -102,10 +111,13 @@ class SparseStream(DelegatingStream):
         # is past the last chunk. A seek to a new position sets it. read() adds
         # one at a chunk's end.
         self._chunk_index = self._chunk_index_at(0)
-        # Where the first chunk starts in the inner stream, and how far past it the
-        # inner stream is now.
-        self._base = inner.tell() if self._seekable else 0
+        # Where the first chunk starts in the inner stream (``None`` for a forward-only
+        # inner that cannot say), and how far past it the inner stream is now.
+        self._base = inner.tell() if self._seekable else self._inner_tell()
         self._inner_pos = 0
+        # False from before the inner is moved until ``_inner_pos`` counts the move, so
+        # an exception on any line between (an interrupt too) leaves it False.
+        self._inner_pos_known = True
         # The inner's error at a cut, held back by a sized read that had bytes to
         # return first; the next read raises it.
         self._pending: Exception | None = None
@@ -150,6 +162,7 @@ class SparseStream(DelegatingStream):
             return target
         # The next read starts somewhere else and meets the cut again if it reaches it.
         self._pending = None
+        self._chunk_index = _INDEX_UNKNOWN
         self._pos = target
         self._chunk_index = self._chunk_index_at(target)
         return target
@@ -236,6 +249,8 @@ class SparseStream(DelegatingStream):
         """Up to ``want`` bytes from one chunk or one hole, advancing the position,
         and whether the stored data ended inside the chunk."""
         i = self._chunk_index
+        if i == _INDEX_UNKNOWN:
+            i = self._chunk_index = self._chunk_index_at(self._pos)
         if i == len(self._starts):
             return self._read_hole(want, self._size), False
         start = self._starts[i]
@@ -246,9 +261,12 @@ class SparseStream(DelegatingStream):
         assert pos < end, "chunk index points past the chunk"
         count = min(want, end - pos)
         data = self._read_stored(self._stored[i] + pos - start, count)
-        self._pos = pos + len(data)
-        if self._pos == end:
+        if pos + len(data) == end:
+            self._chunk_index = _INDEX_UNKNOWN
+            self._pos = end
             self._chunk_index = i + 1
+        else:
+            self._pos = pos + len(data)
         return data, len(data) < count
 
     def _read_hole(self, want: int, boundary: int) -> bytes:
@@ -262,46 +280,73 @@ class SparseStream(DelegatingStream):
 
     def _read_stored(self, at: int, count: int) -> bytes:
         inner = self._inner
-        if at != self._inner_pos:
-            if self._seekable:
+        if self._seekable:
+            if at != self._inner_pos or not self._inner_pos_known:
+                assert self._base is not None
+                self._inner_pos_known = False
                 inner.seek(self._base + at)
                 self._inner_pos = at
-            else:
-                # Chunks are in logical order, so a forward-only inner only ever skips
-                # forward: the reader moved past a chunk's start by a seek. Counted as
-                # it goes, so a skip that raises leaves the position true. An inner
-                # already past ``at`` (a skip refused an over-read) cannot go back,
-                # nor can one whose read raised and left it who knows where.
-                if self._inner_pos == _POSITION_UNKNOWN:
-                    raise ValueError(
-                        "forward-only sparse data lost its position: an earlier read "
-                        "of it raised after the inner may have moved"
+        else:
+            # Chunks are in logical order, so a forward-only inner only ever skips
+            # forward: the reader moved past a chunk's start by a seek. An inner
+            # already past ``at`` cannot go back: a skip refused an over-read, or an
+            # interrupt dropped bytes the inner had handed out.
+            if not self._inner_pos_known:
+                self._find_inner_pos()
+            if at < self._inner_pos:
+                raise self._lost(
+                    f"forward-only sparse data is past the requested chunk: "
+                    f"stored offset {at} < position {self._inner_pos}"
+                )
+            if at > self._inner_pos:
+                self._inner_pos_known = False
+                try:
+                    skip_forward(
+                        inner, at - self._inner_pos, on_chunk=self._advance_inner
                     )
-                if at < self._inner_pos:
-                    raise ValueError(
-                        f"forward-only sparse data is past the requested chunk: "
-                        f"stored offset {at} < position {self._inner_pos}"
-                    )
-                skip_forward(inner, at - self._inner_pos, on_chunk=self._advance_inner)
+                except Exception:
+                    # The skip counted each chunk as it went.
+                    self._inner_pos_known = True
+                    raise
+        # A read that raises may have moved the inner all the same: the next stored
+        # read seeks a seekable inner, and asks a forward-only one where it stands.
+        self._inner_pos_known = False
+        data = inner.read(count)
+        self._inner_pos += len(data)
+        self._inner_pos_known = True
         # A full-count inner (ADR 0014): a short read is its end, and the caller gets
         # the bytes before it. An inner that returns nothing at its end, rather than
         # raising its own error, gets this one.
-        try:
-            data = inner.read(count)
-        except BaseException:
-            # A read that raised may have moved the inner all the same: on a seekable
-            # inner the next stored read seeks rather than trust the position. A
-            # forward-only inner has nowhere to go back to, so the next stored read
-            # refuses rather than hand over bytes from wherever it was left.
-            self._inner_pos = _POSITION_UNKNOWN
-            raise
-        self._inner_pos += len(data)
         if not data:
             raise EOFError(
                 f"the stored sparse data ended: none of the {count} bytes read "
                 "from a chunk are there"
             )
         return data
+
+    def _find_inner_pos(self) -> None:
+        """Ask a forward-only inner where it stands, after a move of it that was not
+        counted."""
+        here = None if self._base is None else self._inner_tell()
+        if self._base is None or here is None:
+            raise self._lost(
+                "forward-only sparse data lost its position: an earlier read of it "
+                "raised after the inner may have moved"
+            )
+        self._inner_pos = here - self._base
+        self._inner_pos_known = True
+
+    def _inner_tell(self) -> int | None:
+        """Where the inner stands, or ``None`` if it cannot say."""
+        try:
+            return self._inner.tell()
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def _lost(self, message: str) -> Exception:
+        if self._position_lost is not None:
+            return self._position_lost()
+        return ValueError(message)
 
     def _advance_inner(self, count: int) -> None:
         self._inner_pos += count

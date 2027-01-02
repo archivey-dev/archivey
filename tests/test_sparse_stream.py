@@ -403,15 +403,35 @@ def test_a_seek_counts_from_before_the_kept_bytes() -> None:
 
 
 class _ForwardFailsOnceAt(_FailsOnceAt):
+    """Forward-only, and ``tell()`` counts the bytes it handed out."""
+
     def seekable(self) -> bool:
         return False
 
 
-def test_a_forward_only_seek_into_the_kept_bytes_drops_those_before() -> None:
+class _ForwardFailsOnceWithoutTell(_ForwardFailsOnceAt):
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._reading = True
+        try:
+            return super().read(n)
+        finally:
+            self._reading = False
+
+    def tell(self) -> int:
+        if getattr(self, "_reading", False):
+            return super().tell()
+        raise io.UnsupportedOperation("tell")
+
+
+@pytest.mark.parametrize("inner_tells", [True, False])
+def test_a_forward_only_seek_into_the_kept_bytes_drops_those_before(
+    inner_tells: bool,
+) -> None:
     stored = bytes(range(1, 201))
     expected = stored[:100] + bytes(200) + stored[100:]
+    inner = _ForwardFailsOnceAt if inner_tells else _ForwardFailsOnceWithoutTell
     stream = SparseStream(
-        _ForwardFailsOnceAt(stored, 100, OSError("transient")),
+        inner(stored, 100, OSError("transient")),
         [0, 300],
         [100, 100],
         400,
@@ -423,8 +443,12 @@ def test_a_forward_only_seek_into_the_kept_bytes_drops_those_before() -> None:
     with pytest.raises(io.UnsupportedOperation):
         stream.seek(20)
     assert stream.tell() == 50
-    # The kept bytes come back; past them, the inner's position after its failed
-    # read is unknown, and a forward-only stream refuses.
+    # The kept bytes come back. Past them, an inner that says where it stands is read
+    # on. With one that cannot, the position after its failed read is unknown, and a
+    # forward-only stream refuses.
     assert stream.read(50) == expected[50:100]
+    if inner_tells:
+        assert stream.read() == expected[100:]
+        return
     with pytest.raises(ValueError, match="lost its position"):
         stream.read()
