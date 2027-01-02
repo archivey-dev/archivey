@@ -86,7 +86,7 @@ design weight.
 | --- | --- | --- |
 | `base_reader.py` | `ReadBackend` (the per-format factory and its declarations) and `BaseArchiveReader`, which implements the whole public reader on top of four methods a backend supplies. [Page 4](04-readers-and-members.md) | ~7,200 lines |
 | `extraction.py` | `ExtractionCoordinator`: drives a pass and writes members to disk safely, handling links, collisions, partial failures and staging. [Page 8](08-security.md) | ~6,400 |
-| `format_adapter.py` | Turns a format written against `archivey.formats` into a `BaseArchiveReader`. [Page 5](05-formats-and-plugins.md) | ~4,900 |
+| `format_adapter.py` | Turns a format written against `archivey.formats` into a `BaseArchiveReader`. [Page 5](05-formats-and-plugins.md) | ~4,000 |
 | `detection.py` | `detect_format()`: magic bytes, the self-extractor scan, far and trailer magic, probes, the extension. [Topic page](../topics/detection.md) | ~2,800 |
 
 Grouped by job, the rest:

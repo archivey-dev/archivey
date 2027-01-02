@@ -151,6 +151,10 @@ once, for every such format:
 The adapter also translates exceptions (the reader's `translate_exception`, then the
 handler's), wraps a member stream that cannot seek in a `RespawnStream`, and declares
 the backend flags (`SUPPORTS_STREAMING_NON_SEEKABLE` is true for a sequential format).
+Parts of the work have files of their own: the codec calls of `ReaderContext`
+(`plugin_codecs.py`), archives inside the archive (`plugin_nests.py`), password requests
+(`plugin_passwords.py`), and the wrapper that makes every read of a plugin's stream full
+(`plugin_streams.py`).
 
 `register_entry(registry, entry, provider=)`, in `internal/plugin_registration.py`,
 builds a `ReadBackend` subclass for a format from an entry, as a package's manifest

@@ -57,13 +57,13 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
-from archivey.internal.format_adapter import (
-    MAX_NESTED_DEPTH,
-    _NestedData,
-    _outer_copy,
-)
 from archivey.internal.listing_limits import ListingLimitTracker
 from archivey.internal.nesting import NestAccount, NestDraws
+from archivey.internal.plugin_nests import (
+    MAX_NESTED_DEPTH,
+    NestedData,
+    outer_copy,
+)
 from archivey.internal.plugin_registration import registration_scope
 from archivey.types import CompressionAlgorithm, SourceProgress
 from tests.streams_util import (
@@ -395,7 +395,7 @@ def test_reports_made_while_data_is_read_reach_the_listed_member() -> None:
     """What the inner reader attaches to its member during a read is attached to the
     member the walk yielded, after the reports already there."""
     inner = ArchiveMember(name="x", type=MemberType.FILE, size=1)
-    outer = _outer_copy(inner)
+    outer = outer_copy(inner)
     earlier, later = object(), object()
     object.__setattr__(outer, "_diagnostics", (earlier,))
 
@@ -406,7 +406,7 @@ def test_reports_made_while_data_is_read_reach_the_listed_member() -> None:
             return super().read(n)
 
     collector = DiagnosticCollector()
-    data = _NestedData(Reporting(b"x"), collector, 0, inner, outer)  # type: ignore[arg-type]
+    data = NestedData(Reporting(b"x"), collector, 0, inner, outer)  # type: ignore[arg-type]
     assert data.read() == b"x"
     data.close()
     assert outer._diagnostics == (earlier, later)

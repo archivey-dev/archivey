@@ -1662,7 +1662,7 @@ so 8 levels cannot use 8 times the caps:
   outer source's own bytes, not decoded ones: it charges what its codec decodes, and
   nothing for stored bytes, as a plain `.tar` does (maintainer ruling, 2026-11-22:
   bytes not read do not count). The outer walk does not drain that member data
-  (`_NestedData.on_demand`), so a plain data.tar's stored bytes are read only when a
+  (`plugin_nests.on_demand`), so a plain data.tar's stored bytes are read only when a
   caller reads them. The view holds the bytes the ar header gives, or those of them the
   source has: its length is clamped to the source's size, and nothing is allocated from
   the stated one. When the source ends inside them, `open_nested` raises
@@ -1677,9 +1677,9 @@ so 8 levels cannot use 8 times the caps:
 counts it. These readers draw decoded bytes from the nest's account, and add nothing to
 the nest ratio: their bytes are in the outer reader's number. Code:
 `archivey.internal.nesting`, `ListingLimitTracker._charge_outward`,
-`ListingDecodeCount` (its `parent`), `_PluginAdapter._nested_config`,
+`ListingDecodeCount` (its `parent`), `PluginNests._config`,
 `BaseArchiveReader._trusted_source_size`, `_view_of_taken`,
-`_NestedData.on_demand`.
+`plugin_nests.on_demand`.
 
 ### Reads have no output bound
 

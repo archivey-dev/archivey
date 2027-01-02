@@ -6,7 +6,7 @@ declares themselves, and refuse one over ``max_decoder_memory`` before they allo
 it, so archivey never sees the number. A nest of archives
 (``ReaderContext.open_nested``) needs it: its levels' decoders share
 ``max_decoder_memory``, and an archive inside this stream's output gets the cap less
-what this decoder declared (``_PluginAdapter._nested_config``). A plain xz stream notes
+what this decoder declared (``PluginNests._config``). A plain xz stream notes
 its first block header in ``_XzState``.
 """
 

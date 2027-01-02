@@ -53,9 +53,10 @@ from archivey.internal.bomb_tracker import (
     MemberRatioCheck,
     ReadRatioTally,
 )
-from archivey.internal.format_adapter import _ForwardInput, _full_count
+from archivey.internal.format_adapter import _ForwardInput
 from archivey.internal.measurement import ByteCounter, SeekCounter
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
+from archivey.internal.plugin_streams import full_count
 from archivey.internal.source import PipeView
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.blocks import BlockStream
@@ -2050,7 +2051,7 @@ def test_a_stall_or_the_callers_stop_does_not_wait_behind_a_plugins_bytes(
     byte. ``_stall`` fails when ``_may_wait`` drops ``BlockingIOError``, and
     ``_callback_stop`` when it drops ``from_callers_source``."""
     error = make()
-    stream = _full_count(_Steps(b"abc", error, b"de"))
+    stream = full_count(_Steps(b"abc", error, b"de"))
     with pytest.raises(type(error)) as raised:
         stream.read(10)
     assert raised.value is error

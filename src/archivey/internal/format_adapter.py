@@ -23,8 +23,10 @@ included) becomes a reader in three steps:
    :class:`~archivey.formats.ReaderContext` the adapter builds.
 
 The file holds, in order: the shared adapter base, the indexed adapter,
-and the sequential adapter with the walk helpers it uses. ``codec_adapter`` does the
-same for a :class:`~archivey.formats.CodecHandler`.
+and the sequential adapter with the walk helpers it uses. The base hands the codec calls
+of ``ReaderContext`` to ``plugin_codecs.PluginCodecs``, inner archives to
+``plugin_nests.PluginNests``, and password requests to ``plugin_passwords``.
+``codec_adapter`` does the same for a :class:`~archivey.formats.CodecHandler`.
 """
 
 from __future__ import annotations
@@ -32,7 +34,6 @@ from __future__ import annotations
 import functools
 import inspect
 import io
-import lzma
 import threading
 import weakref
 from collections.abc import (
@@ -44,10 +45,9 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
-from dataclasses import fields, replace
+from dataclasses import replace
 from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, TypeVar, cast
 
-from archivey.config import ArchiveyConfig
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.diagnostics import (
     DiagnosticCode,
@@ -61,7 +61,6 @@ from archivey.exceptions import (
     EncryptionError,
     PluginError,
     TruncatedError,
-    UnsupportedFeatureError,
     exception_detail,
 )
 from archivey.formats import (
@@ -79,48 +78,48 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
-    ReadStream,
     SequentialFormatHandler,
     SequentialReader,
-    WrapperStream,
     _FormatReader,
-    _TakenBytes,
-    _TakenLayer,
     _TakenView,
-    _view_of_taken,
 )
 from archivey.internal.base_reader import (
     BaseArchiveReader,
-    ReadBackend,
 )
 from archivey.internal.bomb_tracker import DecodeRatioGuard, ReadRatioTally
 from archivey.internal.callback_scope import put_note, take_note
 from archivey.internal.caller_stop import CallerStop, as_raised_to_caller, combined
 from archivey.internal.config import (
     KeyDerivationBudget,
-    check_decoder_memory,
     stream_config_from_archivey,
 )
-from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.diagnostic_contexts import SalvageScanContext
-from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.link_target_data import (
     MAX_LINK_TARGET_BYTES,
     link_target_length,
 )
 from archivey.internal.member_reports import locked_link_target_report
 from archivey.internal.naming import emit_member_name_normalized, normalize_member_name
-from archivey.internal.nesting import MAX_NESTED_DEPTH
-from archivey.internal.open_names import is_plugin_name
 from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
 from archivey.internal.password import unverified_data_error
+from archivey.internal.plugin_codecs import PluginCodecs
 from archivey.internal.plugin_errors import name_plugin_error
+from archivey.internal.plugin_nests import (
+    LISTING,
+    REWALK,
+    HeldInnerData,
+    NestedData,
+    OpenNest,
+    PluginNests,
+    on_demand,
+)
 from archivey.internal.plugin_passwords import (
     PluginPasswordBug,
     SavedWinner,
     resolve_request,
 )
+from archivey.internal.plugin_streams import FailedChecks, full_count
 from archivey.internal.reader_state import refuse_reentered_read
 from archivey.internal.registry import get_registry
 from archivey.internal.remote import MAX_PENDING_HINTS
@@ -128,7 +127,6 @@ from archivey.internal.resource_usage import handler_name
 from archivey.internal.salvage import (
     ARCHIVE_LAYER,
     QuietSalvageState,
-    SalvageRequest,
     SalvageState,
     WalkSalvage,
     emit_salvage_unavailable,
@@ -146,30 +144,20 @@ from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.callers_source import (
-    from_callers_source,
     from_source_callback,
     from_source_read,
 )
 from archivey.internal.streams.checked_spans import find_checked_spans
 from archivey.internal.streams.codecs import (
-    Codec,
-    CodecId,
-    CodecParams,
-    codec_for_stream_format,
-    decode_lzma_filter_properties,
     open_codec_stream,
     single_file_codec,
 )
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
-from archivey.internal.streams.helper_streams import PrefixedStream
 from archivey.internal.streams.kept_errors import KeptError, is_failed_check
 from archivey.internal.streams.read_hints import mark_read_span, read_span_hint
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools import (
-    CloseAlsoStream,
-    DelegatingStream,
-    FullCountStream,
     HandleLock,
     LockedStream,
     OneReadEachStream,
@@ -182,7 +170,6 @@ from archivey.internal.streams.streamtools import (
     is_seekable,
     read_arrived,
     read_exact,
-    source_byte_size,
 )
 from archivey.internal.streams.streamtools.binaryio import (
     ReadableStream,
@@ -203,7 +190,6 @@ from archivey.types import (
     ArchiveInfo,
     ArchiveInfoExtra,
     ArchiveMember,
-    CompressionAlgorithm,
     HashAlgorithm,
     MemberStreams,
     MemberType,
@@ -220,51 +206,6 @@ def _bounded(stream: object, size: int | None) -> bool:
         return False
     length = stream.size
     return length is not None and length <= size
-
-
-_STDLIB_IO_MODULES = frozenset({"io", "_io", "_pyio"})
-
-
-# Cached by type: the ABC ``issubclass`` and the module-name check otherwise run on
-# every member open (about 190-250 ns, against 70 cached). A process meets few stream
-# types; past 64 the oldest is evicted and costs the plain check again.
-@functools.lru_cache(maxsize=64)
-def _type_reads_full(cls: type) -> bool:
-    # A buffered stream from the ``io`` module itself only: a plugin's own
-    # ``BufferedIOBase`` subclass inherits no promise about the ``read`` it wrote.
-    module = cls.__module__
-    # Two of archivey's own do not read full: a ``ReadStream`` is a base for a plugin's
-    # raw stream (a ``WrapperStream`` used as it is reads what its inner one does), and
-    # a ``prefixed_stream()`` hands on one read of its source at a time.
-    if issubclass(cls, (ReadStream, PrefixedStream)):
-        return False
-    return module.startswith("archivey.") or (
-        module in _STDLIB_IO_MODULES and issubclass(cls, io.BufferedIOBase)
-    )
-
-
-def _reads_full(stream: object) -> bool:
-    """Whether ``stream.read(n)`` returns ``n`` bytes unless it ends, so a plugin's
-    member stream needs no :class:`FullCountStream` in front of it.
-
-    A buffered stream of the ``io`` module does (``io.BufferedReader``,
-    ``io.BytesIO``); a plugin's own ``io.BufferedIOBase`` subclass is checked like any
-    other stream. So does every stream archivey made, a
-    ``ReaderSource.view()`` or a ``ReaderContext.decompress()`` result: the stream layer
-    keeps that rule, and a short read from one is its end. Anything else may be an
-    ``io.RawIOBase`` that stops a read early (at a block boundary, say), and the
-    wrapper's cost when it does not is one call per read and no copy.
-    """
-    return _type_reads_full(type(stream))
-
-
-# Methods that a package decodes, by name: they have no constant.
-_LZ4 = CompressionAlgorithm("lz4")
-_LZO = CompressionAlgorithm("lzo")
-
-# The walk steps ``ReaderContext.hold()`` tells apart (``_PluginAdapter._walk_step``).
-_LISTING = "listing"
-_REWALK = "rewalk"
 
 
 class _PluginAdapter(BaseArchiveReader):
@@ -297,31 +238,6 @@ class _PluginAdapter(BaseArchiveReader):
         self._usage.note_backend(
             "reader", handler_name(plugin), request.format.display_name
         )
-        # Iterators ReaderContext.open_nested() returned, closed with the archive at the
-        # latest.
-        self._nested_iterators: weakref.WeakSet[Iterator[MemberSpan]] = (
-            weakref.WeakSet()
-        )
-        # The ``take()`` streams that archivey reads for the plugin: one an inner
-        # reader was given as it is (a pipe, where no view of the bytes can be had),
-        # and one given to ``ReaderContext.decompress``, whose decoder reads it. The
-        # plugin cannot end one of these itself (``_take_span_checked``).
-        self._takes_given_inward: weakref.WeakSet[_TakenBytes] = weakref.WeakSet()
-        # An indexed reader's inner archives (``_RECORDS_NESTS``): the members the
-        # listing took from one, by member id, with the inner archive and the
-        # member's place in it, so ``open_member`` reaches it again
-        # (``_reopen_nested``). Until the listing names a member, its entry waits in
-        # ``_nest_spans``, by the id() of the member object the span carried.
-        self._nest_members: dict[int, tuple[_Nest, int]] = {}
-        self._nest_spans: dict[int, tuple[ArchiveMember, _Nest, int]] = {}
-        # While the plugin's ``open_member`` runs for a member listed from an inner
-        # archive: that archive, the member's place in it, and the member.
-        self._reopening: tuple[_Nest, int, ArchiveMember] | None = None
-        # The inner archive a reopen read last, parked once its member's data was
-        # closed, so the next member of the same inner archive further on carries
-        # on from it instead of reading the inner archive again from its start.
-        self._idle_nest: _NestWalk | None = None
-        self._idle_nest_lock = threading.Lock()
         # The plugin may hold a handle of its own (a library over ``source.path``), so
         # under CONCURRENT every call into it, and every read of a stream it returned,
         # takes one lock (``_handle_guard``). The exception is ``translate_exception``,
@@ -347,11 +263,25 @@ class _PluginAdapter(BaseArchiveReader):
             ),
             refuse_input_after_end=True,
         )
+        self._codecs = PluginCodecs(
+            config=self._config,
+            decoder_config=self._decoder_config,
+            usage=self._usage,
+            collector=self._diagnostics_collector,
+            format=self._format,
+            archive_name=self._archive_name,
+            plugin_error=self._plugin_error,
+        )
+        self._nests = PluginNests(
+            self,
+            records=self._RECORDS_NESTS,
+            takes_given_inward=self._codecs.takes_given_inward,
+        )
         # The walk position of the member being listed: the id registration will
         # stamp on it, for a report made before it is yielded.
         self._walk_index = 0
         # Which walk is taking a step, for ``ReaderContext.hold()`` (``_hold``):
-        # ``_LISTING`` charges the listing, ``_REWALK`` (a walk started over to reach
+        # ``LISTING`` charges the listing, ``REWALK`` (a walk started over to reach
         # member data) charges nothing, and ``None`` (no step) is a plugin bug.
         self._walk_step: str | None = None
         # Reports on a member being listed, held until it is yielded and named
@@ -382,18 +312,18 @@ class _PluginAdapter(BaseArchiveReader):
             encoding=self._config.fallback_encoding if uses_encoding else None,
             archive_name=self._archive_name,
             config=self._config,
-            decompress=self._decompress,
+            decompress=self._codecs.decompress,
             report=self._report,
             link_target_unavailable=self._link_target_unavailable,
             hold=self._hold,
             charge_metadata=self._charge_metadata,
-            open_nested=self._open_nested,
+            open_nested=self._nests.open,
             usage=self._usage,
             charge_key_derivation=self._charge_key_derivation,
         )
         context._nest = self._nest
-        context._decompress_block = self._decompress_block
-        context._check_codec_library = self._check_codec_library
+        context._decompress_block = self._codecs.decompress_block
+        context._check_codec_library = self._codecs.check_library
         if self._decompressed_counter is not None:
             context._count_decoded = self._decompressed_counter.add
         context._spanning_check = self._new_spanning_check
@@ -503,7 +433,7 @@ class _PluginAdapter(BaseArchiveReader):
         while the lock is let go, another thread's step may set and clear them (a
         data walk's ``_walk_step``)."""
         lock = self._handle_lock
-        saved = (self._walk_step, self._reopening)
+        saved = (self._walk_step, self._nests.reopening)
         try:
             if lock is None:
                 yield
@@ -514,7 +444,7 @@ class _PluginAdapter(BaseArchiveReader):
             finally:
                 lock.acquire()
         finally:
-            self._walk_step, self._reopening = saved
+            self._walk_step, self._nests.reopening = saved
 
     def _resolve(
         self,
@@ -635,231 +565,6 @@ class _PluginAdapter(BaseArchiveReader):
             f"{type(reader).__name__}, not {noun}"
         )
 
-    def _refuse_codec_off_by_policy(self, method: object) -> None:
-        """Refuse a codec ``config.formats`` turns off, before its code runs."""
-        if not isinstance(method, (StreamFormat, CompressionAlgorithm)):
-            return
-        refusal = self._config.formats._codec_refusal(method)
-        if refusal is not None:
-            raise UnsupportedFeatureError(
-                refusal, source_format=self._format, archive_name=self._archive_name
-            )
-
-    def _decompress(
-        self,
-        data: BinaryIO,
-        method: CompressionAlgorithm | StreamFormat,
-        size: int | None,
-        properties: bytes | None,
-        one_stream: bool = False,
-        *,
-        block: bool = False,
-    ) -> BinaryIO:
-        """``ReaderContext.decompress``: ``data`` through archivey's codec layer.
-
-        ``one_stream`` keeps the member decoder config's ``refuse_input_after_end``
-        for a stream format too, and bzip2 and LZMA Alone end at their first stream.
-        ``block`` is :meth:`_decompress_block`'s: ``LZ4`` is then one raw block."""
-        taken = data if isinstance(data, _TakenBytes) else None
-        # Full-count here, where a plugin's stream enters the codec layer: STORED hands
-        # it straight through, and no codec below would refuse an over-read for it.
-        data = _full_count(data)
-        whole_file = not one_stream
-        call = "decompress_block" if block else "decompress"
-        self._refuse_codec_off_by_policy(method)
-        is_stream = isinstance(method, StreamFormat)
-        if one_stream and is_stream and method not in _ONE_STREAM_FORMATS:
-            raise UnsupportedFeatureError(
-                f"ReaderContext.{call}(one_stream=True) does not decode "
-                f"{method.name}: its decoder cannot refuse bytes after its end",
-                source_format=self._format,
-                archive_name=self._archive_name,
-            )
-        codec: CodecId | None
-        if is_stream:
-            try:
-                codec = codec_for_stream_format(method)
-            except KeyError:
-                codec = None
-        elif block and method == _LZ4:
-            codec = Codec.LZ4_BLOCK
-        else:
-            codec = _PLUGIN_CODECS.get(method)
-        if codec is None:
-            raise UnsupportedFeatureError(
-                f"ReaderContext.{call}() does not decode {method.name}",
-                source_format=self._format,
-                archive_name=self._archive_name,
-            )
-        params = self._codec_params(
-            codec, method, size, properties, is_stream=is_stream and whole_file
-        )
-        # Per call, as ZIP fills them per member (``_member_decoder_config``): the
-        # output size, and the input size while ``data`` is at its start. The
-        # accelerators choose by them, and rapidgzip's length check needs the first.
-        changes: dict[str, Any] = {"expected_decompressed_size": size}
-        if is_stream and whole_file:
-            # A whole stream reads as a file of its format does: bytes after its end
-            # are reported (``ARCHIVE_TRAILING_DATA``), not refused. Most stream
-            # codecs have no refusal; the report is what they all share.
-            changes["refuse_input_after_end"] = False
-            changes["report_trailing_data"] = True
-        if not is_seekable(data) or data.tell() == 0:
-            input_size = source_byte_size(data)
-            if input_size is not None:
-                changes["compressed_input_size"] = input_size
-        decoded = open_codec_stream(
-            codec,
-            data,
-            config=copy_with(self._decoder_config, **changes),
-            params=params,
-            collector=self._diagnostics_collector,
-        )
-        if taken is not None:
-            # The decoder reads the take from here on, and how far is not the
-            # plugin's to say (``_take_span_checked``). Only now: a refusal above
-            # opened no decoder, and the take is still the plugin's to finish.
-            self._takes_given_inward.add(taken)
-        # A decoder over a view reads the view's span.
-        hint = read_span_hint(data)
-        if hint is not None:
-            mark_read_span(decoded, hint)
-        return decoded
-
-    def _check_codec_library(self, method: CompressionAlgorithm) -> None:
-        """``ReaderContext.check_compression_allowed`` past the policy:
-        ``PackageNotInstalledError`` when the library ``method`` decodes with is
-        missing or the policy turns it off, as the decode itself would raise it.
-
-        For ``LZ4`` it asks for ``lz4.block`` only, what a raw block needs (SquashFS
-        asks at open, then decodes blocks); a frame decode also needs ``lz4.frame``,
-        which ``decompress()`` itself asks for."""
-        codec: CodecId | None
-        if method == _LZ4:
-            codec = Codec.LZ4_BLOCK
-        else:
-            codec = _PLUGIN_CODECS.get(method)
-        if codec is None:
-            return
-        from archivey.internal.streams.codecs.registry import stream_codec
-
-        try:
-            sc = stream_codec(codec)
-        except KeyError:
-            return
-        excluded = self._config.formats._libraries_off
-        if not sc.available(excluded):
-            error = sc._missing(f"{method.name} data", excluded=excluded)
-            error.archive_name = self._archive_name
-            raise error
-
-    def _decompress_block(
-        self,
-        data: bytes,
-        method: CompressionAlgorithm | StreamFormat,
-        size: int,
-        one_stream: bool,
-    ) -> bytes:
-        """``ReaderContext.decompress_block``: one block, held whole, decoded to at
-        most ``size`` bytes (its ``max_size``)."""
-        if method in (CompressionAlgorithm.LZMA, CompressionAlgorithm.LZMA2):
-            # Raw LZMA needs properties the call cannot carry.
-            raise self._plugin_error(
-                f"decompress_block() does not take {method.name}, whose data needs "
-                "properties; use decompress()"
-            )
-        # The block is held whole: up to ``size`` decoded bytes in memory, whatever
-        # the method, so ``size`` is refused above max_decoder_memory before the decode.
-        check_decoder_memory(
-            size,
-            limits=self._decoder_config.decoder_limits,
-            what="the decoded block size",
-            usage=self._usage,
-        )
-        # Only raw LZO1X and a raw LZ4 block take the size, as the most they decode
-        # to; another method's ``size`` is an exact length (raw LZMA1 ends there).
-        sized = method in (_LZO, _LZ4)
-        with self._decompress(
-            io.BytesIO(data),
-            method,
-            size if sized else None,
-            None,
-            one_stream,
-            block=True,
-        ) as decoded:
-            try:
-                out = decoded.read(size + 1)
-                # A codec reports a cut stream or a bad check value on the read after
-                # its data ends, so read on until it ends.
-                while len(out) <= size and (more := decoded.read(size + 1 - len(out))):
-                    out += more
-            except TruncatedError as exc:
-                # The block was handed over whole: a stream that stops early means a
-                # damaged block, not a cut-off one.
-                raise CorruptionError(str(exc)) from None
-        if len(out) > size:
-            raise CorruptionError(f"a block decodes to more than {size} bytes")
-        return out
-
-    def _codec_params(
-        self,
-        codec: CodecId,
-        method: CompressionAlgorithm | StreamFormat,
-        size: int | None,
-        properties: bytes | None,
-        *,
-        is_stream: bool,
-    ) -> CodecParams:
-        """The codec parameters for one ``decompress`` call: what ``codec`` needs
-        beyond the bytes, read from the call's ``size`` and ``properties``.
-        ``is_stream`` says ``method`` is a stream format read as a whole file
-        (``decompress``), not a member's method or a stream format read with
-        ``one_stream``."""
-        # A bzip2 member is one stream, as in ZIP and 7z: a further stream after its
-        # end is refused. So is LZMA Alone, which has no further streams of its own,
-        # read with ``one_stream`` (a XAR member). Zstd and LZ4 data
-        # may be several frames, read together (RFC 8878, the LZ4 frame format), and xz
-        # several streams with their padding, as a ZIP xz member may. A stream format
-        # read as a file (``decompress``) is read as a file of that format is, so a
-        # ``.bz2`` stream may hold several, as bzip2 itself decodes them.
-        params = CodecParams(
-            single_stream=not is_stream and codec in (Codec.BZIP2, Codec.LZMA_ALONE)
-        )
-        if isinstance(method, StreamFormat) and is_plugin_name(method):
-            # A registered codec parses its own properties (``CodecCall``).
-            params = CodecParams(unpack_size=size, properties=properties)
-        if codec is Codec.LZMA or codec is Codec.LZMA2:
-            want = 5 if codec is Codec.LZMA else 1
-            if properties is None or len(properties) != want:
-                raise CorruptionError(
-                    f"{method.name} needs {want} bytes of properties, got "
-                    f"{'none' if properties is None else len(properties)}",
-                    source_format=self._format,
-                    archive_name=self._archive_name,
-                )
-            what = f"{self._format.display_name} {method.name} member"
-            filter_id = lzma.FILTER_LZMA1 if codec is Codec.LZMA else lzma.FILTER_LZMA2
-            # Its own params, with no ``single_stream``: raw LZMA needs none.
-            params = CodecParams(
-                filters=[
-                    decode_lzma_filter_properties(filter_id, properties, what=what)
-                ],
-                # Raw LZMA1 may have no end marker: it stops at the stored size.
-                unpack_size=size if codec is Codec.LZMA else None,
-            )
-        if codec is Codec.LZO:
-            if size is None:
-                raise UnsupportedFeatureError(
-                    "ReaderContext.decompress() needs size= for LZO: raw LZO1X does "
-                    "not store its decoded length",
-                    source_format=self._format,
-                    archive_name=self._archive_name,
-                )
-            params = CodecParams(unpack_size=size)
-        if codec is Codec.LZ4_BLOCK:
-            params = CodecParams(unpack_size=size)
-        return params
-
     def _member_id(self, member: ArchiveMember | None) -> int | None:
         """The id a report on ``member`` carries: its registered id once listed,
         else the walk position it is about to be listed at."""
@@ -885,15 +590,13 @@ class _PluginAdapter(BaseArchiveReader):
             _validate_code_context(code, details)
         except ValueError as exc:
             raise self._plugin_error(f"ReaderContext.report(): {exc}") from None
-        if self._walk_step == _REWALK and getattr(
-            self._reader, "data_on_demand", False
-        ):
+        if self._walk_step == REWALK and getattr(self._reader, "data_on_demand", False):
             # A walk that lists from a header (``SequentialReader.data_on_demand``)
             # reports, started over, only what the listing walk reported already.
             return
         if member is None:
             self._send_report(code, message, details, None, None)
-        elif self._walk_step == _REWALK:
+        elif self._walk_step == REWALK:
             # A walk started over yields fresh members under their stored names:
             # report on the one the listing named.
             name = normalize_member_name(
@@ -916,7 +619,7 @@ class _PluginAdapter(BaseArchiveReader):
         """Hold ``send`` until ``member`` is yielded, if the listing has not yielded
         it yet: until then it is not named as callers see it. ``send`` takes the
         member's id, ``None`` for a member never yielded."""
-        if member._member_id is not None or self._walk_step != _LISTING:
+        if member._member_id is not None or self._walk_step != LISTING:
             return False
         self._held_reports.setdefault(id(member), []).append(send)
         return True
@@ -1065,13 +768,13 @@ class _PluginAdapter(BaseArchiveReader):
     def _walk_next(
         self,
         steps: Iterator[object],
-        step: str = _LISTING,
+        step: str = LISTING,
         *,
         allow_provider: bool = True,
         winners: dict[tuple[object, ...], SavedWinner] | None = None,
     ) -> object:
         """The next step of a walk, or ``_END`` once it ends: the listing's, during
-        which a ``hold()`` is charged, or with ``step=_REWALK`` a data walk's, during
+        which a ``hold()`` is charged, or with ``step=REWALK`` a data walk's, during
         which it is not.
 
         A ``NeedsPassword`` the walk yields is resolved here and its winner sent back
@@ -1133,7 +836,7 @@ class _PluginAdapter(BaseArchiveReader):
                 "ReaderContext.hold() counts a member only while walk() or "
                 "iter_members() is listing it"
             )
-        if step == _REWALK:
+        if step == REWALK:
             return
         if not isinstance(member, ArchiveMember):
             raise self._plugin_error(
@@ -1158,7 +861,7 @@ class _PluginAdapter(BaseArchiveReader):
                 "ReaderContext.charge_metadata() counts bytes only while walk() or "
                 "iter_members() is listing"
             )
-        if step == _REWALK:
+        if step == REWALK:
             return
         if not isinstance(nbytes, int) or isinstance(nbytes, bool) or nbytes < 0:
             raise self._plugin_error(
@@ -1167,324 +870,8 @@ class _PluginAdapter(BaseArchiveReader):
             )
         self._listing_tracker.charge_walk(nbytes, what)
 
-    # Whether the listing keeps where each member from an inner archive came from, so
-    # ``open_member`` can read it again (an indexed reader; a sequential one reaches
-    # inner data by walking again).
+    # ``PluginNests``'s ``records``.
     _RECORDS_NESTS: ClassVar[bool] = False
-
-    def _open_nested(self, data: BinaryIO, fmt: ArchiveFormat) -> Iterator[MemberSpan]:
-        """``ReaderContext.open_nested()``: archivey's reader for ``fmt`` over
-        ``data``, working for this reader."""
-        reopen = self._reopening if self._walk_step is None else None
-        if self._walk_step is None and reopen is None:
-            raise self._plugin_error(
-                "ReaderContext.open_nested() reads an inner archive only while walk() "
-                "or iter_members() is listing, or while open_member() opens a member "
-                "listed from an inner archive"
-            )
-        if not isinstance(fmt, ArchiveFormat):
-            raise self._plugin_error(
-                f"ReaderContext.open_nested() takes an ArchiveFormat, not "
-                f"{type(fmt).__name__}"
-            )
-        registry = get_registry()
-        policy = self._config.formats
-        refusal = policy._nested_refusal(fmt)
-        if refusal is not None:
-            raise UnsupportedFeatureError(refusal, source_format=fmt)
-        backend_cls = registry.reader_for_format(
-            fmt,
-            replacement=policy._replacement_for(fmt),
-            excluded=policy._libraries_off,
-            chosen_codec=policy._codec_for(fmt.stream),
-        )
-        if not (
-            backend_cls.SUPPORTS_STREAMING_NON_SEEKABLE
-            and backend_cls.PIPE_MEMBERS_COMPLETE
-        ):
-            raise UnsupportedFeatureError(
-                f"{fmt.display_name} cannot be read inside another archive: it needs "
-                "a seekable source",
-                source_format=fmt,
-            )
-        if self._nest_level >= MAX_NESTED_DEPTH:
-            raise UnsupportedFeatureError(
-                f"{fmt.display_name} archive nested more than {MAX_NESTED_DEPTH} "
-                "archives deep",
-                source_format=fmt,
-            )
-        if reopen is not None:
-            nest, place, listed = reopen
-            return self._reopen_nested(backend_cls, data, fmt, nest, place, listed)
-        nest = (
-            _Nest(self._walk_index)
-            if self._RECORDS_NESTS and self._walk_step == _LISTING
-            else None
-        )
-        # A walk started over to reach member data builds the inner reader again:
-        # it salvages as the listing's did, and repeats none of its salvage records.
-        # So does every walk of a reader that is itself built again: its own listing
-        # walk reads what the first such reader's listing reported.
-        spans = self._nested_spans(
-            backend_cls,
-            data,
-            fmt,
-            first=self._walk_index,
-            nest=nest,
-            repeat=self._salvage_mode.repeat or self._walk_step != _LISTING,
-        )
-        self._nested_iterators.add(spans)
-        return spans
-
-    def _reopen_nested(
-        self,
-        backend_cls: type[ReadBackend],
-        data: BinaryIO,
-        fmt: ArchiveFormat,
-        nest: _Nest,
-        place: int,
-        listed: ArchiveMember,
-    ) -> Iterator[MemberSpan]:
-        """``open_nested()`` from ``open_member()``: the one span of ``listed``, the
-        member at ``place`` in the inner archive ``nest``, read again.
-
-        The inner reader reads its archive forward to the member, as the listing did,
-        and what it reports on the way is dropped: the listing delivered it. A parked
-        walk of the same inner archive that is not past the member carries on instead,
-        so a pass over the members in order reads each inner archive once."""
-        with self._idle_nest_lock:
-            walk, self._idle_nest = self._idle_nest, None
-        if walk is not None and (walk.nest is not nest or walk.next_index > place):
-            walk.close()
-            walk = None
-        if walk is None:
-            # The walk owns ``data`` now, as the branch below does by closing it:
-            # ``open_member`` cannot close what the walk still reads.
-            spans = _closing_data(
-                self._nested_spans(
-                    backend_cls, data, fmt, first=nest.first, muted=True, repeat=True
-                ),
-                data,
-            )
-            self._nested_iterators.add(spans)
-            walk = _NestWalk(nest, spans)
-        else:
-            # The parked walk reads the inner archive already.
-            data.close()
-        try:
-            while True:
-                span = next(walk.spans, None)
-                if span is None:
-                    raise CorruptionError(
-                        f"reading the {fmt.display_name} archive again ended before "
-                        f"{quoted(listed.name)}"
-                    )
-                index = walk.next_index
-                walk.next_index += 1
-                if index == place:
-                    break
-                if span.data is not None:
-                    # Read past as the listing read past it: nothing to report again.
-                    with self._diagnostics_collector.muted():
-                        span.data.close()
-        except BaseException:
-            walk.close()
-            raise
-        found = span.data
-        if found is None:
-            self._park_nest_walk(walk)
-            return iter((span._replace(data=io.BytesIO(b"")),))
-        if isinstance(found, _NestedData):
-            # What the inner reader attaches while the data is read reaches the
-            # member the caller holds.
-            found.attach_to(listed)
-        # Once closed, the inner archive's walk is free for the next member.
-        stream = CloseAlsoStream(
-            cast(BinaryIO, found), functools.partial(self._park_nest_walk, walk)
-        )
-        return iter((span._replace(data=stream),))
-
-    def _park_nest_walk(self, walk: _NestWalk) -> None:
-        """Keep ``walk`` for the next reopen, now that its member's data is closed."""
-        with self._idle_nest_lock:
-            if self._idle_nest is None and self._reader_open:
-                self._idle_nest = walk
-                return
-        walk.close()
-
-    def _nested_spans(
-        self,
-        backend_cls: type[ReadBackend],
-        data: BinaryIO,
-        fmt: ArchiveFormat,
-        *,
-        first: int,
-        nest: _Nest | None = None,
-        muted: bool = False,
-        repeat: bool = False,
-    ) -> Iterator[MemberSpan]:
-        """The spans of the inner archive ``data``: its members, numbered from
-        ``first`` in what it reports, and their decoded data.
-
-        With ``nest``, each span's member is noted as that inner archive's, for the
-        listing to record (``_walk_records``). ``muted`` drops what the inner reader
-        reports while it reads its headers, for a reopen (``_reopen_nested``).
-        ``repeat`` builds the inner reader as one that reads again what the listing's
-        inner reader reported: it salvages as that one did and records none of the
-        salvage codes (``SalvageRequest.repeat``)."""
-        # A ``take()`` stream over a seekable source becomes a view of it
-        # (``_view_of_taken``): the inner reader reads it with random access. The
-        # reader does not own its source, so the view is closed here, however the
-        # read ends.
-        data = _view_of_taken(data)
-        if isinstance(data, _TakenBytes):
-            self._takes_given_inward.add(data)
-        try:
-            yield from self._spans_of_inner(
-                backend_cls,
-                data,
-                fmt,
-                first=first,
-                nest=nest,
-                muted=muted,
-                repeat=repeat,
-            )
-            if isinstance(data, _TakenView):
-                data.check_whole()
-        finally:
-            if isinstance(data, _TakenView):
-                data.close()
-
-    def _spans_of_inner(
-        self,
-        backend_cls: type[ReadBackend],
-        data: BinaryIO,
-        fmt: ArchiveFormat,
-        *,
-        first: int,
-        nest: _Nest | None,
-        muted: bool,
-        repeat: bool,
-    ) -> Iterator[MemberSpan]:
-        """:meth:`_nested_spans`, once ``data`` is the stream the inner reader
-        reads."""
-        collector = self._diagnostics_collector
-        quiet = collector.muted if muted else nullcontext
-        # The decoder that gives ``data`` may not have read its header yet (an xz,
-        # zstd or LZMA Alone member from ``ReaderContext.decompress``): the first
-        # byte makes it declare its working set, so the inner cap counts it.
-        seekable = isinstance(data, _TakenView)
-        with collector.member_ids_from(first), quiet():
-            head = data.read(1) or b""
-            if seekable:
-                data.seek(0)
-        config = self._nested_config()
-        # An inner archive salvages when this one was asked to, whether or not this
-        # format has a salvage search of its own. The inner reader is built with
-        # streaming=True because its source is the member's data, which reads forward
-        # only, except over a view of a seekable source, which it reads with random
-        # access. Its reads there are the outer reader's bytes, which only a decode
-        # draws from the budgets: the inner reader's codec stages charge this listing,
-        # and its decoders share max_decoder_memory, as over a forward stream. One
-        # search (``search_forward``) reads forward, so it can run there; whether the
-        # walk can go back after it, into the data of a member the search found but
-        # could not confirm, is the format's call, and a format that cannot records
-        # SALVAGE_UNAVAILABLE (reason "forward_only_reader"). A caller's open_archive
-        # refuses ``streaming=True`` under salvage, ``parent=`` or not.
-        with (
-            collector.member_ids_from(first),
-            quiet(),
-        ):
-            source = ArchiveSource.for_stream(
-                cast(BinaryIO, PrefixedStream(head, data))
-                if head and not seekable
-                else data,
-                # The view's length is a fact: the bytes the outer source holds.
-                length=data.size if isinstance(data, _TakenView) else None,
-            )
-            # What reads it is the outer reader's own code: its errors are about the
-            # data.
-            source.reads_archiveys_own()
-            reader = backend_cls().open_read(
-                OpenRequest(
-                    source=source,
-                    format=fmt,
-                    streaming=not seekable,
-                    config=config,
-                    archive_name=self._archive_name,
-                    collector=collector,
-                    outer=self,
-                    salvage=SalvageRequest(
-                        requested=self._salvage_mode.requested,
-                        supported=backend_cls.SUPPORTS_SALVAGE,
-                        repeat=repeat,
-                    ),
-                )
-            )
-        # The inner archive's reader and packages are listed in the outer reader's
-        # ``backends_used``, which is the only one the caller holds.
-        reader._usage.report_backends_to(self._usage)
-        random_access = (
-            _OpenNest(reader, data, collector, first)
-            if isinstance(data, _TakenView)
-            else None
-        )
-        try:
-            pairs = iter(reader.stream_members())
-            place = 0
-            while True:
-                with collector.member_ids_from(first), quiet():
-                    pair = next(pairs, None)
-                if pair is None:
-                    return
-                member, stream = pair
-                outer = _outer_copy(member)
-                if nest is not None:
-                    self._nest_spans[id(outer)] = (outer, nest, place)
-                place += 1
-                yield MemberSpan(
-                    outer,
-                    data=None
-                    if stream is None
-                    else _NestedData(
-                        cast(BinaryIO, stream),
-                        collector,
-                        first,
-                        member,
-                        outer,
-                        nest=random_access,
-                    ),
-                )
-        finally:
-            with collector.member_ids_from(first), quiet():
-                reader.close()
-
-    def _nested_config(self) -> ArchiveyConfig:
-        """The configuration of a reader inside this one: this one's, with
-        ``max_decoder_memory`` less the largest working set a decoder of this archive
-        has declared so far (``_nested_spans`` reads the inner archive's first byte
-        first, so the decoder that gives it has declared too).
-
-        The decoders of a nest's levels run at once: an inner archive's bytes come
-        out of the outer archive's decoder while the inner one decodes them. So the
-        levels share one ``max_decoder_memory`` (maintainer ruling, 2026-11-08:
-        "charge across the nesting"), and each level counts as one decoder holding
-        the largest working set it declared before the inner reader was built. That
-        counts a decoder that has ended too, which can only refuse more, never less.
-        Within one level the cap stays one decoder's, as it is for an archive that
-        is not nested. The inner reader's codecs, those that hand the cap to their
-        library (xz, LZMA Alone, zstd) too, see what is left.
-        """
-        config = self._config
-        limits = config.decoder_limits
-        cap = limits.max_decoder_memory
-        held = self._usage.snapshot().decoder_memory
-        if cap is None or not held:
-            return config
-        return replace(
-            config,
-            decoder_limits=replace(limits, max_decoder_memory=max(cap - held, 0)),
-        )
 
     def _link_target_unavailable(
         self,
@@ -1695,10 +1082,7 @@ class _PluginAdapter(BaseArchiveReader):
     @override
     def _close_archive(self) -> None:
         try:
-            with self._idle_nest_lock:
-                self._idle_nest = None
-            for spans in list(self._nested_iterators):
-                cast(Generator[MemberSpan, None, None], spans).close()
+            self._nests.close()
             with self._translated_errors(), self._handle_guard():
                 self._reader.close()
         finally:
@@ -1886,7 +1270,7 @@ class IndexedReaderAdapter(_PluginAdapter):
         tracker.release_held()
         with boundary, guard:
             # A plain function (not a generator) lists, and may hold, in this call.
-            self._walk_step = _LISTING
+            self._walk_step = LISTING
             try:
                 records = self._plugin_iter(
                     self._indexed.iter_members(), "iter_members"
@@ -1899,8 +1283,7 @@ class IndexedReaderAdapter(_PluginAdapter):
             self._close_steps(records, guard)
             raise
         finally:
-            # A span the plugin took from an inner archive and never yielded.
-            self._nest_spans.clear()
+            self._nests.forget_unlisted()
 
     def _walk_records(
         self,
@@ -1911,6 +1294,7 @@ class IndexedReaderAdapter(_PluginAdapter):
         """The members of the plugin's ``iter_members()`` steps, typed and named."""
         index = 0
         tracker = self._listing_tracker
+        nests = self._nests
         while True:
             self._walk_index = index
             with boundary, guard:
@@ -1939,10 +1323,7 @@ class IndexedReaderAdapter(_PluginAdapter):
             # A held member is counted as listed from here on, not twice.
             tracker.release_member(member)
             member._raw = record.locator
-            if self._nest_spans:
-                taken = self._nest_spans.pop(id(member), None)
-                if taken is not None and taken[0] is member:
-                    self._nest_members[index] = (taken[1], taken[2])
+            nests.note_listed(member, index)
             self._name_member(member, index)
             index += 1
             yield member
@@ -1953,7 +1334,7 @@ class IndexedReaderAdapter(_PluginAdapter):
         *,
         allow_provider: bool = True,
         winners: dict[tuple[object, ...], SavedWinner] | None = None,
-        checks: _FailedChecks | None = None,
+        checks: FailedChecks | None = None,
     ) -> tuple[MemberData, BinaryIO]:
         """Call the plugin's ``open_member``: its data, and its stream as archivey reads
         it, full-count and under the handle lock.
@@ -1964,19 +1345,15 @@ class IndexedReaderAdapter(_PluginAdapter):
         the winner in ``winners`` (the first open's) is tried, and the provider is
         not asked."""
         member_id = member._member_id
-        nest = (
-            self._nest_members.get(member_id)
-            if self._nest_members and member_id is not None
-            else None
-        )
-        reopening = None if nest is None else (*nest, member)
+        nests = self._nests
+        reopening = nests.place_of(member)
 
         def run(fn: Callable[[], _T]) -> _T:
-            self._reopening = reopening
+            nests.reopening = reopening
             try:
                 return fn()
             finally:
-                self._reopening = None
+                nests.reopening = None
 
         with self._translated_errors(member.name), self._handle_guard():
             data: object = run(lambda: self._indexed.open_member(member, member._raw))
@@ -2003,7 +1380,7 @@ class IndexedReaderAdapter(_PluginAdapter):
         stream = cast(BinaryIO, data.stream)
         if not data.bounded and _bounded(stream, member.size):
             data = data._replace(bounded=True)
-        stream = _full_count(stream, checks)
+        stream = full_count(stream, checks)
         if self._handle_lock is not None:
             stream = LockedStream(stream, self._handle_lock)
         return data, stream
@@ -2061,7 +1438,7 @@ class IndexedReaderAdapter(_PluginAdapter):
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
         # The winners this handle's data was unlocked with: a respawn reuses them.
         winners: dict[tuple[object, ...], SavedWinner] = {}
-        checks = _FailedChecks()
+        checks = FailedChecks()
         data, stream = self._plugin_member_data(member, winners=winners, checks=checks)
         # Until the parts take the stream over, a raise here (a refused digest name,
         # a hasher factory that fails) leaves archivey owing it a close.
@@ -2130,38 +1507,6 @@ class IndexedReaderAdapter(_PluginAdapter):
             raise
 
 
-_PUBLIC_MEMBER_FIELDS = tuple(
-    f.name for f in fields(ArchiveMember) if not f.name.startswith("_")
-)
-
-
-def _outer_copy(member: ArchiveMember) -> ArchiveMember:
-    """A nested reader's member as the outer listing takes it: its public fields
-    and what was reported on it so far. The inner reader keeps its own object, whose
-    internal state it reads again (TAR's span, at the end of its walk).
-
-    The outer listing checks the names, once, by the names the caller sees: a copy
-    the inner reader superseded under a duplicate name still takes part
-    (``_superseded_by_name``)."""
-    copy = ArchiveMember(
-        **{
-            name: getattr(member, name)
-            for name in _PUBLIC_MEMBER_FIELDS
-            if name != "link_target_member"
-        }
-    )
-    copy.extra = type(member.extra)(member.extra)
-    copy.hashes = dict(member.hashes)
-    copy._diagnostics = member._diagnostics
-    # The inner listing settled the target (an empty one it reported): the outer
-    # listing does not look for it in the data, nor report it again.
-    copy._link_target_resolved = member._link_target_resolved
-    copy._link_target_absent = member._link_target_absent
-    copy._name_fallback_reported = member._name_fallback_reported
-    copy._superseded_by_name = member._superseded_by_name
-    return copy
-
-
 class SpanningCheck:
     """A check over the data of several members that the reader runs itself,
     such as a makeself payload's MD5, which covers every file of the TAR in it.
@@ -2222,215 +1567,6 @@ class SpanningCheck:
         refuses), so nothing proves the covered files: every later ``verify_all()``
         returns each one that has not reached ``CHECKSUM`` another way."""
         self._adapter._note_spanning_unreachable(self._key, self._covers, cause)
-
-
-class _HeldInnerData(io.BytesIO):
-    """Bytes of an inner archive's member (``ReaderContext.open_nested``) that a
-    reader read whole and hands out again as the span's data (a ``.deb``'s
-    ``control``, ``ReaderContext.read_nested``). The inner reader's decode stages
-    charged them to the listing as they decoded them, so the outer walk does not
-    charge them again (``_PluginAdapter._decoded_stream``)."""
-
-
-def read_nested(span: MemberSpan) -> tuple[bytes, MemberSpan]:
-    """``ReaderContext.read_nested``: the whole data of a span ``open_nested``
-    yielded, and the span with its data served from those bytes."""
-    data = span.data
-    if data is None:
-        return b"", span._replace(data=_HeldInnerData(b""))
-    if not isinstance(data, _NestedData):
-        raise PluginError(
-            "ReaderContext.read_nested() takes a span with the data open_nested() "
-            "gave it"
-        )
-    held = data.read()
-    return held, span._replace(data=_HeldInnerData(held))
-
-
-class _NestedData(io.RawIOBase):
-    """An inner member's data (``ReaderContext.open_nested``): what the inner reader
-    reports while it is read names the member as the outer listing numbers it."""
-
-    # What close() reads, set before __init__ runs.
-    _stream: BinaryIO | None = None
-
-    def __init__(
-        self,
-        stream: BinaryIO,
-        collector: DiagnosticCollector,
-        first: int,
-        inner: ArchiveMember,
-        outer: ArchiveMember,
-        *,
-        nest: _OpenNest | None = None,
-        repeat: bool = False,
-    ) -> None:
-        self._stream = stream
-        # The listing read this archive, so what a read finds about the archive as a
-        # whole (bytes after its compressed stream, say) was reported then.
-        self._quiet = collector.archive_reports_muted if repeat else nullcontext
-        # The inner archive, when its reader reads with random access (a view of a
-        # seekable source): it can open the member again while the walk is inside it,
-        # and a walk that passes the data decodes nothing for it. ``None`` when the
-        # inner reader reads forward through the data.
-        self.nest = nest
-        self._collector = collector
-        self._first = first
-        # What the inner reader attaches to its member while the data is read is
-        # attached to the member the caller holds too.
-        self._inner = inner
-        self._outer = outer
-        self._seen = len(inner._diagnostics)
-
-    def attach_to(self, member: ArchiveMember) -> None:
-        """Attach what the inner reader attaches from now on to ``member`` instead:
-        the listed member, for data read again (``_reopen_nested``)."""
-        self._outer = member
-
-    @property
-    def inner(self) -> ArchiveMember:
-        """The member as the inner reader listed it."""
-        return self._inner
-
-    def _pass_on_diagnostics(self) -> None:
-        attached = self._inner._diagnostics
-        if len(attached) > self._seen:
-            outer = self._outer
-            new = outer._diagnostics + attached[self._seen :]
-            object.__setattr__(outer, "_diagnostics", new)
-            self._seen = len(attached)
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def readinto(self, buffer: Any) -> int:
-        stream = self._stream
-        assert stream is not None
-        try:
-            with self._collector.member_ids_from(self._first), self._quiet():
-                data = stream.read(len(buffer))
-        except CorruptionError as e:
-            damage = self.nest.damage() if self.nest is not None else None
-            if damage is None:
-                raise
-            raise damage from e
-        finally:
-            self._pass_on_diagnostics()
-        buffer[: len(data)] = data
-        return len(data)
-
-    @override
-    def close(self) -> None:
-        if not self.closed:
-            try:
-                stream = self._stream
-                if stream is not None:
-                    with self._collector.member_ids_from(self._first), self._quiet():
-                        stream.close()
-                    self._pass_on_diagnostics()
-            finally:
-                super().close()
-
-
-def _on_demand(data: object) -> bool:
-    """Whether the outer walk moves past a span's ``data`` without draining it, as past
-    a ``data_on_demand`` reader's: an inner reader gets past its own members, from a
-    pipe too, also past one it cannot decode."""
-    return isinstance(data, _NestedData)
-
-
-class _OpenNest:
-    """An inner archive a walk is inside, whose reader reads it with random access
-    (``view``, over the outer archive's source)."""
-
-    __slots__ = ("_collector", "_first", "_reader", "_view")
-
-    def __init__(
-        self,
-        reader: BaseArchiveReader,
-        view: _TakenView,
-        collector: DiagnosticCollector,
-        first: int,
-    ) -> None:
-        self._reader = reader
-        self._view = view
-        self._collector = collector
-        self._first = first
-
-    @property
-    def is_open(self) -> bool:
-        """Whether the walk is still inside it: its view is closed with its reader, or
-        ended by a walk that moved on without reading the inner archive to its end."""
-        return not (self._view.gone() or self._view.closed)
-
-    def damage(self) -> CorruptionError | None:
-        """The damage that ended the bytes the inner reader reads, when they are
-        decoded ones (``WatchedTake.over``)."""
-        view = self._view
-        return view.damage() if isinstance(view, _TakenLayer) else None
-
-    def open(self, inner: ArchiveMember, listed: ArchiveMember) -> _NestedData:
-        """The data of ``inner``, a member the inner reader has listed, from its
-        start. What that reader reports while it is read is attached to ``listed``.
-
-        Opened as the inner reader's own pass opens it, lazily and held to the ratio,
-        but beside that pass, which is suspended at a member whose stream is closed:
-        a data walk serves one stream at a time."""
-        reader = self._reader
-        stream = reader._lazy_member_stream(inner, register=False)
-        reader._apply_recovery_level(stream)
-        if reader._reports_member_read(inner):
-            stream = reader._reporting_stream(inner, stream)
-        reader._hold_to_ratio(stream, inner, counted_as=inner)
-        return _NestedData(
-            cast(BinaryIO, stream),
-            self._collector,
-            self._first,
-            inner,
-            listed,
-            nest=self,
-            repeat=True,
-        )
-
-
-class _Nest:
-    """An inner archive an indexed listing read (``ReaderContext.open_nested``)."""
-
-    __slots__ = ("first",)
-
-    def __init__(self, first: int) -> None:
-        # The member id the outer listing gave its first member.
-        self.first = first
-
-
-def _closing_data(
-    spans: Iterator[MemberSpan], data: BinaryIO | io.RawIOBase
-) -> Iterator[MemberSpan]:
-    """``spans``, closing ``data`` once they end or are closed."""
-    try:
-        yield from spans
-    finally:
-        try:
-            cast(Generator[MemberSpan, None, None], spans).close()
-        finally:
-            data.close()
-
-
-class _NestWalk:
-    """An inner archive read again to reach a member (``_reopen_nested``): its spans,
-    and the place of the next one."""
-
-    __slots__ = ("nest", "next_index", "spans")
-
-    def __init__(self, nest: _Nest, spans: Iterator[MemberSpan]) -> None:
-        self.nest = nest
-        self.spans = spans
-        self.next_index = 0
-
-    def close(self) -> None:
-        cast(Generator[MemberSpan, None, None], self.spans).close()
 
 
 class _Walk:
@@ -2551,76 +1687,6 @@ def _listed_name(span: MemberSpan) -> str:
     return normalize_member_name(member.name, member.type, backslash_is_separator=False)
 
 
-def _wrapped(stream: object) -> object | None:
-    """The stream that one of the wrappers archivey gives a plugin reads, or that an
-    inner member's data reads, or ``None``."""
-    if isinstance(stream, WrapperStream):
-        return getattr(stream, "inner", None)
-    if isinstance(stream, PrefixedStream):
-        return stream._data
-    if isinstance(stream, DelegatingStream):
-        return stream._inner
-    if isinstance(stream, _NestedData):
-        return stream._stream
-    return None
-
-
-class _FailedChecks:
-    """What the streams of one member's data do with bytes that failed the reader's own
-    check: withhold them, or, once :meth:`return_failed` is called
-    (``MemberStreamParts.return_failed``), return them and raise on the next read. A
-    respawn's new stream is told too."""
-
-    __slots__ = ("_returned", "_streams")
-
-    def __init__(self) -> None:
-        self._returned = False
-        self._streams: tuple[object, ...] = ()
-
-    def watch(self, *streams: object) -> None:
-        """Tell ``streams``, which replace the ones watched before, from now on."""
-        self._streams = streams
-        if self._returned:
-            self.return_failed()
-
-    def return_failed(self) -> None:
-        self._returned = True
-        for outer in self._streams:
-            stream: object = outer
-            while stream is not None:
-                # Optional on a plugin's stream (docs/adding-a-format.md).
-                tell = getattr(stream, "return_failed_chunks", None)
-                if tell is not None:
-                    tell()
-                stream = _wrapped(stream)
-
-
-def _full_count(
-    data: BinaryIO | io.RawIOBase, checks: _FailedChecks | None = None
-) -> BinaryIO:
-    """``data`` as archivey reads a reader's stream: full-count. ``checks`` is told of
-    the streams, when they give a member's data."""
-    stream = cast(BinaryIO, data)
-    full = stream
-    if not _reads_full(stream):
-        full = FullCountStream(stream, holds=_may_wait, drops=is_failed_check)
-    if checks is not None:
-        checks.watch(*((stream,) if full is stream else (stream, full)))
-    return full
-
-
-def _may_wait(exc: Exception) -> bool:
-    """Whether ``exc``, from a reader's stream, may wait behind the bytes read before
-    it: every error except one from the caller's own source or callback, a stream with
-    nothing ready, and a stream that cannot go on after an interrupt. The caller is told
-    of those at once."""
-    return not (
-        isinstance(exc, (BlockingIOError, ArchiveyUsageError))
-        or from_source_read(exc)
-        or from_callers_source(exc)
-    )
-
-
 # On an exception of a plugin's library: the ``_Decoded`` whose read raised it.
 _READ_FROM = "_archivey_read_from"
 
@@ -2675,10 +1741,10 @@ class _Decoded:
         on_demand: bool = False,
     ) -> None:
         self.stream = stream
-        # The walk moves past the data undrained (``_on_demand``).
+        # The walk moves past the data undrained (``on_demand``).
         self.on_demand = on_demand
         # The member is in an inner archive whose reader has random access
-        # (``_OpenNest``): a seek back opens it again there.
+        # (``OpenNest``): a seek back opens it again there.
         self.opens_again = False
         self.checked = checked
         # A read raised that check's failure, so the reader's library is past the
@@ -2698,7 +1764,7 @@ class _Decoded:
         self.prefix = 0
         self.done = False
         # Of ``stream``, for the handle that reads it in place.
-        self.failed_checks: _FailedChecks | None = None
+        self.failed_checks: FailedChecks | None = None
 
     def read(self, n: int = -1, /) -> bytes:
         if self.done:
@@ -2939,14 +2005,14 @@ class _DataWalk:
         self.spans = spans
         self.next_index = 0
         self.current: _Decoded | None = None
-        self.nest: _OpenNest | None = None
+        self.nest: OpenNest | None = None
         self.passed: dict[int, ArchiveMember] = {}
 
     def reached(self, index: int, data: object) -> None:
         """The walk is at the member ``index``, and its span carries ``data``. Data
         that is not an inner archive's own stream (the reader replaced it) is not
         noted, so only another walk reaches it again."""
-        if not isinstance(data, _NestedData) or data.nest is None:
+        if not isinstance(data, NestedData) or data.nest is None:
             return
         if data.nest is not self.nest:
             self.nest = data.nest
@@ -3274,7 +2340,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         forward = walk.layer.forward
         with self._translated_errors(), self._handle_guard():
             # A walk() that is not a generator steps, and may hold, in this call.
-            self._walk_step = _LISTING if walk is self._listing_walk else _REWALK
+            self._walk_step = LISTING if walk is self._listing_walk else REWALK
             try:
                 # It may also yield NeedsPassword requests, which every step takes
                 # through ``_walk_next`` and resolves before a span is seen.
@@ -3600,7 +2666,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 f"ForwardStream.decompress() takes a compression stream format, "
                 f"got {stream_format!r}"
             )
-        self._refuse_codec_off_by_policy(stream_format)
+        self._codecs.refuse_off_by_policy(stream_format)
         # The member decoder's config (same limits), except that the stream runs to
         # the end of the archive, as a .gz file's does: bytes after its end are
         # reported, as bytes after an archive's end are, not refused. The decoded
@@ -3815,7 +2881,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._leave_decoded(decoded)
                 data = span.data if isinstance(span, MemberSpan) else None
                 passed = decoded.consumed
-                if isinstance(data, _NestedData) and data.nest is None:
+                if isinstance(data, NestedData) and data.nest is None:
                     # The inner reader reads past what the caller left.
                     passed = max(passed, decoded.size or 0)
                 prefix += passed
@@ -3956,7 +3022,10 @@ class SequentialReaderAdapter(_PluginAdapter):
             )
         taken = layer.forward._taken
         if data is None and length and taken is not None:
-            if isinstance(taken, _TakenView) or taken in self._takes_given_inward:
+            if (
+                isinstance(taken, _TakenView)
+                or taken in self._codecs.takes_given_inward
+            ):
                 # An inner reader (``open_nested``) or a decoder (``decompress``)
                 # was handed these bytes, and the plugin has no call left that ends
                 # the take: a view refuses its reads, and the inner reader or the
@@ -4011,7 +3080,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         unlocked = self._checked_verdict(span.unlocked)
         decoded: _Decoded | None = None
         if data is not None:
-            checks = _FailedChecks()
+            checks = FailedChecks()
             stream = self._decoded_stream(data, index, layer, checks)
             decoded = _Decoded(
                 stream,
@@ -4021,12 +3090,10 @@ class SequentialReaderAdapter(_PluginAdapter):
                 member.name,
                 unlocked,
                 span.digests,
-                on_demand=_on_demand(data),
+                on_demand=on_demand(data),
             )
             decoded.failed_checks = checks
-            decoded.opens_again = (
-                isinstance(data, _NestedData) and data.nest is not None
-            )
+            decoded.opens_again = isinstance(data, NestedData) and data.nest is not None
         if unlocked is PasswordConfirmVerdict.CONFIRMED and member.is_encrypted:
             # The walk unlocked the member's data with a confirmed password.
             member._verified = max(member._verified, Verification.UNLOCKED)
@@ -4158,7 +3225,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 else:
                     # The walk has moved past the member: a view of its own, from the
                     # start, unlocked by its own open.
-                    checks = _FailedChecks()
+                    checks = FailedChecks()
                     stream = self._decoded_by_walk(
                         decoded, verdict=verdict, checks=checks
                     )
@@ -4200,7 +3267,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             # The verdict of the walk whose data the caller reads: each walk to the
             # member gives its own.
             verdict = [record.unlocked]
-            checks = _FailedChecks()
+            checks = FailedChecks()
             if not self._streaming:
                 winners: dict[tuple[object, ...], SavedWinner] = {}
                 stream = self._decoded_by_walk(
@@ -4301,7 +3368,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         allow_provider: bool = True,
         verdict: list[PasswordConfirmVerdict | None] | None = None,
         winners: dict[tuple[object, ...], SavedWinner] | None = None,
-        checks: _FailedChecks | None = None,
+        checks: FailedChecks | None = None,
     ) -> BinaryIO:
         """``decoded``'s data, reached by a walk of its own (random
         access): an idle one, when it is not past the member yet or is inside the
@@ -4390,7 +3457,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         self,
         data_walk: _DataWalk,
         decoded: _Decoded,
-        checks: _FailedChecks | None = None,
+        checks: FailedChecks | None = None,
     ) -> _Decoded:
         """The data of ``decoded``, a member ``data_walk`` passed inside the inner
         archive it is in, opened again from there. The walk stays where it is."""
@@ -4414,7 +3481,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         decoded: _Decoded,
         *,
         allow_provider: bool = True,
-        checks: _FailedChecks | None = None,
+        checks: FailedChecks | None = None,
     ) -> _Decoded:
         """Step ``data_walk`` to the member ``decoded`` describes and return its data
         as this walk's reader hands it over."""
@@ -4427,7 +3494,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             with boundary, guard:
                 span = self._walk_next(
                     data_walk.spans,
-                    _REWALK,
+                    REWALK,
                     allow_provider=allow_provider,
                     winners=walk.winners,
                 )
@@ -4468,7 +3535,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                     decoded.name,
                     self._checked_verdict(span.unlocked),
                     span.digests,
-                    on_demand=_on_demand(data),
+                    on_demand=on_demand(data),
                 )
             # A member on the way, read past under the name it is listed by.
             name = _listed_name(span)
@@ -4482,7 +3549,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                         index,
                         self._declared_size(span.member),
                         name,
-                        on_demand=_on_demand(data),
+                        on_demand=on_demand(data),
                     )
                 self._leave_decoded(passed)
             elif span.data_length:
@@ -4542,7 +3609,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         data: BinaryIO | io.RawIOBase,
         index: int,
         layer: _Layer | None,
-        checks: _FailedChecks | None = None,
+        checks: FailedChecks | None = None,
     ) -> BinaryIO:
         """A reader's decoded data as archivey reads it: full-count, counted as
         decompressed output, the drain's bytes too (``_decoded_parts`` does not count
@@ -4562,9 +3629,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         )
         return self._ratio_guarded(
             self._track_decompressed(
-                _full_count(data, checks),
+                full_count(data, checks),
                 draw_budget=not drawn,
-                listing=not isinstance(data, (_NestedData, _HeldInnerData)),
+                listing=not isinstance(data, (NestedData, HeldInnerData)),
             ),
             self._decoded_ratio_tally,
             index,
@@ -4644,7 +3711,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         rewind: RewindWarning | None = None,
         *,
         verdict: list[PasswordConfirmVerdict | None] | None = None,
-        checks: _FailedChecks | None = None,
+        checks: FailedChecks | None = None,
     ) -> MemberStreamParts:
         """``member``'s parts over ``stream``, its decoded data. ``verdict`` is the
         cell the walks to the member fill with their span's ``unlocked``, and ``checks``
@@ -4877,40 +3944,6 @@ _T = TypeVar("_T")
 
 # The ``MemberDigest`` names archivey computes itself, with its own hasher.
 _ALGORITHMS = {str(algorithm): algorithm for algorithm in HashAlgorithm}
-
-# The stream formats ``ReaderContext.decompress(one_stream=True)`` reads: those whose
-# decoder refuses a byte after its end, as a ZIP or 7z member's does (under rapidgzip,
-# zlib streams with a forged last trailer read as one, as in a ZIP member). gzip, whose
-# decoders skip what follows its last member, and the others are refused there.
-_ONE_STREAM_FORMATS = frozenset(
-    {
-        StreamFormat.ZLIB,
-        StreamFormat.BZIP2,
-        StreamFormat.XZ,
-        StreamFormat.LZMA_ALONE,
-        StreamFormat.ZSTD,
-        StreamFormat("lz4"),
-        StreamFormat("br"),
-    }
-)
-
-# The methods ``ReaderContext.decompress`` decodes. PPMd, the branch filters and RAR
-# need parameters or framing a plain method name cannot carry.
-_PLUGIN_CODECS: dict[CompressionAlgorithm, Codec] = {
-    CompressionAlgorithm.STORED: Codec.STORED,
-    CompressionAlgorithm.DEFLATE: Codec.DEFLATE,
-    CompressionAlgorithm.DEFLATE64: Codec.DEFLATE64,
-    CompressionAlgorithm.BZIP2: Codec.BZIP2,
-    CompressionAlgorithm.ZSTD: Codec.ZSTD,
-    CompressionAlgorithm("lz4"): Codec.LZ4,
-    CompressionAlgorithm("brotli"): Codec.BROTLI,
-    CompressionAlgorithm.LZMA: Codec.LZMA,
-    CompressionAlgorithm.LZMA2: Codec.LZMA2,
-    CompressionAlgorithm.XZ: Codec.XZ,
-    CompressionAlgorithm("lzo"): Codec.LZO,
-    CompressionAlgorithm("lzw"): Codec.UNIX_COMPRESS,
-    CompressionAlgorithm("bzip3"): Codec.BZIP3,
-}
 
 
 def _settle_data_fields(member: ArchiveMember) -> None:

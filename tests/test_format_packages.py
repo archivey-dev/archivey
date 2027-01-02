@@ -160,7 +160,7 @@ def test_every_hinted_format_has_a_package_here() -> None:
 def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
     """The format table is that place, with the deprecated constants and the ``Codec``
     keys of its codec rows (``base.py``), and what archivey knows of a codec beyond its
-    row (``codec_hints.py``, and ``format_adapter.py`` for Brotli, which a reader may
+    row (``codec_hints.py``, and ``plugin_codecs.py`` for Brotli, which a reader may
     ask to decode as one stream). ``core.py`` knows that an ARJ or a CAB can be a set of
     volumes, and ``volumes.py`` how an ARJ set is named. Any other (a list of
     containers, a check on a name) would be a rule no other plugin gets."""
@@ -185,8 +185,8 @@ def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
         "base.py",
         "codec_hints.py",
         "core.py",
-        "format_adapter.py",
         "format_table.py",
+        "plugin_codecs.py",
         "types.py",
         "volumes.py",
     ]

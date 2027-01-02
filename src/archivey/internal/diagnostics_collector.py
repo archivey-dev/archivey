@@ -503,7 +503,7 @@ class DiagnosticCollector:
         about the archive as a whole, and the listing read all of it and said it.
 
         For reading a member's data again through a decoder of its own, which may meet
-        the end of the archive's stream a second time (``_NestedData``). What the read
+        the end of the archive's stream a second time (``NestedData``). What the read
         finds about the member is still delivered."""
         local = self._local
         before = local.archive_muted

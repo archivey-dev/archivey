@@ -291,21 +291,20 @@ def test_s81_PLUGIN_3_indexed_open_nested_reopen_closes_passed_stream() -> None:
     What goes wrong: When an ``IndexedReader.open_member()`` passes a stream (such as
     a ``DecompressorStream`` or ``ReaderSource.view``, as built-in ``PkgReader`` does
     at ``pkg_reader.py:333-336``) to ``ReaderContext.open_nested()``,
-    ``_reopen_nested`` calls ``data.close()`` on the parked-walk reuse branch
-    (line 1240) but never closes ``data`` on the fresh-walk branch (lines 1232-1237),
-    leaving the stream open even after ``reader.close()``.
+    ``_reopen`` calls ``data.close()`` on the parked-walk reuse branch
+    but never closes ``data`` on the fresh-walk branch, leaving the stream
+    open even after ``reader.close()``.
 
     Breaks: ``dev-docs/topics/plugin-interface.md`` §2 (an archive inside the archive)
     and ``CONTRIBUTING.md`` §Testing standards
     (no leaked OS resources / owning streams).
 
-    Where: ``src/archivey/internal/format_adapter.py:1232-1240``
-    (``_PluginAdapter._reopen_nested``) and ``:1314-1316``
-    (``_PluginAdapter._nested_spans``).
+    Where: ``PluginNests._reopen`` and ``PluginNests._spans`` in
+    ``src/archivey/internal/plugin_nests.py``.
 
-    Suggested fix: Close ``data`` in ``_nested_spans``'s ``finally`` block when
-    ``_reopen_nested`` owns it (or wrap ``data`` in a closing owner on the fresh-walk
-    branch to match line 1240).
+    Suggested fix: Close ``data`` in ``_spans``'s ``finally`` block when
+    ``_reopen`` owns it (or wrap ``data`` in a closing owner on the fresh-walk
+    branch, as the reuse branch closes it).
     """
     tar_bytes = _make_tar_bytes({"a.txt": b"hello", "b.txt": b"world"})
     reopen_streams: list[_TrackedBytesIO] = []
