@@ -97,9 +97,7 @@ def git_tree_hash(
 
     The reader has to read the symlink targets that the archive keeps as data, which is
     the default (:attr:`ArchiveyConfig.read_link_targets
-    <archivey.config.ArchiveyConfig.read_link_targets>`). A Windows symlink in a ZIP
-    cannot be hashed from a pipe, unless the pipe is copied to a file
-    (``allow_temp_copy=True``).
+    <archivey.config.ArchiveyConfig.read_link_targets>`).
 
     A backslash in a ZIP's file name separates folders if the ZIP says it was made on
     Windows, and ``git archive`` writes most of its ZIP entries that way. So the hash
@@ -316,7 +314,7 @@ def _target_not_read(member: ArchiveMember) -> LinkTargetNotFoundError:
     return LinkTargetNotFoundError(
         "The link's target was not read. The reader's diagnostics say so if it is "
         "damaged or cannot be decoded. Otherwise, open the archive with "
-        "read_link_targets=True and not from a pipe",
+        "read_link_targets=True",
         reason=LinkTargetNotFoundReason.UNREADABLE,
         member_name=member.name,
     )

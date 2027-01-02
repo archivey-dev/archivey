@@ -147,6 +147,10 @@ same helper.
 
 ## 4. Decisions
 
+- **A string is accepted for a choice, and converted at the call** (maintainer,
+  2026-09-20), for scripts and notebooks that no type checker sees. The price is that
+  the values cannot be renamed. Rejected: refusing strings, and `Enum._missing_`, which
+  does nothing for a value that never goes through the constructor.
 - **Usage errors are outside the tree** (ADR
   [0012](../decisions/0012-usage-errors-outside-archiveyerror.md)), and the two private
   subclasses exist so that `except TypeError` works too

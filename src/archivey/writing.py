@@ -3,7 +3,7 @@
 **Experimental.** Every name in this module is outside the stability policy: any release
 may change or remove it, a patch release included, with no deprecation warning first.
 
-:func:`create_archive` starts a ZIP or a TAR, plain or compressed, and returns an
+:func:`create_archive` starts a ZIP, a 7z or a TAR, plain or compressed, and returns an
 :class:`ArchiveWriter` to add members to. :func:`create_stream` compresses one stream of
 bytes (gzip, bzip2, xz or zstd).
 
@@ -91,10 +91,11 @@ from archivey.internal.writing.encoders import (
     zstd_module,
 )
 from archivey.internal.writing.names import checked_name
+from archivey.internal.writing.sevenzip import SevenZipWriteBackend
 from archivey.internal.writing.tar import TarWriteBackend
 from archivey.internal.writing.transfer import Transfer, check_total, data_key
 from archivey.internal.writing.writer import MemberWriter, bytes_chunks, stream_chunks
-from archivey.internal.writing.zip import METHODS, ZipWriteBackend
+from archivey.internal.writing.zip import ZipWriteBackend
 from archivey.reader import ArchiveStream, ForwardArchiveReader, MemberSelector
 from archivey.terminal import quoted
 from archivey.types import (
@@ -124,6 +125,7 @@ _ARCHIVE_SUFFIXES: Final[Mapping[str, ArchiveFormat]] = {
     ".tar.zst": ArchiveFormat.TAR_ZST,
     ".tzst": ArchiveFormat.TAR_ZST,
     ".zip": ArchiveFormat.ZIP,
+    ".7z": ArchiveFormat.SEVEN_Z,
 }
 _STREAM_SUFFIXES: Final[Mapping[str, StreamFormat]] = {
     ".gz": StreamFormat.GZIP,
@@ -141,6 +143,11 @@ def _outer_encoder(
     return block_encoder(
         stream, level, check_block_size(block_size, call=call), call=call
     )
+
+
+def _label(fmt: ArchiveFormat) -> str:
+    """The format's name in a message. The constant's own name is ``SEVEN_Z``."""
+    return "7z" if fmt == ArchiveFormat.SEVEN_Z else fmt.display_name
 
 
 def _ending(fmt: ArchiveFormat) -> str:
@@ -196,16 +203,19 @@ def create_archive(
         with create_archive("backup.tar.gz") as archive:
             archive.add_bytes("notes/hello.txt", b"hello\\n")
 
-    ``dest`` is a path, or a writable binary stream, which is never closed, sought or
-    read. ``format`` is taken from the path's ending when left out; a stream needs it.
-    The formats are ZIP, and TAR plain or with gzip, bzip2, xz or zstd compression. A
+    ``dest`` is a path, or a writable binary stream, which is never closed or read, and
+    sought only for a 7z. ``format`` is taken from the path's ending when left out; a
+    stream needs it. The formats are ZIP, 7z, and TAR plain or with gzip, bzip2, xz or
+    zstd compression. A 7z ends at its first bytes, so a stream that cannot seek, such
+    as a pipe, raises :class:`~archivey.exceptions.StreamNotSeekableError` for it. A
     compressed TAR with no members looks like any compressed file, so reading it back
     takes ``open_archive(path, format="tar.gz")``.
 
     ``compression`` is a ZIP's method for members that name none of their own:
     ``"deflate"`` when left out, ``"stored"``, ``"bzip2"``, ``"lzma"`` or ``"zstd"``.
-    Older tools read only the first two. A TAR refuses it, because its format already
-    names the compression of the whole file.
+    Older tools read only the first two. For a 7z it is ``"lzma2"`` when left out, or
+    ``"stored"``. A TAR refuses it, because its format already names the compression of
+    the whole file.
 
     ``level`` is a number the compression method knows, or ``"fast"``, ``"default"`` or
     ``"max"``.
@@ -213,6 +223,10 @@ def create_archive(
     ``block_size`` compresses a TAR in independent blocks of that many bytes. A reader
     that has listed the archive can then go to a member without decompressing what is
     before it. The listing itself still reads everything. See :func:`create_stream`.
+    A 7z always has such blocks: files are compressed together up to that size, and a
+    larger file is a run of them. Smaller blocks make reading one file cheaper and the
+    archive larger. When left out it is four times the level's dictionary and at least
+    16 MiB, which makes 32 MiB at the default level. A ZIP refuses it.
 
     ``overwrite`` says what to do when a file is already at the path: raise
     ``FileExistsError``, or ``"replace"`` it once the new archive is complete.
@@ -249,14 +263,22 @@ def create_archive(
             f"{fmt.display_name} holds one stream and no names. Use create_stream(), or "
             f"a TAR inside it, such as {quoted('tar.' + fmt.file_extension())}."
         )
-    if fmt.container not in (ContainerFormat.TAR, ContainerFormat.ZIP):
+    if fmt.container not in _WRITABLE:
         raise UnsupportedFeatureError(
             f"archivey cannot write {_ending(fmt)} files yet. It can write "
             f"{', '.join(dict.fromkeys(map(_ending, _ARCHIVE_SUFFIXES.values())))}."
         )
     method = CompressionAlgorithm.DEFLATE
-    if fmt.container == ContainerFormat.ZIP:
-        method = _zip_method(compression, call) or method
+    encoder: Encoder = StoredEncoder()
+    if fmt.container == ContainerFormat.SEVEN_Z:
+        methods = SevenZipWriteBackend.member_methods
+        method = _member_method(compression, methods, call) or methods[0]
+        resolve_level(method, level, call=call)
+        if block_size is not None:
+            check_block_size(block_size, call=call)
+    elif fmt.container == ContainerFormat.ZIP:
+        methods = ZipWriteBackend.member_methods
+        method = _member_method(compression, methods, call) or method
         if block_size is not None:
             raise _UsageValueError(
                 f"{call} takes no block_size= for a ZIP: each member can already be "
@@ -267,7 +289,6 @@ def create_archive(
         resolve_level(method, level, call=call)
         if method == CompressionAlgorithm.ZSTD:
             zstd_module()
-        encoder: Encoder = StoredEncoder()
     else:
         if compression is not None:
             raise _tar_compression_error(call)
@@ -278,7 +299,17 @@ def create_archive(
         destination.open()
         output = EncodedOutput(destination, encoder)
         backend: WriteBackend
-        if fmt.container == ContainerFormat.ZIP:
+        if fmt.container == ContainerFormat.SEVEN_Z:
+            destination.allow_patch(_label(fmt))
+            backend = SevenZipWriteBackend(
+                output,
+                patch=destination.patch,
+                method=method,
+                level=level,
+                block_size=block_size,
+                reproducible=reproducible,
+            )
+        elif fmt.container == ContainerFormat.ZIP:
             backend = ZipWriteBackend(
                 output,
                 method=method,
@@ -295,6 +326,8 @@ def create_archive(
         destination.discard()
         raise
 
+
+_WRITABLE: Final = (ContainerFormat.TAR, ContainerFormat.ZIP, ContainerFormat.SEVEN_Z)
 
 #: What says that an archive can hold more than its members.
 _UNLISTED = (
@@ -367,7 +400,7 @@ class ArchiveWriter:
 
     @override
     def __repr__(self) -> str:
-        return f"<ArchiveWriter {self._format.display_name} {self._name!r}>"
+        return f"<ArchiveWriter {_label(self._format)} {self._name!r}>"
 
     @property
     def diagnostics(self) -> DiagnosticSummary:
@@ -388,7 +421,7 @@ class ArchiveWriter:
             self._collector.emit(
                 code=DiagnosticCode.MEMBER_METADATA_DROPPED,
                 message=(
-                    f"{self._format.display_name} cannot hold {', '.join(fields)} of "
+                    f"{_label(self._format)} cannot hold {', '.join(fields)} of "
                     f"{quoted(member.name)}"
                 ),
                 context=MemberMetadataDroppedContext(
@@ -443,7 +476,8 @@ class ArchiveWriter:
         stores no time, rather than the current one; a TAR, which can't leave it out,
         says 1970-01-01. ``mode`` holds the permission bits, 0644 when left out.
         ``compression`` and ``level`` replace the archive's own for this member, which
-        only a ZIP can do.
+        a ZIP and a 7z can do. In a 7z a member with another compression or level than
+        the one before it starts a new block.
         """
         call = "add_bytes()"
         size, chunks = bytes_chunks(data, call=call)
@@ -511,7 +545,9 @@ class ArchiveWriter:
         method = None
         own = self._writer.backend.member_method
         if own is not None:
-            method = _zip_method(compression, call)
+            method = _member_method(
+                compression, self._writer.backend.member_methods, call
+            )
             if level is not None:
                 # Here, because the backend looks at no level for an empty member, a
                 # folder or a link.
@@ -610,10 +646,10 @@ class ArchiveWriter:
 
         Symlinks are stored as links, and so is ``path`` itself when it is one and does
         not end in ``/``. A second name of the same file becomes a hard link in a TAR,
-        and a second copy in a ZIP. The archive being written is left out when it is
-        inside the folder, and so is a socket, a pipe or a device that the format has no
-        entry for; ``diagnostics`` lists both. A ``path`` that is itself the file the
-        archive replaces is refused, because its contents would be lost.
+        and a second copy in a ZIP or a 7z. The archive being written is left out when
+        it is inside the folder, and so is a socket, a pipe or a device that the format
+        has no entry for; ``diagnostics`` lists both. A ``path`` that is itself the file
+        the archive replaces is refused, because its contents would be lost.
 
         ``filter`` gets each member, named as in the archive, and returns it, a changed
         copy, or ``None`` to leave it out. A folder left out is not entered.
@@ -1072,18 +1108,20 @@ def _tar_compression_error(call: str) -> ArchiveyUsageError:
     )
 
 
-def _zip_method(value: object, call: str) -> CompressionAlgorithm | None:
+def _member_method(
+    value: object, methods: tuple[CompressionAlgorithm, ...], call: str
+) -> CompressionAlgorithm | None:
     if value is None:
         return None
     if not isinstance(value, (str, CompressionAlgorithm)):
         raise _UsageTypeError(
             f"{call} takes a compression method, but got {describe_value(value)}."
         )
-    for method in METHODS:
+    for method in methods:
         if value == method or value == method.value:
             return method
     raise _UsageValueError(
-        f"{call} takes {', '.join(repr(m.value) for m in METHODS)} for compression=, "
+        f"{call} takes {', '.join(repr(m.value) for m in methods)} for compression=, "
         f"but got {value!r}."
     )
 
