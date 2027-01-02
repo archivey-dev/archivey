@@ -690,6 +690,33 @@ def test_a_block_that_no_thread_began_counts_no_output_once_it_is_taken() -> Non
     _wait_until(lambda: not jobs._held)
 
 
+def test_no_thread_begins_a_block_that_the_decoder_takes() -> None:
+    """The one thread ends the block before it while the decoder takes it."""
+    begun, go_on, decoded = threading.Event(), threading.Event(), threading.Event()
+
+    class Jobs(BlockJobs[bytes]):
+        def _drop(self, key: Any) -> None:
+            if key == 1:
+                go_on.set()
+                decoded.wait(0.3)
+            super()._drop(key)
+
+    def first(reserve: Any) -> None:
+        begun.set()
+        assert go_on.wait(10)
+
+    def second(reserve: Any) -> None:
+        decoded.set()
+
+    jobs = Jobs(1, 1000)
+    jobs.add(0, 0, 0, first, size=100)
+    assert begun.wait(10)
+    jobs.add(1, 1, 1, second, size=300)
+    assert jobs.take(1) is None
+    _wait_until(lambda: not jobs._running)
+    assert not decoded.is_set()
+
+
 def _ahead(kind: str, jobs: BlockJobs[Any]) -> InputAhead:
     """The input of ``_blob(kind)`` read ahead from the first block on."""
     if kind == "lzip":
