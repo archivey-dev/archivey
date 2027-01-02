@@ -5814,7 +5814,12 @@ class BaseArchiveReader(ArchiveReader):
             # An interrupt on the line that calls ``leave_scope``: one more try.
             leave_scope(stack, scope)
             raise
-        if failed is not None and not everything:
+        if (
+            failed is not None
+            and not everything
+            # A source that the caller closed gives no byte at all.
+            and not (self._source is not None and self._source.caller_closed)
+        ):
             return None
         if failed is not None and self._state.lifecycle is LifecycleState.OPEN:
             # The source failed, which is no doubt about the data: reading again could
