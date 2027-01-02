@@ -261,8 +261,8 @@ An addition is different: a new method or attribute on a kernel that is there al
 (`"zoo_lzw"` and `ends_clean` on `lzh`) raises its revision. So a caller that needs them
 asks for the kernel by its one name, and gets either a kernel that has them or the twin.
 The cost: an older archivey-speedups loses the whole kernel, formats that do not use the
-addition included, until the user updates it. So archivey-speedups is released first, and
-archivey's next release requires that version ([release
+addition included, until the user updates it. So archivey-speedups is released first,
+and archivey's next release requires that version ([release
 checklist](../release-checklist.md) §0).
 
 ### 2.6 PPMd: no twin, pyppmd instead (`streams/codecs/ppmd_codec.py`)

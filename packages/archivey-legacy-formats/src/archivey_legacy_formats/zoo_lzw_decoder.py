@@ -61,6 +61,12 @@ class ZooLzwDecoder(LhaPushDecoder):
         # text: an exception that was raised would keep the frames it passed.
         self._damage: tuple[type[CorruptionError], str] | None = None
 
+    @property
+    @override
+    def needs_input(self) -> bool:
+        """Never while damage waits: the next call raises it."""
+        return self._damage is None and super().needs_input
+
     @override
     def _done(self) -> bool:
         return self._finished

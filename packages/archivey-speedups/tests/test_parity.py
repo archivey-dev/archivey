@@ -1548,6 +1548,9 @@ def lzh_run(
             trace.append(outcome(lambda: decoder.flush(max_length)))
             return trace
         trace.append((decoder.eof, decoder.needs_input, decoder.ends_clean))
+        if decoder.needs_input:
+            # Nothing waits, an error included: a caller reads its source now.
+            assert outcome(lambda: decoder.decompress(b"")) == ("ok", b"")
         if decoder.eof:
             trace.append(outcome(lambda: decoder.decompress(b"x")))
             return trace

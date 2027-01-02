@@ -546,6 +546,10 @@ impl LzhDecoder {
         if self.ended || self.done() || self.held() != 0 {
             return false;
         }
+        // Damage that waits needs no input: the next call raises it.
+        if matches!(&self.family, Family::ZooLzw(lzw) if lzw.damage.is_some()) {
+            return false;
+        }
         self.available() < self.need()
     }
 

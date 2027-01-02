@@ -655,6 +655,28 @@ def test_lzw_raises_the_error_of_the_stream_it_reads(
         assert raised.value is error
 
 
+def test_lzw_damage_raises_before_the_source_is_read_again() -> None:
+    """Damage met after output that one read returned raises from the next read, which
+    does not read the source first: its error would hide the damage."""
+    from archivey_legacy_formats.lzh_decoder import LzhStream, decompressor
+
+    class OneRead(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            data = super().read(n)
+            if not data:
+                raise OSError("read after the damage")
+            return data
+
+    packed = sum(code << 9 * i for i, code in enumerate((256, 65, 400)))
+    stream = LzhStream(
+        OneRead(packed.to_bytes(4, "little")), "zoo_lzw", 9, decompressor
+    )
+    assert stream.read(9) == b"A"
+    for _ in range(2):
+        with pytest.raises(CorruptionError, match="code 400"):
+            stream.read(9)
+
+
 def test_an_lzw_read_goes_on_after_its_source_raised_an_interrupt() -> None:
     """A read of the source that raised took nothing from the decoder."""
     from archivey_legacy_formats.lzh_decoder import LzhStream, decompressor
