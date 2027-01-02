@@ -78,6 +78,33 @@ def test_a_late_member_decodes_from_the_last_restart(archive: bytes) -> None:
     assert decoded == offset - _restart(offset) + _SIZE
 
 
+@pytest.mark.parametrize("kept_block", [True, False])
+def test_an_unreadable_start_does_not_cost_a_member_past_a_restart(
+    archive: bytes, kept_block: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also where the folder is small enough to be decoded from its start and kept."""
+
+    class Unreadable(io.BytesIO):
+        bad = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            at = self.tell()
+            # Inside a chunk, so that the walk over the chunk headers does not meet it.
+            if self.bad and (n is None or n < 0 or at <= 40_000 < at + n):
+                raise OSError(5, "unreadable")
+            return super().read(n)
+
+    if not kept_block:
+        monkeypatch.setattr(sevenzip_reader, "_KEPT_BLOCK_SIZE", 0)
+    source = Unreadable(archive)
+    with open_archive(source) as reader:
+        reader.members()
+        source.bad = True
+        with pytest.raises(OSError, match="unreadable"):
+            reader.read(_NAMES[0])
+        assert reader.read(_NAMES[11]) == _FILES[_NAMES[11]]
+
+
 @pytest.mark.parametrize("seekable", [False, True])
 @pytest.mark.parametrize("seed", range(4))
 def test_every_order_reads_the_same_bytes(
