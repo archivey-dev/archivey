@@ -56,7 +56,7 @@ from archivey.internal.bomb_tracker import (
 from archivey.internal.format_adapter import _ForwardInput, _full_count
 from archivey.internal.measurement import ByteCounter, SeekCounter
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
-from archivey.internal.source import PipeView
+from archivey.internal.source import ArchiveSource, PipeView
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.callers_source import mark_source_callback
@@ -82,7 +82,7 @@ from archivey.internal.streams.helper_streams import (
 from archivey.internal.streams.kept_ranges import KeptRangesStream
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
-from archivey.internal.streams.small_member_stream import SmallMemberStream
+from archivey.internal.streams.small_member_stream import SmallMemberStream, _KeptBytes
 from archivey.internal.streams.streamtools.binaryio import OverReadError
 from archivey.internal.streams.streamtools.close_also import CloseAlsoStream
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
@@ -192,6 +192,9 @@ _FACTORIES: dict[type, Factory] = {
     SegmentedStream: SegmentedStream,
     SharedView: lambda inner: SharedView(inner, 2, 100, lock=threading.Lock()),
     SmallMemberStream: _small_member,
+    _KeptBytes: lambda _inner: _KeptBytes(
+        io.BytesIO(DATA[:100]), ArchiveSource.for_stream(io.BytesIO(b"archive"))
+    ),
     SlicingStream: lambda inner: SlicingStream(inner, 2, 100, owns_inner=True),
     SparseStream: lambda inner: SparseStream(inner, [0, 300], [100, 100], 500),
     UnverifiedPasswordReadWatch: lambda inner: UnverifiedPasswordReadWatch(
@@ -216,15 +219,15 @@ _FACTORIES: dict[type, Factory] = {
 }
 
 # Classes that hold their bytes themselves: no inner stream to close or starve.
-_NO_INNER = {BlockStream, ReadAtStream, SmallMemberStream}
+_NO_INNER = {BlockStream, ReadAtStream, SmallMemberStream, _KeptBytes}
 
 # Each class not built here, and what it needs that a plain inner stream cannot give.
 # The behaviour of each is covered by its own module's tests.
 _NOT_BUILT: dict[str, str] = {
     "_RollingUnrarStream": "a running unrar process and its volume feeder",
     "_UnrarOwnedStream": "a running unrar process",
-    "_CheckedRun": "a RAR non-solid batch",
-    "_SolidPassPipe": "a RAR solid pass run supplier",
+    "CheckedRun": "a RAR non-solid batch",
+    "SolidPassPipe": "a RAR solid pass run supplier",
     "_FolderChecks": "a 7z folder with CRC anchors and callbacks",
     "_ForwardSlice": "a TAR walker",
     "WinZipAesCodecEnd": "a WinZip AES decrypt stage",

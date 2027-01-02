@@ -135,6 +135,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         "_track_decompressed": "Count a stream's decoded bytes and draw them from the nest.",
         "_member_ratio_check": "The ratio guard for data the reader decodes by itself.",
         "_budget_drawn": "Draw a decode stage's bytes from the nest account.",
+        "_codec_stage": "Count and ratio-check one decode of the archive's own codec.",
         "_track_source_seeks": "Count the source's seeks when measurement is on.",
         "_seek_handle_wrapper": "The seek-counting wrapper for a SharedSource.",
         "_buffered_forward_source": "The buffer a streaming walk reads the archive through.",
@@ -152,6 +153,7 @@ FLAGS: Mapping[str, str] = MappingProxyType(
         "_MEMBER_LIST_UPFRONT": "The full member list needs no further scan.",
         "_LINK_TARGETS_IN_DATA": "A symlink's target can be stored as member data.",
         "_DECODES_AHEAD": "The reader's passes use _decode_ahead_threads.",
+        "_SMALL_MEMBER_KEEP": "The largest member open() reads whole; -1 for none.",
         "_SMALL_MEMBER_LEVEL": "What _small_member_data's checks prove of a member.",
         "_STREAM_HOLDS": "What a compressed stream is around, for a damage report.",
     }

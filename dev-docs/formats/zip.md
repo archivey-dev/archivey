@@ -1696,8 +1696,11 @@ fixture would skip on every machine that matters and prove nothing about the ref
   encryption · §8 splitting and spanning · Appendix D CP437
 - Specs: [`member-streams.md`](../topics/member-streams.md) ·
   [`topics/detection.md`](../topics/detection.md)
-- Code: `internal/backends/zip/reader.py` · `internal/backends/zip/members.py` (an entry
-  or a local header as a member) · `internal/backends/zip/salvage.py` ·
+- Code: `internal/backends/zip/reader.py` (a seekable file) ·
+  `internal/backends/zip/pipe_reader.py` (a pipe) ·
+  `internal/backends/zip/shared_reader.py` (what both do: a member's data, passwords,
+  the end record's reports) · `internal/backends/zip/members.py` (an entry or a local
+  header as a member) · `internal/backends/zip/salvage.py` ·
   `internal/backends/zip/local_walk.py` (the walk over the local headers) ·
   `internal/backends/zip/detect.py` · `internal/backends/zip/zipcrypto.py` ·
   `internal/backends/zip/aes.py` · `internal/backends/zip/local_headers.py` (overlap

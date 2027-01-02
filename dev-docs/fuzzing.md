@@ -3,21 +3,16 @@
 Atheris lives in the PEP 735 `fuzz` dependency group (`atheris`) and runs via
 `.github/workflows/atheris-fuzz.yml`. Neither pull requests nor the merge queue fuzz: the
 queue ran a short sharded pass (1 to 3 seconds a target) until 2026-11-09, when it was
-dropped to free shared runners, since it had stopped finding anything the nightly does
-not.
-
-- **Nightly schedule:** full partition, but only if default-branch HEAD moved in the
-  last ~3 days (commit-recency guard; dormant stretches skip the expensive run).
-- **`workflow_dispatch`:** force the full partition (optional `budget_scale`). The
-  release gates dispatch it before each release.
+dropped to free shared runners. The nightly run went in 2027-01, when the maintainer
+thinned the scheduled jobs. What is left is a dispatch (optional `budget_scale`), which
+runs every target; the release gates do it before each release.
 
 The four accelerator targets (`gzip_accel`, `zlib_accel`, `deflate_accel`,
-`bzip2_accel`) get only 10 to 15 seconds each on the
-nightly. `.github/workflows/accelerator-fuzz-soak.yml` runs them again once a week for 20
-minutes each, one runner per target, and keeps each target's corpus in the Actions cache
-so the next run starts from it (`workflow_dispatch` takes `seconds`). GitHub evicts a
-cache entry unread for 7 days, and a weekly run reads it with only minutes to spare, so a
-cold start from the seeds is common; the carry-forward is best effort.
+`bzip2_accel`) get only 10 to 15 seconds each there.
+`.github/workflows/accelerator-fuzz-soak.yml`, a release gate too, runs them again for
+20 minutes each, one runner per target, and keeps each target's corpus in the Actions
+cache so a run soon after starts from it (`workflow_dispatch` takes `seconds`). GitHub
+evicts a cache entry unread for 7 days, so most runs start cold from the seeds.
 
 Mutation fuzz (`tests/test_mutation_fuzz.py`) and `ARCHIVEY_FUZZ=1` /
 `tests/fuzz_sevenzip_parser.py` / `tests/fuzz_rar_parser.py` stay as they are.
@@ -61,7 +56,7 @@ gives.
 them. It fails on anything but a result or a `CodecError` (a Rust panic above all), on
 more output than was allowed, and on a decoder whose bytes or error depend on how its
 input was split. `scripts/ci/build_speedups_for_fuzzing.sh` installs the package from
-the checkout with coverage counters and overflow checks, as the nightly run does.
+the checkout with coverage counters and overflow checks, as the workflow does.
 Without it the target runs the package that is installed, and Atheris sees nothing of
 what an input reaches inside it.
 

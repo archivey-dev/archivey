@@ -95,32 +95,59 @@ describes how it is done today and may change.
 
 ### Small files in one step
 
-These layers cost several times the decode of a file of a few hundred bytes. So a
-random-access ZIP, a plain TAR, a folder on disk, or a 7z file packed on its own by
-LZMA2 or stored reads a file of up to 1 MiB in one step when the caller asks for all of
-it: by `read()` on the reader, or by a first `read()` of the whole file on a pass's
-stream (`SmallMemberStream`). The backend's `_small_member_data` reads the bytes and
+These layers cost several times the decode of a file of a few hundred bytes. So a small
+file is decoded and checked once, as a whole, and every read is then served from memory.
+A random-access ZIP, a plain TAR, a folder on disk, and a 7z file packed on its own by
+LZMA2 or stored can do this. The backend's `_small_member_data` reads the bytes and
 makes every check that the layers would make. It returns `None` on any doubt, and then
 the layers read the file from the start. So it never raises for damage and never reports
-anything: every error and diagnostic comes from the layers above.
+anything: every diagnostic and every error about the data comes from the layers above.
 
-A pass's stream that is asked for anything else becomes an ordinary `ArchiveStreamImpl`,
-class included. Readers whose streams carry more than those checks do not use the step
-(`_reads_small_members_whole`): seekable streams, archives inside archives, a cap on
-decoded bytes, `recover_partial_data=ALL` and excluded packages or methods. A file near
-a decode limit does not use it either.
+| Call | Largest file | Why |
+|---|---|---|
+| `read()` on the reader, or a first `read()` of the whole file in a pass | 1 MiB | The caller holds all of it anyway |
+| `open()`, or any other first read in a pass | 64 KiB | The caller may want only the start, and decoding a larger file for that costs more than the layers do |
 
-Every stream of the default pass starts as a `SmallMemberStream`, whatever the format
-and the size. For a file the step cannot read, it becomes the ordinary stream on the
-first read. 7z's own pass does so only for a file alone in a folder that the step can
-decode: the files of a solid folder share its decoder and get the ordinary stream.
+`open()` on a folder on disk hands out the real file, so only the first row applies
+there.
+
+The stream that serves the bytes is `SmallMemberStream`. Every stream of the default
+pass starts as one, whatever the format and the size, and loads the file at its first
+read; `open()` loads it before it returns. No check of the data can fail later, because
+every one ran before the bytes were kept. A closed stream, an overlapping call, a call
+from a callback inside another call on the reader, a bad argument and a source that the
+caller has closed are still refused. As the checks are done, the member's `verified`
+level rises when the file is loaded, not when the caller reaches its end. A file the
+step cannot read makes the stream an ordinary `ArchiveStreamImpl`, class included,
+before any byte is out.
+
+The step reads bytes that the caller may not have asked for, and the source can fail at
+one of those. So an error of the source during `open()`, or during a read of a part, is
+dropped and the ordinary stream takes over: it reads no further than it is asked, and
+raises the error if the caller gets that far and the source fails again. A source that
+fails once and then reads gives the caller the bytes and no error. Three errors are
+raised at once: one in a call that wants the whole file, one in a read that the ordinary
+open makes too (of a small ZIP member, without `seekable_members=True`), and one of a
+source that the caller has closed.
+
+`_whole_small_member` is the only caller of the hook (a test holds it to that). It runs
+inside a pass, which has the reader to itself, or under the claim of the reader's one
+member stream (`_in_one_step`, for `read()` and `open()`): see
+[concurrency](concurrency.md).
+
+Readers whose streams carry more than those checks do not use the step
+(`_reads_small_members_whole`): archives inside archives, a cap on decoded bytes,
+`recover_partial_data=ALL` and excluded packages or methods. A file near a decode limit
+does not use it either. 7z's own pass uses it only for a file alone in a folder that the
+step can decode: the files of a solid folder share its decoder and get the ordinary
+stream.
 
 ZIP has a second, older shortcut for files of up to 64 KiB inside the ordinary open
-(`_speculative_small_member`). It serves the reads that do not take this one, such as
-`open()`. Its limit is lower because a caller of `open()` may read only a part. It runs
-after the ordinary check of the local header, so that a header the quick check leaves
-in doubt (ZIP64 sizes, a Unicode path field) is not read twice: that costs time, and on
-a compressed source a decode from the start. Both decode through `inflate_whole`.
+(`_speculative_small_member`). It serves what does not take this one: a source at a URL,
+an archive inside an archive, and a file whose local header the quick check leaves in
+doubt (ZIP64 sizes, a Unicode path field). It runs after the ordinary check of that
+header, so that such a file is not read twice: that costs time, and on a compressed
+source a decode from the start. Both decode through `inflate_whole`.
 
 One internal stream opts out of repeating its verdict: the codec stream under a
 random-access compressed TAR (`repeat_verdict=False`). No caller reads it. The reader's
@@ -233,9 +260,8 @@ a flag.
 The count goes back to where the caller's own call began, whatever the call did inside:
 `readlines()` drops the lines it had already taken, and a failed check that waits for
 the next read (`recover_partial_data="all"`) keeps its error but not the position after
-its bytes. A small member that a pass read in one step (`SmallMemberStream`) is read
-again. If that stream became the ordinary one in the same call, its bytes are gone and
-the next read refuses.
+its bytes. A small file that is kept in memory (`SmallMemberStream`) gives the same
+bytes again, also if that stream became the ordinary one in the same call.
 
 The verifier's own checks hold through an interrupt too. A flag that says a check
 ran stands only once that check's verdict was returned, or raised and kept: an

@@ -1,30 +1,18 @@
 name: Atheris fuzz
 
-# Coverage-guided parser/entry-point fuzz (threat-model O5). Two triggers, the same
-# full partition over every target:
-# - schedule (nightly) + change guard: full partition only when default-branch HEAD
-#   moved in the last ~3 days (dormant stretches cost only the guard step)
-# - workflow_dispatch: force the full partition on demand (optional budget_scale); the
-#   release gates dispatch it before each release.
-# Neither pull requests nor the merge queue fuzz. The queue ran a short sharded pass
-# (1 to 3 seconds a target) until 2026-11-09; the maintainer dropped it to free shared
-# runners, since it had stopped finding anything the nightly does not.
+# Coverage-guided parser/entry-point fuzz (threat-model O5): every target, on a dispatch
+# (optional budget_scale). The release gates dispatch it before each release. Neither
+# pull requests nor the merge queue fuzz. The queue ran a short sharded pass (1 to 3
+# seconds a target) until 2026-11-09; the maintainer dropped it to free shared runners.
+# It also ran on nights after a merge until 2027-01, when the maintainer thinned the
+# scheduled jobs.
 on:
-  schedule:
-    # Offset from benchmark-wall (17 6) so the two nightlies do not start together.
-    - cron: "47 6 * * *"
   workflow_dispatch:
     inputs:
       budget_scale:
-        description: "Multiply full (nightly) per-target budgets (e.g. 3 for a longer soak)"
+        description: "Multiply the per-target budgets (e.g. 3 for a longer soak)"
         required: false
         default: "1"
-
-concurrency:
-  # A dispatch (a release gate, say) gets its own group, so it never cancels the nightly
-  # run or another dispatch.
-  group: atheris-fuzz-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'nightly' }}
-  cancel-in-progress: true
 
 jobs:
   fuzz:
@@ -34,51 +22,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Decide whether to run (skip unchanged nightly)
-        id: guard
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" = "workflow_dispatch" ]; then
-            echo "Event=$EVENT — running."
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Scheduled: run only if default-branch HEAD was committed within ~3 days.
-          # Daily cron + 72h window → up to a few nightlies after a burst, then skip
-          # until the next change (same idea as benchmark-wall's 25h guard).
-          last=$(git log -1 --format=%ct)
-          age=$(( $(date +%s) - last ))
-          window=$((3 * 24 * 3600))
-          if [ "$age" -lt "$window" ]; then
-            echo "HEAD committed ${age}s ago (< ${window}s / 3d) — changes recently; running full."
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "HEAD committed ${age}s ago (>= ${window}s / 3d) — no recent changes; skipping."
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Install uv
-        if: steps.guard.outputs.run == 'true'
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
       - name: Set up Python
-        if: steps.guard.outputs.run == 'true'
         run: uv python install 3.12
 
       # RAR open needs RARLAB unrar. Clear-header 7z seeds need 7z, including ARM64
       # (7-Zip 21.07+). Mirror ci.yml so neither slice goes quiet when a package
       # stops providing the binary.
       - name: Install unrar and p7zip
-        if: steps.guard.outputs.run == 'true'
         uses: ./.github/actions/apt-install
         with:
           packages: unrar p7zip-full
       - name: Verify 7z on PATH
-        if: steps.guard.outputs.run == 'true'
         run: |
           command -v 7z
           7z i | head -n 3
@@ -87,7 +47,6 @@ jobs:
       # fuzz = atheris; dev = fixture builders (py7zr, …); all = ISO/codecs the targets need.
       # Python 3.12: atheris publishes current wheels here (3.11 is capped at atheris 3.0.x).
       - name: Sync (fuzz + dev + all extras)
-        if: steps.guard.outputs.run == 'true'
         run: uv sync --python 3.12 --group fuzz --group dev --extra all
 
       # The checkout's Rust decoders in place of PyPI's, for every target.
@@ -96,7 +55,6 @@ jobs:
         run: scripts/ci/build_speedups_for_fuzzing.sh
 
       - name: Run Atheris harness
-        if: steps.guard.outputs.run == 'true'
         env:
           ARCHIVEY_FUZZ_ARTIFACT_DIR: artifacts/atheris
           BUDGET_SCALE: ${{ github.event.inputs.budget_scale || '1' }}
@@ -154,7 +112,7 @@ jobs:
           uv run --python 3.12 --no-sync python -m tests.atheris_fuzz
 
       - name: Upload crash artifacts
-        if: failure() && steps.guard.outputs.run == 'true'
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: atheris-crashes

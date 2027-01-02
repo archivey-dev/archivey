@@ -866,6 +866,18 @@ class ArchiveSource(ReadOnlyIOStream):
         piped.piped_from_seekable = True
         return piped
 
+    @property
+    def caller_closed(self) -> bool:
+        """Whether the caller closed the file object it passed in, or one of a volume
+        list. A read served from bytes kept in memory asks this, so that it is refused
+        as any other."""
+        if self._joined is not None:
+            return any(
+                getattr(item, "closed", False) is True
+                for item in self._joined.volume_items
+            )
+        return getattr(self._caller_stream, "closed", False) is True
+
     def adopt_remote(self, ranges: tuple[RangeSource, ...]) -> None:
         """Record the range sources this source reads (one, or a volume list's)."""
         self._remote = ranges

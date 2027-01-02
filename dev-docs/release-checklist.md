@@ -19,7 +19,7 @@ disagree, and `publish.yml` fails if the tag and a packaged version disagree.
 
 ## 0. Preconditions
 
-- [ ] Default branch green (CI + recent nightly wall job not in unexplained fail).
+- [ ] Default branch green (the daily CI run).
 - [ ] No open “must land before this tag” items in the internal tracker or the
       in-flight OpenSpec changes you intended for this version. The 2026-07-28
       debt-ledger pay-list is closed
@@ -155,8 +155,8 @@ operation slower, and the comparison against the previous tag is how that shows.
       --mode full --scale realistic --warmup \
       --json-out /tmp/archivey-wall-prev.json \
       --text-out /tmp/archivey-wall-prev.md )
-  # Drift helper against the previous JSON: the nightly's two ratio gates, with
-  # the 1 ms time floor off. The floor absorbs night-to-night timer noise; both
+  # Drift helper against the previous JSON: the harness's two ratio gates, with
+  # the 1 ms time floor off. The floor absorbs timer noise between separate runs; both
   # runs here are on one host in one session, so a sub-millisecond listing case
   # that drifts is a real change and must be reported.
   uv run --no-sync python -m benchmarks.harness \
@@ -167,9 +167,9 @@ operation slower, and the comparison against the previous tag is how that shows.
     --text-out /tmp/archivey-wall-current.md
   ```
 
-  Alternatively download the nightly artifact that corresponds to the previous
-  tag’s era if you trust that host more than a local rerun — record which host /
-  artifact you used.
+  Alternatively download the `benchmark-wall-realistic` artifact that corresponds to the
+  previous tag’s era if you trust that host more than a local rerun — record which host
+  / artifact you used.
 
 - [ ] Paste a compact summary into the CHANGELOG entry (and refresh
       the speed targets in `benchmarks/RESULTS.md` if numbers moved materially).
