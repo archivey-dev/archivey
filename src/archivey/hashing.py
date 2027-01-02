@@ -123,8 +123,8 @@ def git_tree_hash(
     Raises:
         UnsupportedFeatureError: A git tree cannot hold the files: a device or another
             special entry, a path that is absolute or has a ``..`` or ``.git`` in it, a
-            symlink named ``.gitmodules``, a hard link to a folder, one path that is
-            both a file and a folder, or two files with one path. Also when
+            symlink named ``.gitmodules``, a hard link to a folder, one path that is both
+            a file and a folder, or two files with one path. Also when
             ``strip_components`` does not fit the archive, or ``members`` leaves out the
             file that a selected hard link needs.
         ReadError: A member's data, or the archive, is damaged or cannot be read. No
