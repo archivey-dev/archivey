@@ -30,10 +30,10 @@ from typing import Any
 
 import pytest
 
-from archivey import ArchiveFormat, ArchiveyConfig, ExtractionReport, open_archive
+from archivey import ArchiveFormat, ArchiveyConfig, ExtractionReport
 from archivey.config import PasswordInput
 from archivey.types import ExtractionStatus
-from tests.streams_util import open_mode
+from tests.streams_util import open_archive_or_pipe, open_mode
 
 
 def open_and_extract(
@@ -46,7 +46,7 @@ def open_and_extract(
     config: ArchiveyConfig | None = None,
     **extract_kwargs: Any,
 ) -> ExtractionReport:
-    with open_archive(
+    with open_archive_or_pipe(
         source,
         format=format,
         **open_mode(source, streaming=streaming),

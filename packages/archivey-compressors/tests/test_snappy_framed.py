@@ -3,7 +3,7 @@
 The framing is archivey's own (``snappy_framed``). These tests check it the same way for
 the raw-block backends (compress-utils, archivey-speedups and Python), the
 selection between them, and that they agree on the raw blocks the study kept as repros
-(``scripts/investigations/snappy_compress_utils/repros``). Compressed test data comes
+(``fixtures/snappy``). Compressed test data comes
 from the small encoder in ``tests/snappy_build.py``, so the Python backend's cases need
 no package; only the cases named after a package's own writer need that package.
 """
@@ -71,13 +71,7 @@ from tests.snappy_build import (
 )
 from tests.streams_util import NonSeekableBytesIO
 
-_REPROS = (
-    Path(__file__).parents[3]
-    / "scripts"
-    / "investigations"
-    / "snappy_compress_utils"
-    / "repros"
-)
+_REPROS = Path(__file__).parent / "fixtures" / "snappy"
 
 _BACKENDS: dict[str, str | None] = {
     "compress-utils": "compress_utils",

@@ -28,6 +28,7 @@ from archivey import (
     ForwardArchiveReader,
     StreamFormat,
     open_archive,
+    open_pipe,
 )
 from archivey.config import AcceleratorMode, DecoderLimits, ListingLimits
 from archivey.diagnostics import Diagnostic, DiagnosticCode
@@ -311,7 +312,7 @@ def test_pass_refuses_a_bad_sparse_member_on_first_read_only(mode: str) -> None:
     def opened() -> ForwardArchiveReader:
         data = _bad_sparse_then_secret()
         if mode == "pipe":
-            return open_archive(NonSeekableBytesIO(data), pipe=True)
+            return open_pipe(NonSeekableBytesIO(data))
         return open_archive(io.BytesIO(data), streaming=mode == "streaming")
 
     with opened() as ar, ar.stream_members() as members:

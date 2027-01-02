@@ -33,7 +33,8 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
-from archivey.internal.external.cli import spawn_for_stdout
+from archivey.internal.external import cli
+from archivey.internal.external.cli import Banner, spawn_for_stdout
 from archivey.terminal import display_path
 from tests.conftest import requires_binary
 
@@ -547,7 +548,7 @@ def _stub_which(monkeypatch: pytest.MonkeyPatch, mapping: dict[str, Path]) -> No
 
 @pytest.fixture
 def empty_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rar_unrar, "_cached_unrar", {})
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_cache", {})
 
 
 @pytest.mark.usefixtures("empty_cache")
@@ -560,18 +561,18 @@ def test_timed_out_probe_is_cached_and_the_next_name_is_used(
     _stub_which(monkeypatch, {"unrar": hung, "rar": good})
     probed: list[str] = []
 
-    def probe(path: str) -> rar_unrar._UnrarBanner:
+    def probe(path: str) -> Banner:
         probed.append(path)
         if path == os.path.abspath(hung):
             raise subprocess.TimeoutExpired([path], 10)
-        return rar_unrar._UnrarBanner(is_rarlab=True, version=(7, 0))
+        return Banner(identified=True, version=(7, 0))
 
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", probe)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", probe)
     for _ in range(3):
         assert rar_unrar.find_rarlab_unrar() == os.path.abspath(good)
     assert probed == [os.path.abspath(hung), os.path.abspath(good)]
-    entry = rar_unrar._cached_unrar[os.path.abspath(hung)]
-    assert entry.banner.is_rarlab is False
+    entry = rar_unrar._unrar_finder._cache[os.path.abspath(hung)]
+    assert entry.banner.identified is False
 
 
 @pytest.mark.usefixtures("empty_cache")
@@ -582,12 +583,12 @@ def test_timed_out_only_candidate_is_not_installed_without_reprobing(
     _stub_which(monkeypatch, {"unrar": hung})
     calls = 0
 
-    def probe(path: str) -> rar_unrar._UnrarBanner:
+    def probe(path: str) -> Banner:
         nonlocal calls
         calls += 1
         raise subprocess.TimeoutExpired([path], 10)
 
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", probe)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", probe)
     with pytest.raises(PackageNotInstalledError) as first:
         rar_unrar.find_rarlab_unrar()
     assert isinstance(first.value.__cause__, subprocess.TimeoutExpired)
@@ -598,8 +599,25 @@ def test_timed_out_only_candidate_is_not_installed_without_reprobing(
     for raised in (first.value, second.value):
         message = str(raised)
         assert display_path(os.path.abspath(hung)) in message
-        assert "no answer" in message
+        assert "did not answer" in message
         assert "not found" not in message and "neither was found" not in message
+
+
+@pytest.mark.usefixtures("empty_cache")
+def test_two_timed_out_candidates_are_both_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hung = {name: _executable(tmp_path / name) for name in ("unrar", "rar")}
+    _stub_which(monkeypatch, hung)
+
+    def probe(path: str) -> Banner:
+        raise subprocess.TimeoutExpired([path], 10)
+
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", probe)
+    with pytest.raises(PackageNotInstalledError, match="but they did not answer") as e:
+        rar_unrar.find_rarlab_unrar()
+    for path in hung.values():
+        assert path.name in str(e.value)
 
 
 @pytest.mark.usefixtures("empty_cache")
@@ -609,18 +627,18 @@ def test_replaced_binary_after_a_timeout_is_probed_again(
     """The cached timeout is keyed on stat identity, like every other entry."""
     binary = _executable(tmp_path / "unrar")
     _stub_which(monkeypatch, {"unrar": binary})
-    answers: list[BaseException | rar_unrar._UnrarBanner] = [
+    answers: list[BaseException | Banner] = [
         subprocess.TimeoutExpired([str(binary)], 10),
-        rar_unrar._UnrarBanner(is_rarlab=True, version=(7, 0)),
+        Banner(identified=True, version=(7, 0)),
     ]
 
-    def probe(_path: str) -> rar_unrar._UnrarBanner:
+    def probe(_path: str) -> Banner:
         answer = answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
         return answer
 
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", probe)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", probe)
     with pytest.raises(PackageNotInstalledError):
         rar_unrar.find_rarlab_unrar()
     binary.write_bytes(b"a different, longer binary")
@@ -638,16 +656,16 @@ def test_real_hung_unrar_costs_one_probe_timeout(
     hung.write_text("#!/bin/sh\nexec sleep 60\n")
     hung.chmod(0o755)
     _stub_which(monkeypatch, {"unrar": hung})
-    monkeypatch.setattr(rar_unrar, "_PROBE_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(cli, "PROBE_TIMEOUT_SECONDS", 0.2)
     spawned = 0
-    real_probe = rar_unrar._is_rarlab_unrar
+    real_probe = rar_unrar._unrar_finder._probe
 
-    def counting_probe(path: str) -> rar_unrar._UnrarBanner:
+    def counting_probe(path: str) -> Banner:
         nonlocal spawned
         spawned += 1
         return real_probe(path)
 
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", counting_probe)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", counting_probe)
     for _ in range(3):
         with pytest.raises(PackageNotInstalledError, match="0.2 seconds"):
             rar_unrar.find_rarlab_unrar()

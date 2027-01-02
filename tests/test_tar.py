@@ -25,6 +25,7 @@ from archivey import (
     ArchiveyUsageError,
     MemberType,
     open_archive,
+    open_pipe,
 )
 from archivey.config import REWIND_REDECODE_WARN_BYTES, DecoderLimits, ListingLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
@@ -58,6 +59,7 @@ from tests.streams_util import (
     FailsOnce,
     NonSeekableBytesIO,
     ReadSizeRecorder,
+    open_archive_or_pipe,
 )
 
 # ---------------------------------------------------------------------------
@@ -451,16 +453,12 @@ def test_non_seekable_tar_fails_fast_via_detection() -> None:
 
 
 def test_non_seekable_tar_streaming_opens_without_scanning() -> None:
-    with open_archive(
-        NonSeekableBytesIO(_build_tar()), format=ArchiveFormat.TAR, pipe=True
-    ) as ar:
+    with open_pipe(NonSeekableBytesIO(_build_tar()), format=ArchiveFormat.TAR) as ar:
         assert ar.cost.stream_capability == StreamCapability.FORWARD_ONLY
 
 
 def test_non_seekable_plain_tar_stream_members() -> None:
-    with open_archive(
-        NonSeekableBytesIO(_build_tar()), format=ArchiveFormat.TAR, pipe=True
-    ) as ar:
+    with open_pipe(NonSeekableBytesIO(_build_tar()), format=ArchiveFormat.TAR) as ar:
         collected = {}
         for member, stream in ar.stream_members():
             collected[member.name] = stream.read() if stream is not None else None
@@ -470,9 +468,7 @@ def test_non_seekable_plain_tar_stream_members() -> None:
 
 
 def test_non_seekable_plain_tar_iter() -> None:
-    with open_archive(
-        NonSeekableBytesIO(_build_tar()), format=ArchiveFormat.TAR, pipe=True
-    ) as ar:
+    with open_pipe(NonSeekableBytesIO(_build_tar()), format=ArchiveFormat.TAR) as ar:
         names = [m.name for m in ar]
         assert "hello.txt" in names
         assert "dir/nested.txt" in names
@@ -489,9 +485,7 @@ def test_streaming_tar_disables_random_access(plain_tar: Path) -> None:
 def test_streaming_tar_does_not_call_getmembers() -> None:
     data = _build_tar()
     with (
-        open_archive(
-            NonSeekableBytesIO(data), format=ArchiveFormat.TAR, pipe=True
-        ) as ar,
+        open_pipe(NonSeekableBytesIO(data), format=ArchiveFormat.TAR) as ar,
         mock.patch.object(
             tarfile.TarFile,
             "getmembers",
@@ -505,7 +499,7 @@ def test_non_seekable_tar_gz_streaming(tmp_path: Path) -> None:
     path = tmp_path / "a.tar.gz"
     path.write_bytes(_build_tar("w:gz"))
     data = path.read_bytes()
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as ar:
+    with open_pipe(NonSeekableBytesIO(data)) as ar:
         assert ar.format == ArchiveFormat.TAR_GZ
         assert ar.cost.stream_capability == StreamCapability.FORWARD_ONLY
         assert ar.cost.listing_cost == ListingCost.REQUIRES_DECOMPRESSION
@@ -521,9 +515,7 @@ def test_non_seekable_tar_gz_streaming(tmp_path: Path) -> None:
 
 def test_non_seekable_tar_bz2_streaming_smoke() -> None:
     data = _build_tar("w:bz2")
-    with open_archive(
-        NonSeekableBytesIO(data), format=ArchiveFormat.TAR_BZ2, pipe=True
-    ) as ar:
+    with open_pipe(NonSeekableBytesIO(data), format=ArchiveFormat.TAR_BZ2) as ar:
         names = [m.name for m, _ in ar.stream_members()]
         assert "hello.txt" in names
 
@@ -544,7 +536,7 @@ def test_compressed_source_size_generalized(plain_tar: Path) -> None:
     data = _build_tar("w:gz")
     with open_archive(io.BytesIO(data), format=ArchiveFormat.TAR_GZ) as ar:
         assert ar.compressed_source_size == len(data)
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as ar:
+    with open_pipe(NonSeekableBytesIO(data)) as ar:
         assert ar.compressed_source_size is None
 
 
@@ -655,10 +647,9 @@ def test_members_report_keeps_the_prefix_when_the_walk_raises() -> None:
 
 def test_members_report_streaming_corrupt_header_yield_then_raise() -> None:
     data = _tar_corrupt_mid_header()
-    with open_archive(
+    with open_pipe(
         NonSeekableBytesIO(data),
         format=ArchiveFormat.TAR,
-        pipe=True,
     ) as ar:
         yielded: list[str] = []
         with raises_corruption_not_truncation():
@@ -690,9 +681,7 @@ def test_missing_eof_blocks_streaming_warns(
     data = _tar_missing_eof_block()
     with (
         caplog.at_level(logging.WARNING, logger="archivey.backends"),
-        open_archive(
-            NonSeekableBytesIO(data), format=ArchiveFormat.TAR, pipe=True
-        ) as ar,
+        open_pipe(NonSeekableBytesIO(data), format=ArchiveFormat.TAR) as ar,
     ):
         list(ar.stream_members())
     assert len(_eof_warnings(caplog)) == 1
@@ -702,10 +691,9 @@ def test_missing_eof_blocks_streaming_raise_disposition_raises() -> None:
     data = _tar_missing_eof_block()
     with (
         pytest.raises(DiagnosticRaisedError),
-        open_archive(
+        open_pipe(
             NonSeekableBytesIO(data),
             format=ArchiveFormat.TAR,
-            pipe=True,
             config=_RAISE_ON_MISSING_EOF,
         ) as ar,
     ):
@@ -732,9 +720,7 @@ def test_minimal_eof_trailer_streaming_silent(
     data = _tar_minimal_eof()
     with (
         caplog.at_level(logging.WARNING, logger="archivey.backends"),
-        open_archive(
-            NonSeekableBytesIO(data), format=ArchiveFormat.TAR, pipe=True
-        ) as ar,
+        open_pipe(NonSeekableBytesIO(data), format=ArchiveFormat.TAR) as ar,
     ):
         list(ar.stream_members())
     assert _eof_warnings(caplog) == []
@@ -751,10 +737,9 @@ def test_minimal_eof_trailer_strict_does_not_raise() -> None:
         config=strict,
     ) as ar:
         assert [m.name for m in ar.members()]
-    with open_archive(
+    with open_pipe(
         NonSeekableBytesIO(data),
         format=ArchiveFormat.TAR,
-        pipe=True,
         config=strict,
     ) as ar:
         assert [m for m, _ in ar.stream_members()]
@@ -789,9 +774,7 @@ def test_corrupt_mid_header_streaming_raises_corruption() -> None:
     data = _tar_corrupt_mid_header()
     with (
         raises_corruption_not_truncation(),
-        open_archive(
-            NonSeekableBytesIO(data), format=ArchiveFormat.TAR, pipe=True
-        ) as ar,
+        open_pipe(NonSeekableBytesIO(data), format=ArchiveFormat.TAR) as ar,
     ):
         list(ar.stream_members())
 
@@ -803,9 +786,7 @@ def test_corrupt_final_header_streaming_raises_corruption() -> None:
     data = _tar_corrupt_final_header()
     with (
         raises_corruption_not_truncation(),
-        open_archive(
-            NonSeekableBytesIO(data), format=ArchiveFormat.TAR, pipe=True
-        ) as ar,
+        open_pipe(NonSeekableBytesIO(data), format=ArchiveFormat.TAR) as ar,
     ):
         list(ar.stream_members())
 
@@ -908,7 +889,7 @@ def test_rejected_header_raises_corruption_in_both_modes(
     names: list[str] = []
     with (
         raises_corruption_not_truncation(),
-        open_archive(source, format=ArchiveFormat.TAR, pipe=streaming) as ar,
+        open_archive_or_pipe(source, format=ArchiveFormat.TAR, pipe=streaming) as ar,
     ):
         for member, _stream in ar.stream_members():
             names.append(member.name)
@@ -934,7 +915,7 @@ def test_rejected_header_after_a_member_quotes_the_walker_reason(
     source = NonSeekableBytesIO(data) if streaming else io.BytesIO(data)
     with (
         pytest.raises(CorruptionError) as excinfo,
-        open_archive(source, format=ArchiveFormat.TAR, pipe=streaming) as ar,
+        open_archive_or_pipe(source, format=ArchiveFormat.TAR, pipe=streaming) as ar,
     ):
         for _member, _stream in ar.stream_members():
             pass
@@ -1155,7 +1136,7 @@ def test_a_cut_sparse_member_delivers_its_prefix_then_raises(
     cut, prefix = _cut_sparse_tar(encoding, into)
     source, streaming = _SPARSE_CUT_OPENS[opening]
     got = bytearray()
-    with open_archive(
+    with open_archive_or_pipe(
         source(cut),
         format=ArchiveFormat.TAR,
         streaming=streaming,
@@ -1206,7 +1187,7 @@ def test_a_cut_sparse_member_read_whole_raises_truncated(
     cut, _ = _cut_sparse_tar(encoding)
     source, streaming = _SPARSE_CUT_OPENS[opening]
     with (
-        open_archive(
+        open_archive_or_pipe(
             source(cut),
             format=ArchiveFormat.TAR,
             streaming=streaming,
@@ -1230,7 +1211,7 @@ def test_a_cut_sparse_member_fails_extract_all_with_truncated(
     cut, _ = _cut_sparse_tar(encoding)
     source, streaming = _SPARSE_CUT_OPENS[opening]
     with (
-        open_archive(
+        open_archive_or_pipe(
             source(cut),
             format=ArchiveFormat.TAR,
             streaming=streaming,
@@ -1294,9 +1275,7 @@ def test_corrupt_mid_header_streaming_extract_writes_then_raises(
     dest = tmp_path / "out"
     with (
         raises_corruption_not_truncation(),
-        open_archive(
-            NonSeekableBytesIO(data), format=ArchiveFormat.TAR, pipe=True
-        ) as ar,
+        open_pipe(NonSeekableBytesIO(data), format=ArchiveFormat.TAR) as ar,
     ):
         ar.extract_all(dest, on_problem="continue")
     assert (dest / "a.txt").exists()
@@ -1342,7 +1321,7 @@ def test_damaged_second_eof_block_lists_every_member(
     # CorruptionError a rejected header gets.
     data = _tar_damaged_second_eof_block(_DAMAGED_SECOND_BLOCKS[damage])
     source = NonSeekableBytesIO(data) if streaming else io.BytesIO(data)
-    with open_archive(source, format=ArchiveFormat.TAR, pipe=streaming) as ar:
+    with open_archive_or_pipe(source, format=ArchiveFormat.TAR, pipe=streaming) as ar:
         read = {m.name: stream.read() for m, stream in ar.stream_members() if stream}
         contexts = _eof_marker_contexts(ar)
         if not streaming:
@@ -1431,7 +1410,7 @@ def test_damaged_second_eof_block_refused_under_strict(streaming: bool) -> None:
     source = NonSeekableBytesIO(data) if streaming else io.BytesIO(data)
     strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
     with (
-        open_archive(
+        open_archive_or_pipe(
             source, format=ArchiveFormat.TAR, pipe=streaming, config=strict
         ) as ar,
         pytest.raises(DiagnosticRaisedError),
@@ -1446,7 +1425,7 @@ def test_damaged_second_eof_block_extracts_every_member(
     data = _tar_damaged_second_eof_block(_DAMAGED_SECOND_BLOCKS["junk_header"])
     source = NonSeekableBytesIO(data) if streaming else io.BytesIO(data)
     dest = tmp_path / "out"
-    with open_archive(source, format=ArchiveFormat.TAR, pipe=streaming) as ar:
+    with open_archive_or_pipe(source, format=ArchiveFormat.TAR, pipe=streaming) as ar:
         ar.extract_all(dest, on_problem="continue")
         assert len(_eof_marker_contexts(ar)) == 1
     assert {p.name: p.read_bytes() for p in dest.iterdir()} == _THREE
@@ -1462,7 +1441,7 @@ def test_zero_block_then_junk_with_no_member_stays_corruption(
     source = NonSeekableBytesIO(data) if streaming else io.BytesIO(data)
     with (
         raises_corruption_not_truncation() as excinfo,
-        open_archive(source, format=ArchiveFormat.TAR, pipe=streaming) as ar,
+        open_archive_or_pipe(source, format=ArchiveFormat.TAR, pipe=streaming) as ar,
     ):
         list(ar.stream_members())
     # There is no member header and no listing to shorten, so the message says what
@@ -1670,7 +1649,7 @@ marker with its second block damaged, which GNU tar lists past with a warning.""
 
 
 def _stream_all(data: bytes, streaming: bool) -> list[tuple[str, MemberType, Any]]:
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -1704,7 +1683,7 @@ def test_old_style_directory_data_is_reported(typeflag: bytes, streaming: bool) 
     # The directory keeps the size its header declares and
     # MEMBER_DATA_IGNORED names the bytes extraction drops, on both walks.
     data = _tar_entry_with_data(typeflag)
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -1754,7 +1733,7 @@ def test_old_style_directory_data_is_refused_by_strict_policy(
     data = _tar_entry_with_data(typeflag)
     with (
         pytest.raises(DiagnosticRaisedError) as excinfo,
-        open_archive(
+        open_archive_or_pipe(
             NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
             format=ArchiveFormat.TAR,
             pipe=streaming,
@@ -1777,7 +1756,7 @@ def test_old_style_slash_name_without_data_is_a_plain_directory(
         ("d/", MemberType.DIRECTORY, None),
         ("after.txt", MemberType.FILE, b"after\n"),
     ]
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -2033,7 +2012,7 @@ def test_dirtype_zero_span_is_refused_by_strict_policy(streaming: bool) -> None:
     data = _tar_entry_with_data(tarfile.DIRTYPE, data=b"\0" * 1024)
     with (
         pytest.raises(DiagnosticRaisedError) as excinfo,
-        open_archive(
+        open_archive_or_pipe(
             NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
             format=ArchiveFormat.TAR,
             pipe=streaming,
@@ -2187,7 +2166,7 @@ def test_link_data_is_skipped_and_reported(
         ("l", _link_type(typeflag), None),
         ("after.txt", MemberType.FILE, b"after\n"),
     ]
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -2306,7 +2285,7 @@ def test_link_with_size_before_the_trailer_is_reported_not_truncated(
     # reported, as for a DIRTYPE header (PR 763). It is not truncation.
     data = _tar_link_with_data(typeflag, b"", size=64 * 1024, tail=b"\0" * 1024)
     assert [n for n, _, _ in _stream_all(data, streaming)] == ["a.txt", "l"]
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -2333,7 +2312,7 @@ def test_link_with_size_inside_the_trailer_keeps_the_trailer_whole(
     # trailer, as GNU tar and tarfile read these bytes (both list a.txt and l, exit
     # 0). Only the link's declared size is reported, not a missing marker.
     data = _tar_link_with_data(typeflag, b"", size=declared, tail=b"\0" * trailer)
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -2385,7 +2364,7 @@ def test_link_with_size_inside_the_trailer_before_junk_is_trailing_data(
     data = _tar_link_with_data(
         tarfile.SYMTYPE, b"", size=600, tail=b"\0" * 1024 + b"junk".ljust(512, b"\0")
     )
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -2404,7 +2383,7 @@ def test_link_with_size_before_a_one_block_trailer_misses_the_marker(
     # As above with a lone zero block: the marker checks then report its missing
     # second block, as after a file.
     data = _tar_link_with_data(tarfile.SYMTYPE, b"", size=4096, tail=b"\0" * 512)
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -2428,7 +2407,7 @@ def test_link_data_cut_short_is_truncation_after_the_link(
     data = _tar_link_with_data(tarfile.SYMTYPE, payload, size=8192, tail=b"")
     seen: list[str] = []
     with (
-        open_archive(
+        open_archive_or_pipe(
             NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
             format=ArchiveFormat.TAR,
             pipe=streaming,
@@ -2461,7 +2440,7 @@ def test_link_data_in_a_compressed_tar(
     data = gzip.compress(
         _tar_link_with_data(tarfile.SYMTYPE, payload, size=size, tail=tail)
     )
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR_GZ,
         pipe=streaming,
@@ -2478,7 +2457,7 @@ def test_link_data_is_refused_by_strict_policy(
     data = _tar_link_with_data(typeflag, b"\0" * 1024)
     with (
         pytest.raises(DiagnosticRaisedError) as excinfo,
-        open_archive(
+        open_archive_or_pipe(
             NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
             format=ArchiveFormat.TAR,
             pipe=streaming,
@@ -2823,7 +2802,7 @@ def test_streaming_pass_resolves_backward_links() -> None:
     # streaming pass resolves them progressively; relative symlinks to earlier
     # members resolve too.
     source = NonSeekableBytesIO(_build_link_tar())
-    with open_archive(source, format=ArchiveFormat.TAR, pipe=True) as ar:
+    with open_pipe(source, format=ArchiveFormat.TAR) as ar:
         resolved = {
             m.name: (m.link_target_member.name if m.link_target_member else None)
             for m, _stream in ar.stream_members()
@@ -2881,7 +2860,7 @@ def test_hardlink_duplicate_name_positional_random_access() -> None:
 
 def test_hardlink_duplicate_name_positional_streaming() -> None:
     source = NonSeekableBytesIO(_DUP_HARDLINK_TAR)
-    with open_archive(source, format=ArchiveFormat.TAR, pipe=True) as ar:
+    with open_pipe(source, format=ArchiveFormat.TAR) as ar:
         links = {
             m.name: m.link_target_member
             for m, _ in ar.stream_members()
@@ -2924,7 +2903,7 @@ def _build_forward_symlink_tar() -> bytes:
 
 def test_streaming_members_report_resolves_forward_symlink() -> None:
     source = NonSeekableBytesIO(_build_forward_symlink_tar())
-    with open_archive(source, format=ArchiveFormat.TAR, pipe=True) as ar:
+    with open_pipe(source, format=ArchiveFormat.TAR) as ar:
         report = ar.members_report()
     assert report.error is None
     members = report.members
@@ -2941,7 +2920,7 @@ def test_streaming_members_report_resolves_forward_symlink() -> None:
 
 def test_streaming_iter_materializes_resolved_cache() -> None:
     source = NonSeekableBytesIO(_build_forward_symlink_tar())
-    with open_archive(source, format=ArchiveFormat.TAR, pipe=True) as ar:
+    with open_pipe(source, format=ArchiveFormat.TAR) as ar:
         collected: list = []
         for member in ar:
             if member.name == "forward_link":
@@ -2957,7 +2936,7 @@ def test_streaming_iter_materializes_resolved_cache() -> None:
 
 def test_streaming_stream_members_materializes_resolved_cache() -> None:
     source = NonSeekableBytesIO(_build_forward_symlink_tar())
-    with open_archive(source, format=ArchiveFormat.TAR, pipe=True) as ar:
+    with open_pipe(source, format=ArchiveFormat.TAR) as ar:
         collected: list = []
         for member, _stream in ar.stream_members():
             if member.name == "forward_link":
@@ -2971,7 +2950,7 @@ def test_streaming_stream_members_materializes_resolved_cache() -> None:
 
 def test_members_report_finishes_interrupted_pass(tmp_path: Path) -> None:
     source = NonSeekableBytesIO(_build_forward_symlink_tar())
-    with open_archive(source, format=ArchiveFormat.TAR, pipe=True) as ar:
+    with open_pipe(source, format=ArchiveFormat.TAR) as ar:
         for member in ar:
             if member.name == "forward_link":
                 break
@@ -2992,7 +2971,7 @@ def test_members_report_finishes_interrupted_pass(tmp_path: Path) -> None:
 
 def test_abandoned_partial_pass_leaves_get_members_none() -> None:
     source = NonSeekableBytesIO(_build_forward_symlink_tar())
-    with open_archive(source, format=ArchiveFormat.TAR, pipe=True) as ar:
+    with open_pipe(source, format=ArchiveFormat.TAR) as ar:
         for member in ar:
             if member.name == "forward_link":
                 break
@@ -4118,7 +4097,7 @@ def test_an_mtime_field_with_no_digit_is_unknown(
     read all NULs as 0 (GNU tar reports all blanks and lists -1); archivey lists no
     ``modified`` rather than guess 1970, and says nothing."""
     data = _tar_with_mtime_field(field)
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -4312,7 +4291,7 @@ def test_a_pass_reads_no_member_data_the_consumer_does_not_reach(
 
     def reads_after(members_taken: int) -> int:
         raw = _CountingRaw(data, seekable=not streaming)
-        with open_archive(
+        with open_archive_or_pipe(
             io.BufferedReader(raw), format=ArchiveFormat.TAR, pipe=streaming
         ) as reader:
             it = iter(reader.stream_members())
@@ -4556,9 +4535,7 @@ def test_a_sized_fifo_header_is_corruption() -> None:
     ):
         ar.members()
     with (
-        open_archive(
-            NonSeekableBytesIO(buf.getvalue()), format=ArchiveFormat.TAR, pipe=True
-        ) as ar,
+        open_pipe(NonSeekableBytesIO(buf.getvalue()), format=ArchiveFormat.TAR) as ar,
         pytest.raises(CorruptionError, match="fifo.*declares 512 bytes"),
     ):
         list(ar.stream_members())
@@ -4606,7 +4583,7 @@ def test_device_number_that_is_not_a_number_keeps_the_listing(
     data = _three_members(device)
     _patch_header(data, 1024, start, b"junkjunk")
     source = NonSeekableBytesIO(bytes(data)) if streaming else io.BytesIO(bytes(data))
-    with open_archive(source, format=ArchiveFormat.TAR, pipe=streaming) as ar:
+    with open_archive_or_pipe(source, format=ArchiveFormat.TAR, pipe=streaming) as ar:
         members = [member for member, _ in ar.stream_members()]
         assert [m.name for m in members] == ["a.txt", "dev", "b.txt"]
         dev = members[1]
@@ -4636,7 +4613,7 @@ def test_old_gnu_sparse_realsize_out_of_range_stops_the_walk(streaming: bool) ->
     source = NonSeekableBytesIO(bytes(data)) if streaming else io.BytesIO(bytes(data))
     names = []
     with (
-        open_archive(source, format=ArchiveFormat.TAR, pipe=streaming) as ar,
+        open_archive_or_pipe(source, format=ArchiveFormat.TAR, pipe=streaming) as ar,
         pytest.raises(CorruptionError),
     ):
         for member, _ in ar.stream_members():
@@ -4688,7 +4665,7 @@ def test_unknown_typeflag_with_data_is_a_file(
         ("f", MemberType.FILE, b"hello"),
         ("after.txt", MemberType.FILE, b"after\n"),
     ]
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -4709,7 +4686,7 @@ def test_unknown_typeflag_with_data_is_a_file(
             member = ar.get("f")
             assert ar.read(member) == b"hello"
     out = tmp_path / "out"
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -4731,7 +4708,7 @@ def test_unknown_typeflag_with_no_data_is_other(
         ("f", MemberType.OTHER, None),
         ("after.txt", MemberType.FILE, b"after\n"),
     ]
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -4743,7 +4720,7 @@ def test_unknown_typeflag_with_no_data_is_other(
         [context] = _unknown_type_diagnostics(member.diagnostics)
         assert context.stored_type == typeflag.decode("latin-1")
         assert context.size is None
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -4758,7 +4735,7 @@ def test_unknown_typeflag_does_not_fail_strict(streaming: bool) -> None:
     """``MEMBER_TYPE_UNKNOWN`` is advisory: GNU tar extracts such an archive, so
     ``STRICT`` lists and reads it."""
     data = _tar_entry_with_data(b"9", own_name="f", data=b"hello")
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -4783,7 +4760,7 @@ def test_volume_typeflags_are_known(typeflag: bytes, streaming: bool) -> None:
         ("f", MemberType.OTHER, None),
         ("after.txt", MemberType.FILE, b"after\n"),
     ]
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -4862,7 +4839,7 @@ def test_dirtype_with_a_pax_size_holds_its_blocks_as_data(
     streaming: bool, header_type: bytes
 ) -> None:
     data = _pax_framed(b"5", header_type=header_type)
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -4890,7 +4867,7 @@ def test_link_with_a_pax_size_skips_its_blocks(
     header size, which GNU tar does not skip, still lets a member header there be
     read (the 2026-10-17 ruling)."""
     data = _pax_framed(typeflag, header_type=header_type, linkname=b"t")
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -4941,7 +4918,7 @@ def test_a_fifo_with_a_pax_size_is_corruption(
         + tb.END
     )
     with (
-        open_archive(
+        open_archive_or_pipe(
             NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
             format=ArchiveFormat.TAR,
             pipe=streaming,
@@ -4965,7 +4942,7 @@ def test_a_pax_framed_link_span_ending_the_archive_has_no_end_marker(
     """The all-zero exception of a header-size link span does not apply: a PAX size
     frames real blocks, so the archive ends at their end with no trailer."""
     data = _pax_framed_link_then(b"\0" * 1024)
-    with open_archive(
+    with open_archive_or_pipe(
         NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
         format=ArchiveFormat.TAR,
         pipe=streaming,
@@ -4981,7 +4958,7 @@ def test_a_pax_framed_link_span_ending_the_archive_has_no_end_marker(
 def test_a_pax_framed_link_span_cut_short_is_truncated(streaming: bool) -> None:
     data = _pax_framed_link_then(b"\0" * 512)
     with (
-        open_archive(
+        open_archive_or_pipe(
             NonSeekableBytesIO(data) if streaming else io.BytesIO(data),
             format=ArchiveFormat.TAR,
             pipe=streaming,
@@ -5011,7 +4988,7 @@ def test_a_streaming_read_that_raised_keeps_the_bytes_buffered_before_it(
     source = FailsOnce(_stored_member_tar(data), seekable=not pipe)
     source.arm(at=512 + 40_000)
     mode = {"pipe": True} if pipe else {"streaming": True}
-    with open_archive(source, **mode) as reader:
+    with open_archive_or_pipe(source, **mode) as reader:
         for _member, stream in reader.stream_members():
             assert stream is not None
             got = stream.read(25_000)

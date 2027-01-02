@@ -40,9 +40,8 @@ and CRC need no child. The facts behind the choice are under [Choosing](#choosin
   every damage kind, the earlier study's repro files, backend selection. The native
   backends' cases skip when the package is not installed; CI installs none, so CI runs
   only the Python backend's.
-- `scripts/investigations/snappy_framing/`: the comparison and the fuzzer
-  ([README](../../scripts/investigations/snappy_framing/README.md)); results in
-  `results/`.
+- [`scripts/investigations/snappy_framing/`][snappy_framing]: the comparison and the
+  fuzzer ([README][readme.md]); results in `results/`.
 
 This follows the bounded-wrapper design in [the Snappy package
 study](codec-libraries-snappy-compress-utils.md) §"A bounded Snappy wrapper" and the
@@ -74,7 +73,7 @@ guidance comes from the Python framing and the Python oracle only.
 | `framed`: one stream, both backends fed two ways vs the reference | 1.6 M | 0 | 0 |
 
 The raw finding is
-[`cramjam-refuses-long-literal-tag-at-end.bin`](../../scripts/investigations/snappy_framing/results/repros/cramjam-refuses-long-literal-tag-at-end.bin),
+[`cramjam-refuses-long-literal-tag-at-end.bin`][cramjam-refuses-long-literal-tag-at-end.bin],
 hex `01 f4 00 00 00`: one byte stored as a literal with a 2-byte length field. A probe
 of literal tags 60 to 63 found three refused shapes, all a literal of one or two bytes
 at the very end of the block, with a 1- or 2-byte length field. Google Snappy,
@@ -178,3 +177,7 @@ The facts the choice was made on:
 - The CRC-32C package (`google-crc32c`, Apache-2.0, or `crc32c`, LGPL-2.1-or-later) is
   used when installed but not recommended anywhere yet.
 - Hadoop Snappy and bare raw Snappy stay out: neither has a magic to detect.
+
+[snappy_framing]: https://github.com/archivey-dev/archivey/tree/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/snappy_framing
+[readme.md]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/snappy_framing/README.md
+[cramjam-refuses-long-literal-tag-at-end.bin]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/snappy_framing/results/repros/cramjam-refuses-long-literal-tag-at-end.bin

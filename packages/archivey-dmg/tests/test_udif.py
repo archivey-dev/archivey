@@ -28,6 +28,7 @@ from archivey import (
     detect_format,
     format_availability,
     open_archive,
+    open_pipe,
 )
 from archivey.core import list_known_formats, list_supported_formats
 from archivey.cost import StreamCapability
@@ -157,9 +158,7 @@ def test_a_non_seekable_source_cannot_see_the_trailer() -> None:
     payload = b"piped"
     compressed = zlib.compress(payload)
     blob = _udif(compressed + b"\x00" * 40_000)
-    with open_archive(
-        NonSeekableBytesIO(blob), pipe=True, config=_ALWAYS_PROBE
-    ) as reader:
+    with open_pipe(NonSeekableBytesIO(blob), config=_ALWAYS_PROBE) as reader:
         assert reader.format == ArchiveFormat.ZLIB
         for _member, stream in reader.stream_members():
             assert stream is not None

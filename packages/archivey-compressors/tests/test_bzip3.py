@@ -23,6 +23,7 @@ from archivey import (
     TruncatedError,
     detect_format,
     open_archive,
+    open_pipe,
 )
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection_cost import TierSkip, TierSkipReason
@@ -105,7 +106,7 @@ def test_a_tar_inside_is_found() -> None:
 @needs_bzip3
 def test_reads_from_a_pipe_in_small_pieces() -> None:
     source = NonSeekableBytesIO((FIXTURES / "lines.txt.bz3").read_bytes())
-    with open_archive(source, pipe=True) as archive:
+    with open_pipe(source) as archive:
         for _member, stream in archive.stream_members():
             assert stream is not None
             pieces = []
@@ -183,6 +184,28 @@ def test_a_literal_block_must_decode_to_its_own_bytes() -> None:
     with pytest.raises(CorruptionError, match="literal block of 11 bytes declares 100"):
         _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
     assert pos == 9
+
+
+@needs_bzip3
+@pytest.mark.parametrize("isolation", ISOLATIONS, ids=lambda i: i.name)
+def test_a_block_that_declares_more_than_it_holds_is_refused(
+    isolation: ProcessIsolation,
+) -> None:
+    """bzip3 0.1.10 checked the CRC over the bytes the block held and returned as many as
+    the header declares, the rest uninitialized memory. Only for a block that goes
+    through LZP and not RLE (model 2), which both versions write for this text."""
+    data = b"".join(b"line %d of text text text\n" % (i % 97) for i in range(1500))
+    raw = _bz3(data)
+    ((pos, compressed, decoded),) = _blocks(raw)
+    assert decoded == len(data)
+    assert raw[pos + 8 + 8] == 2
+    forged = _with_block_header(raw, 0, compressed, decoded + 20_000)
+    with pytest.raises(CorruptionError, match="does not decode"):
+        _read(
+            io.BytesIO(forged),
+            format=archivey_compressors.BZIP3,
+            config=_config(isolation),
+        )
 
 
 @needs_bzip3

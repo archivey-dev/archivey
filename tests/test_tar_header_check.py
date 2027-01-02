@@ -29,7 +29,7 @@ from archivey.exceptions import ArchiveyError, FormatDetectionError
 from archivey.internal.backends.tar.backend import TarReadBackend
 from archivey.internal.backends.tar.parser import starts_with_header
 from archivey.internal.registry import get_registry
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 
 _FILES = {"hello.txt": b"hello, world\n", "dir/inner.txt": b"inner\n" * 100}
 
@@ -146,7 +146,7 @@ def test_short_prefix_budget_records_the_header_check(
 def test_v7_tar_opens_without_a_name(pipe: bool) -> None:
     data = _v7_tar()
     source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-    with open_archive(source, pipe=pipe) as archive:
+    with open_archive_or_pipe(source, pipe=pipe) as archive:
         assert archive.format == ArchiveFormat.TAR
         read = {
             member.name: stream.read()
