@@ -11,6 +11,7 @@ import bz2
 import contextlib
 import dis
 import functools
+import gc
 import gzip
 import hashlib
 import importlib
@@ -695,10 +696,15 @@ def _tracing(
     the count stays at ``line``, as after an interrupt nothing caught: the caller's
     walk goes on to the next line.
 
+    CPython's cyclic collector is off meanwhile. It can run inside the traced call and
+    close a stream that an earlier test dropped, and ``IOBase``'s finalizer is C code:
+    no ``__del__`` frame tells its ``close()`` from a line of the call under test.
+
     PyPy's JIT is off meanwhile. It gains nothing from a traced walk, and with it on,
     each walk makes the next ones slower, until one passes the suite's time limit."""
     hook = sys.unraisablehook
     owed = False
+    collects = not _PYPY and gc.isenabled()
 
     def taken_back(unraisable: Any) -> None:
         nonlocal owed
@@ -711,11 +717,15 @@ def _tracing(
     before = sys.gettrace()
     sys.unraisablehook = taken_back
     _set_jit("off")
+    if collects:
+        gc.disable()
     sys.settrace(each_line)
     try:
         yield
     finally:
         sys.settrace(before)
+        if collects:
+            gc.enable()
         _set_jit("default")
         sys.unraisablehook = hook
         if owed and ran[0] < line:
