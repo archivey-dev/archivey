@@ -670,7 +670,8 @@ def test_a_block_whose_output_does_not_fit_gets_no_job() -> None:
     assert jobs._held == 200
     jobs.add(3, 3, 3, lambda reserve: None, size=300)
     assert jobs.take(3) is None
-    assert jobs._held == 0
+    # A thread can still be in block 1, which counts until then.
+    _wait_until(lambda: not jobs._held)
 
 
 def test_a_block_that_no_thread_began_counts_no_output_once_it_is_taken() -> None:

@@ -610,6 +610,7 @@ def test_input_that_no_job_will_take_is_let_go(
     head = magic + bytes(50) + end if "false" in what else b""
     head += b"BZh1" + magic if "large" in what else b""
     ahead.add(head + bytes(1000))
+    _wait_until(lambda: not _decoding())  # It would keep the input a little longer.
     assert ahead.take()
     assert (jobs.needs_from is not None) is ("false" in what)
     assert (finder.needs_from is not None) is ("large" in what)
