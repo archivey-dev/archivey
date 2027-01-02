@@ -440,6 +440,44 @@ def test_the_input_of_a_dropped_block_leaves_the_pool_with_its_thread() -> None:
     assert ahead.held == 0
 
 
+def test_a_read_for_the_decoder_past_the_pool_starts_no_thread() -> None:
+    """Its thread would keep the input after a seek, so each seek could add more."""
+    _wait_until_empty()
+    go_on, others = threading.Event(), Share(POOL)
+
+    def decode(reserve: Any) -> None:
+        assert go_on.wait(10)
+
+    class Finder(_Never):
+        def feed(self, data: bytes) -> None:
+            """Each read is one block, of an unknown size."""
+            key = len(self.jobs._jobs)
+            self.jobs.add(key, 0, len(data), decode)
+
+    finder = Finder()
+    jobs = finder.jobs
+    ahead = InputAhead(finder)
+    ahead.start(0)
+    ahead.add(bytes(300))
+    _wait_until(lambda: jobs._jobs[0].started)
+    others.hold(POOL.max_bytes - 400)
+    for _ in range(3):
+        ahead.reset()
+        ahead.start(0)
+        assert not ahead.wants(300)
+        ahead.add(bytes(300))  # the decoder needs it
+        assert not jobs._jobs
+    ahead.reset()
+    go_on.set()
+    _wait_until(lambda: not jobs._leaving)
+    ahead.start(0)
+    ahead.add(bytes(300))  # It fits now.
+    assert jobs._jobs
+    ahead.reset()
+    others.hold(0)
+    _wait_until_empty()
+
+
 def test_the_input_ahead_grows_with_what_was_read() -> None:
     """A read that stops early has fetched at most about twice what it needed."""
 

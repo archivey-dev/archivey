@@ -168,6 +168,8 @@ class BlockJobs(Generic[T]):
         self._leaving: set[_Job[T]] = set()
         # Bytes of input let go of meanwhile, which those threads may still have.
         self.input_left = 0
+        # Set while the stream adds input past a limit, for the decoder alone.
+        self.no_input_room = False
         # The turn of each thread at work, here and in the pool.
         self._running: set[_Turn] = set()
         # The output of the block taken last, which the decoder gives out bit by bit.
@@ -310,10 +312,11 @@ class BlockJobs(Generic[T]):
         """Decode the block ``key``, whose input starts at the source offset ``start``
         and ends at ``end`` (in the codec's own unit). ``size`` and ``memory`` are as
         for ``fits``. A block whose ``size`` does not fit beside the others gets no
-        job, and neither does any while the ordinary decoder leaves no room."""
+        job, and neither does any while the ordinary decoder leaves no room, or with
+        ``no_input_room``."""
         job = _Job(decode, start, end, size, memory)
         with self._changed:
-            fits = not self._crowded
+            fits = not (self._crowded or self.no_input_room)
             if fits and size is not None:
                 held = self._held + size
                 fits = held <= self._max_output and self._share.try_hold(
@@ -668,16 +671,23 @@ class InputAhead:
             return
         self._pieces.append(piece)
         self.read_to += len(piece)
-        self.finder.feed(piece)
+        jobs = self.finder.jobs
+        try:
+            # Only a read for the decoder itself passes the limit, or the pool's. A thread
+            # that began a block of it would keep the piece when the decoder is done with
+            # it.
+            in_pool = self._share.try_hold(self._here)
+            jobs.no_input_room = self.held > jobs.max_input or not in_pool
+            self.finder.feed(piece)
+        finally:
+            jobs.no_input_room = False
         self._drop_unneeded()
-        if self.held > self.finder.jobs.max_input:
-            # Only a read for the decoder itself passes the limit, and that has every
-            # byte before this piece. So the block that is open does not fit beside what
-            # threads still have of dropped ones, or the one that this piece ends does
-            # not. Any other job starts where no block does: the decoder would have
-            # taken it by now.
+        if self.held > jobs.max_input:
+            # The decoder has every byte before this piece. So the block that is open
+            # does not fit beside what threads still have of dropped ones. Any job left
+            # starts where no block does: the decoder would have taken it by now.
             self.finder.give_up()
-            self.finder.jobs.drop_all()
+            jobs.drop_all()
             self._drop_unneeded()
         elif not self._share.fits(self._here):
             self.finder.give_up()
