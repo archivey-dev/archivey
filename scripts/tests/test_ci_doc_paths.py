@@ -80,7 +80,6 @@ NOT_ON_PULL_REQUESTS = (
     "accelerator-crash-search.yml",
     "accelerator-fuzz-soak.yml",
     "fsspec-consumers.yml",
-    "ppmd-native-stress.yml",
     "rapidgzip-truncation-sweep.yml",
     "writer-timestamps.yml",
 )

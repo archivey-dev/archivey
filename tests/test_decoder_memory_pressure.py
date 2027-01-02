@@ -77,9 +77,7 @@ def test_each_in_process_decoder_reports_its_memory(
 
 
 @requires("archivey_compressors")
-@pytest.mark.skipif(
-    not IN_PROCESS.package_available(deps.brotli), reason="needs brotli"
-)
+@pytest.mark.skipif(not deps.brotli.available(), reason="needs brotli")
 def test_the_brotli_decoder_reports_its_memory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

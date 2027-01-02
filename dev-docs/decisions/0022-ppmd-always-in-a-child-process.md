@@ -1,6 +1,6 @@
 # 0022 — Every PPMd member decodes in a child process
 
-- **Status:** accepted (implementation pending, with the native-decoder isolation change)
+- **Status:** superseded by [0023](0023-pyppmd-in-process-from-1-3-3.md) (2026-12-30)
 - **Date:** 2026-10-20
 - **Supersedes:** the in-process rule of the `ppmd-crash-isolation` change (2026-09-26,
   PR #481): members up to `DecoderLimits.max_ppmd_in_process_input` (16 MiB of compressed
@@ -104,13 +104,12 @@ children are recycled after a fixed number of decoders.
   the pipe. The prototype measured
   0.5 to 0.8 ms per MiB of decoded output alone; the PR #481 docstring's 450 MB/s (about
   2.2 ms per MiB) counts compressed input and decoded output together. The 30 µs is the
-  round trips alone. Measured end to end on the shipped pool (2026-10-22,
-  `scripts/investigations/bench_process_isolation.py`), a non-solid PPMd member costs about 1.4 to 2 ms
-  more than in-process, so another term dominates. Part of it is the pool's own
-  recycling: a child is retired every 64 decoders (`MAX_DECODERS_PER_CHILD`), about
-  0.2 ms per decoder at the start cost below. The rest is not traced (decoder
-  construction is the likely term). A solid folder is one decoder and pays that once.
-  `ProcessIsolation`'s docstring carries the current figures.
+  round trips alone. Measured end to end on the shipped pool (2026-10-22), a non-solid
+  PPMd member costs about 1.4 to 2 ms more than in-process, so another term dominates.
+  Part of it is the pool's own recycling: a child is retired every 64 decoders
+  (`MAX_DECODERS_PER_CHILD`), about 0.2 ms per decoder at the start cost below. The rest
+  is not traced (decoder construction is the likely term). A solid folder is one decoder
+  and pays that once. `ProcessIsolation`'s docstring carries the current figures.
 - The pool saves a process start only after a clean finish. A password-confirmation probe
   stops at its budget (64 KiB of plaintext, 1 MiB of input) or on a wrong key, and a read
   the caller abandons stops early too, so each of these retires its child and the next

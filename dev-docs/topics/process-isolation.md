@@ -2,8 +2,8 @@
 
 **In one minute.** Some decoder libraries written in C or C++ can crash the whole Python
 process on bad input. archivey runs those in a child process, so a crash ends the child
-and the caller gets an `ArchiveyError` instead. By default only the decoders seen to
-crash, plus libbzip3 as a precaution, are isolated, and children are reused, so the cost
+and the caller gets an `ArchiveyError` instead. Only rapidgzip, which has been seen to
+crash, and libbzip3, as a precaution, are isolated, and children are reused, so the cost
 is small. This page covers the settings, how children start, are reused and end, and
 what a caller sees when one dies. The guide's
 [streams and codecs](../guide/06-streams-and-codecs.md#child-processes) and
@@ -13,21 +13,14 @@ Which native decoders archivey runs in a child process, how those children are s
 reused and ended, and what a caller sees when one dies. The setting is
 `ArchiveyConfig.process_isolation`, a `ProcessIsolation`.
 
-`NATIVE_DECODERS` is deprecated since 0.8.0, and 0.9.0 removes it (§5).
-`ArchiveyConfig.UNTRUSTED` keeps it until then: `_isolation_warned` on the config marks
-the preset, and any config that has warned once, so that a `dataclasses.replace` copy
-does not warn. A copy of the preset stays silent even when the call names
-`NATIVE_DECODERS` itself: `__post_init__` cannot tell a field the caller passed from one
-copied over.
-
 Other pages own parts of this, and this page links them rather than repeating them:
 
 - [`formats/gzip.md`](../formats/gzip.md) §2.3 owns the rapidgzip child's protocol, its
   memory cap, and the takeover by the standard library when the child fails.
   [`formats/bzip2.md`](../formats/bzip2.md) §2.3 owns the same for the bzip2 accelerator.
-- [ADR 0022](../decisions/0022-ppmd-always-in-a-child-process.md) owns why every PPMd
-  member decodes in a child, and [`known-issues.md`](../known-issues.md) owns the
-  upstream defects that make the children necessary.
+- [ADR 0023](../decisions/0023-pyppmd-in-process-from-1-3-3.md) owns why PPMd decodes in
+  this process, and [`known-issues.md`](../known-issues.md) owns the upstream defects
+  that make the rapidgzip child necessary.
 - [`threat-model.md`](../threat-model.md) §"Errors are typed and honest" and §"A native
   decoder crash or MemoryError" own the guarantee and where it stops. The public version
   is [`docs/security.md`](../../docs/security.md#decoders-in-a-child-process).
@@ -43,9 +36,8 @@ describes how isolation works today and may change.
 | Guarantee | Why |
 | --- | --- |
 | **The setting changes where a decoder runs, never what it returns.** Every value gives the same bytes and the same errors for the same data. Under `NONE`, `AUTO` decodes with the standard library, and that differs from rapidgzip only for the shapes in [`docs/security.md`](../../docs/security.md) | A caller picks a value for safety or speed, and must not get another file with it |
-| **`NATIVE_DECODERS` covers every decode of archive data archivey runs**: member reads, the trial decodes of detection, password checks, seek indexes and end checks. Checksums and AES are not decoders, and may stay in the caller's process | One decode left outside would be the one a crafted file uses |
 | **A decoder that has to be isolated never runs in the caller's process instead.** When no child can start, the read raises `ResourceUnavailableError` naming `process_isolation`. The one fallback is rapidgzip chosen by `AUTO` under the default setting: the standard library decodes instead, with one warning | A caller who asked for isolation must hear that it is not there |
-| **`NONE` starts no child process to decode**. It never uses rapidgzip, so `use_rapidgzip=ON` with it is refused, and it accepts that damaged PPMd data, where pyppmd decodes it, can crash the caller's process | Some programs may not start processes. They have to know the price |
+| **`NONE` starts no child process to decode**. It never uses rapidgzip, so `use_rapidgzip=ON` with it is refused, and it accepts that a crafted `.bz3` file can crash the caller's process | Some programs may not start processes. They have to know the price |
 | **How a child ended decides the error.** A crash is `CorruptionError`. Killed, as by the out-of-memory killer, is `ResourceUnavailableError`. Any other end is `ReadError`. The last two say nothing about the data. Every later read of that stream raises the same error | A caller may discard a damaged file. It must not discard a good one because the machine ran out of memory |
 | **One member's crash is not blamed on another.** A failure in a child that served earlier decoders is tried again in a fresh one, and only that result counts. If the fresh one disagrees about bytes already returned, the read raises `ReadError`, which says nothing about the data | Children are reused, and a decoder can damage its memory without crashing at once |
 | **Children do not outlive the interpreter.** After `fork`, using a stream whose decoder is in a child raises `ArchiveyUsageError`, and closing it leaves the parent's child alone | Two processes talking to one child would mix up their data |
@@ -53,17 +45,15 @@ describes how isolation works today and may change.
 
 ## At a glance
 
-- **Three settings.** `KNOWN_CRASHES` (the default) isolates the decoders that have been
-  seen to crash, rapidgzip's DEFLATE family (`use_rapidgzip`) and pyppmd (every PPMd
-  member, unless archivey-speedups decodes it), and rapidgzip's bzip2 decoder (also
-  `use_rapidgzip`) as a precaution, because it comes from the same library. libbzip3
-  (every `.bz3` file) is isolated as a precaution too: it is a young library with
-  memory-safety fixes in its 2023 releases, and it decodes in a child under every
-  setting but `NONE`. `NATIVE_DECODERS` also isolates zlib, bz2, lzma, zstd, lz4,
-  brotli, inflate64 and compress-utils, and the trial decodes that
-  detection runs. `NONE` starts no child: pyppmd decodes in this process, and rapidgzip
-  is not used at all (`AUTO` falls back to the standard library, and `ON` is refused
-  when the config is built).
+- **Two settings.** `KNOWN_CRASHES` (the default) isolates rapidgzip (`use_rapidgzip`),
+  whose DEFLATE decoder has been seen to crash; its bzip2 decoder is isolated as a
+  precaution, because it comes from the same library. libbzip3 (every `.bz3` file) is
+  isolated as a precaution too: it is a young library with memory-safety fixes in its
+  2023 releases. Every other decoder runs in this process: zlib, bz2, lzma, zstd, lz4,
+  brotli, inflate64, compress-utils, pyppmd and archivey-speedups' kernels. `NONE`
+  starts no child: libbzip3 decodes in this process, and rapidgzip is not used at all
+  (`AUTO` falls back to the standard library, and `ON` is refused when the config is
+  built).
 - **What a caller sees when a child dies.** A crash signal (or its Windows status) is
   `CorruptionError`: a verdict on the data. SIGKILL is `ResourceUnavailableError` (a
   `ResourceLimitError`), usually the out-of-memory killer. Any other end is `ReadError`.
@@ -83,8 +73,8 @@ describes how isolation works today and may change.
   - The RAR helper program. `unrar` or `unar` runs as a separate process under every
     setting, `NONE` included; its exits are classified on their own
     ([`formats/rar.md`](../formats/rar.md) §2.3).
-  - Isolation chosen per codec. The setting picks a set of decoders; there is no list to
-    pass.
+  - A setting that isolates every native decoder. 0.9.0 removed it (§5). A caller who
+    wants that runs archivey in a process of its own.
 
 ## 1. Shape
 
@@ -92,13 +82,14 @@ describes how isolation works today and may change.
   the default because it has crashed the process on some input, and nothing at the
   Python level can avoid that state in every case. Being written in C or C++ is not a
   reason by itself: the standard library's decoders are native and stay in-process.
-  The one exception is rapidgzip's bzip2 decoder, which has not been seen to crash: it is
-  isolated as a precaution, because it comes from the same library as the DEFLATE decoder
+  The two exceptions are precautions: libbzip3, for its history
+  ([`formats/bzip3.md`](../formats/bzip3.md) §4), and rapidgzip's bzip2 decoder, which
+  comes from the same library as the DEFLATE decoder
   ([`formats/bzip2.md`](../formats/bzip2.md) §6). `scripts/investigations/accelerator_crash_search.py`
   keeps checking both rapidgzip decoders, so the rule can be undone when upstream is
   fixed.
 - **Two kinds of child, because the decoders take input in two ways.** A stream decoder
-  (zlib, bz2, lzma, zstd, lz4, brotli, inflate64, pyppmd) is pushed input and returns
+  (libbzip3, a plugin's library) is pushed input and returns
   output: the generic child (`codecs/decoder_child.py`) runs that object and nothing
   else, and the codec around it stays in the parent. rapidgzip pulls its own input,
   seeks it, and decodes ahead in threads: its child (`codecs/rapidgzip_child.py`) is
@@ -106,34 +97,24 @@ describes how isolation works today and may change.
   different reuse rules and different costs (§2.2, §2.3).
 - **A child imports nothing from archivey.** Both run `decoder_worker.py` under
   `python -P`, which imports only the decoder library. So a free-threaded parent never
-  imports pyppmd or rapidgzip under the default, and none of the libraries that turn the
-  GIL back on under `NATIVE_DECODERS`.
-- **The proxy has the library's own surface.** `codecs/isolated.py` gives each library's
-  decoder a stand-in with the same methods, picked by `natives_for(process_isolation)`. A
-  codec does not know where its decoder runs, so the codec logic has one copy.
+  imports rapidgzip, which would turn the GIL back on. pyppmd, brotli and inflate64 do
+  that in the parent, at the first stream that needs them (§6).
+- **A package codec chooses.** A `CodecHandler` whose `native_isolation` is
+  `"known_crashes"` gets its native object in a child unless the setting is `NONE`. The
+  object it gets has the same methods either way, so the codec logic has one copy.
 
 ## 2. The machinery
 
 ### 2.1 Choosing where a decoder runs
 
-`natives_for` returns `ISOLATED` for `NATIVE_DECODERS` and `IN_PROCESS` otherwise. PPMd and
-rapidgzip do not go through that choice. They decide for themselves: in a child unless the
-setting is `NONE`.
+Two places decide, and each puts the decoder in a child unless the setting is `NONE`:
 
-A few decodes happen outside the codec layer, and follow the same setting:
+- `CodecCall.native` (`internal/native_codec.py`), for a package codec that asks for a
+  child (§1). In archivey's own packages only bzip3 does.
+- the rapidgzip codecs, for the accelerator.
 
-- A deflate block that a reader or a detection check decodes whole goes through
-  `ReaderContext.inflate`, or the `inflate` a `refines` check is given, both of them
-  `inflate_block` (`internal/block_inflate.py`): the XAR table of contents, the look
-  into it that tells a macOS package from a plain XAR, and a cabinet's MSZIP blocks.
-- The ZIP and 7z shortcuts that decode a small member in one call are not used under
-  `NATIVE_DECODERS`. The member takes the normal path.
-- The trial decodes of the 7z salvage search take their decoders from
-  `natives_for_trials`, which keeps one child for the whole search (§2.2).
-
-A direct call to `zlib`, `bz2` or `lzma` on archive data breaks the promise of
-`NATIVE_DECODERS`. `refuse_decoders_in_this_process` (`tests/isolation_util.py`) makes a
-test fail on one.
+Every other codec builds its decoder in this process, through `codecs/isolated.py`'s
+`IN_PROCESS`, which also reports native memory to PyPy's collector.
 
 Whether rapidgzip is used at all is a separate decision, made by `AcceleratorMode` in
 `codecs/rapidgzip_select.py`. `AUTO` uses it only when all of these are true:
@@ -162,19 +143,13 @@ children are reused across archives.
 **Reuse, and the bounds on it** (constants at the top of `decoder_child.py`):
 
 - A closed decoder gives its child back when it ended cleanly. A decoder that reported an
-  error, died, or was interrupted ends its child instead. The exception is a search that
-  tries a decoder at many offsets of one archive (`natives_for_trials`, the 7z salvage
-  search): there the library's own error is the expected answer, so the child goes on to
-  the next offset. Hostile input would otherwise start a process or two for each
-  failure. Such a child serves that search alone and ends with it.
-- The pool keeps at most `MAX_IDLE` idle children. More are ended. The child of a 7z
-  salvage search is not counted: the pool keeps one for each search that is open, so
-  searches in several threads do not end each other's.
+  error, died, or was interrupted ends its child instead.
+- The pool keeps at most `MAX_IDLE` idle children. More are ended.
 - A child is ended after `MAX_DECODERS_PER_CHILD` decoders. A fault that corrupts memory
   without crashing at once could surface on a later decoder; the bound limits how long
   such a state can live. The decoders of one stream count as one
-  (`StreamConfig.child_stream`): they decode the same input, and a file of many tiny
-  gzip members would otherwise start a process for every 64. The re-run below still
+  (`CodecCall.native` passes the stream): they decode the same input, and a file of many
+  tiny units would otherwise start a process for every 64. The re-run below still
   covers each of them.
 - Idle children end at interpreter exit. A process made by `fork` forgets its parent's
   pool. A decoder used across a `fork` raises `ArchiveyUsageError`.
@@ -189,24 +164,10 @@ the call raises `ReadError`: the reused child gave wrong bytes, and they cannot 
 back. Past `REPLAY_LIMIT` the decoder moves to a fresh child before it sends more, so a
 long member never depends on a reused child.
 
-A `stateless` decoder (archivey-speedups' block decoders, `ChildBlockDecompress`)
-records nothing, since no call needs an earlier one. It re-runs only the failed call,
-and stays in the reused child for the whole stream. Output it already returned is not
-checked again: what covers it is the format's own checksum, where it has one (Snappy's
-CRC-32C).
-
-**A digest mismatch retires the child.** When a member's CRC or hash fails above the
-decoder, `retire_decoder_children` (`decompressor_stream.py`) walks down the member's
-wrappers (`_inner`, and a solid slice's `_stream`) and tells each decoder. Only PPMd acts
-on it (`spoil_child`): its child is ended at close instead of being given back, because a
-wrong output can be a sign of pyppmd's known issue. A PPMd child is also ended
-after any member that did not decode cleanly to its end (`PpmdDecoder._ended_cleanly`).
-
 **Releasing early.** CPython gives a child back when the last reference to its proxy
 goes. PyPy does that only at a later collection, so a reader that replaces or drops a
 decoder calls `release_decoder`, and a reader that closes calls
-`release_decoder_children`. Without these, PyPy under `NATIVE_DECODERS` once started one
-process for each gzip member, xz stream or zstd frame.
+`release_decoder_children`. Without these, PyPy starts a process for each decoder.
 
 The last reference goes only if no reference cycle holds the decoder, and a raised
 exception that the decoder keeps makes one: the traceback's frames hold the decoder. A
@@ -214,8 +175,7 @@ decoder whose child died keeps that error and raises it on every later call, so 
 an instance that is never raised and raises a copy (`_unraised`). Before that, CPython
 too held such a decoder until a collection, and a collection that finalized one inside
 other code kept that code's frames alive through `f_back`, with any decoder in their
-locals and its child. The leak oracle caught it as an order-dependent failure: a PPMd
-test right after a child-death test on the same worker.
+locals and its child. The leak oracle caught it as an order-dependent failure.
 
 **Interrupts.** A `KeyboardInterrupt` part-way through a request or reply leaves the pipe
 out of step, and every later call on that decoder raises `ArchiveyUsageError`. A decoder
@@ -275,37 +235,27 @@ accelerator off. gzip.md §2.3 has the cases.
 
 ### 2.4 PPMd
 
-`ppmd_codec.py` decodes with archivey-speedups' Rust kernel when it can run
-([`codec-kernels.md`](codec-kernels.md)): in this process, or in the generic decoder
-child under `NATIVE_DECODERS`. The rest of this section is about pyppmd, which decodes
-otherwise.
+PPMd decodes in this process, with archivey-speedups' Rust kernel when it can run
+([`codec-kernels.md`](codec-kernels.md) §2.5) and with pyppmd otherwise. pyppmd before
+1.3.3 could crash on damaged or crafted data, so archivey does not use one:
+`deps.pyppmd` reads the installed version, and an older one counts as absent, with a
+reason that names the upgrade ([ADR
+0023](../decisions/0023-pyppmd-in-process-from-1-3-3.md)).
 
-pyppmd has a known issue that can crash it on damaged or crafted data (ADR 0022,
-`ppmd_child.py`). Two measures work together:
-
-- **Where it runs:** every PPMd member in a child, unless the setting is `NONE`.
-- **How it is fed:** a member up to `DecoderLimits.max_ppmd_held_input` compressed bytes is
-  held in the parent and handed to pyppmd whole. A larger member is fed in pieces. This
-  holds under every setting. Under `NONE` it is the only protection.
-
-A solid 7z folder is one decoder for all its members, so it takes one child.
-
-When the child cannot allocate the member's model (a container memory limit,
-`RLIMIT_AS`), the member raises `ResourceUnavailableError` and does not suggest `NONE`, because
-the same allocation in-process would abort the caller.
+When the system refuses the member's model (a container memory limit, `RLIMIT_AS`),
+pyppmd raises `MemoryError`, and the member raises `ResourceUnavailableError`.
 
 ### 2.5 What crosses the boundary
 
-- **Parent to child, generic:** `OPEN` with the codec name and constructor arguments
+- **Parent to child, generic:** `OPEN` with the object's `module:Name` and its arguments
   (`marshal`), then `CALL` (method, arguments, input bytes) and `GET` (one attribute).
   Frames are tag, argument, length (`decoder_worker.FRAME`).
 - **Child to parent, generic:** the output bytes, plus a small state dictionary with each
   reply (`eof`, `needs_input`, the sizes of `unused_data` and `unconsumed_tail`). The
   parent rebuilds `unused_data` and `unconsumed_tail` from the input it sent, so those
-  bytes do not travel back. An error comes back as module, type name and message, and is
-  rebuilt as the library's type or a stand-in (`PpmdChildError`), so each codec's
-  `translate` maps it as before. A package codec's listed errors (Brotli's among them)
-  come back as `NativeError` (`CodecCall.native`).
+  bytes do not travel back. An error comes back as module, type name and message. The
+  ones the codec lists in `native_errors` reach it as `NativeError`, as they do when the
+  object runs in this process.
 - **rapidgzip:** gzip.md §2.3, "What crosses the boundary".
 - **How the child ended:** `child_process.is_crash` sorts the exit. A native fault signal
   (SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE), its Windows status, or the C runtime's
@@ -322,8 +272,7 @@ cap, no temporary directory, too many open files).
 
 | Decoder | Then |
 | --- | --- |
-| pyppmd under `KNOWN_CRASHES` or `NATIVE_DECODERS` | `ResourceUnavailableError`, which names `NONE` as the way to decode in-process (PPMd runs in a child under every other setting) |
-| Any other decoder under `NATIVE_DECODERS` | `ResourceUnavailableError`, which names `KNOWN_CRASHES` |
+| libbzip3, or a plugin's decoder that asks for a child | `ResourceUnavailableError`, which names `NONE` as the way to decode in-process |
 | rapidgzip under `AUTO` | The standard library, with one warning per process on `archivey.streams` |
 | rapidgzip under `ON` | `ResourceUnavailableError` |
 
@@ -336,17 +285,15 @@ The figures are in
 [`investigations/process-isolation-overhead.md`](../investigations/process-isolation-overhead.md);
 this section says what each cost comes from.
 
-- **The default costs nothing off PPMd and rapidgzip.** `KNOWN_CRASHES` and `NONE` time
-  the same on every other path, because nothing there is isolated.
+- **The default costs nothing off rapidgzip and `.bz3`.** `KNOWN_CRASHES` and `NONE`
+  time the same on every other path, because nothing there is isolated.
 - **A start per child.** A new Python process plus the decoder library import. The pools
   exist to pay it once for many decoders. The rapidgzip gate under `AUTO` exists because a
   rapidgzip child pays it for each stream that is not a file range in an open archive.
-- **A copy per byte.** Under `NATIVE_DECODERS` the input goes to the child and the output
-  comes back through pipes. That cost grows with the output and dominates for fast codecs
-  (zstd) and many small members. The rapidgzip child copies its output back, and its input
-  too when the source is a stream.
-- **A round trip per request.** Small for large reads; it adds up over many small
-  members, and over a non-solid 7z of many small PPMd members, each a decoder of its own.
+- **A copy per byte.** In the generic child the input goes to the child and the output
+  comes back through pipes. That cost grows with the output. The rapidgzip child copies
+  its output back, and its input too when the source is a stream.
+- **A round trip per request.** Small for large reads; it adds up over many small ones.
 - **A tail decode at the end of a ZIP or 7z DEFLATE member read through rapidgzip.** ZIP
   and 7z set `refuse_input_after_end`. When rapidgzip's output ends, the parent decodes
   with zlib from the last point of rapidgzip's complete index (`_hands_over_at_end`, then
@@ -365,10 +312,8 @@ this section says what each cost comes from.
 | What you see | Where | More |
 | --- | --- | --- |
 | A DEFLATE member that holds two streams, with a size and CRC that cover both, reads as both under rapidgzip and is `DataAfterEndError` without it | **library** / **archivey** | The end check starts from rapidgzip's last resume point (§3), which can sit in the second stream. A shorter second stream is refused either way; no known writer makes such a member. [`formats/zip.md`](../formats/zip.md) has the detail |
-| A non-solid 7z of many small PPMd members reads more slowly than under `NONE` | **archivey** | One decoder, so one request cycle, per member, and a new child every `MAX_DECODERS_PER_CHILD` (§2.2). A solid folder pays once |
-| `NATIVE_DECODERS` makes zstd and gzip reads several times slower | **archivey** | The pipe copy (§3). The setting is for hostile input where a crash must cost only the member |
 | A loop on crafted input in a child never ends | **library** | No timeout (§At a glance). Set the accelerators `OFF` for a latency budget |
-| A PPMd member raises `ResourceUnavailableError` in a frozen application or under a spawn limit | **archivey** | By design: it does not decode in-process unless `NONE` is set (§2.6) |
+| A `.bz3` file raises `ResourceUnavailableError` in a frozen application or under a spawn limit | **archivey** | By design: it does not decode in-process unless `NONE` is set (§2.6) |
 | `use_rapidgzip=ON` with `process_isolation=NONE` raises `ArchiveyUsageError` when the config is built | **archivey** | rapidgzip runs only in a child (§At a glance) |
 | A member stream used after `fork` raises `ArchiveyUsageError` | **archivey** | Its child belongs to the parent process, for the generic child (§2.2) and the rapidgzip child (§2.3) alike. Open the member again in the forked process. Closing the inherited stream there leaves the parent's child alone |
 | Under PyPy, a reader that is never closed holds its children until a collection | **library** (PyPy) | Close readers; the readers already release replaced decoders (§2.2) |
@@ -376,19 +321,17 @@ this section says what each cost comes from.
 
 ## 5. Decisions
 
-- **Isolate by observed crash, not by "native".** The bzip2 accelerator is the one
-  precaution, for its shared library (§1). Rejected: isolating every native decoder
+- **Isolate by observed crash, not by "native".** The bzip2 accelerator and
+  libbzip3 are precautions (§1). Rejected: isolating every native decoder
   by default. The cost is large for the fast codecs, and the standard library's decoders
   have no known crash.
-- **`NATIVE_DECODERS` goes in 0.9.0, with the generic decoder child** (maintainer,
-  2026-12-30; deprecated in 0.8.0). None of the decoders that only it isolates has a
-  known crash, it makes reads 1.05 to 6 times slower, and it gives every codec a second
-  code path. Rejected: keeping it as a guard against a crash nobody has found, which
-  reading in a process of your own also gives; and removing it in 0.8.0, too large a
-  change to the codec layer that late in the release.
-- **PPMd always in a child, not only above a size** (ADR 0022). Rejected: in-process up to
-  16 MiB with a feeding discipline. The discipline held only by measurement, with one
-  call between it and a crash.
+- **No setting isolates every native decoder** (maintainer, 2026-12-30;
+  `ProcessIsolation.NATIVE_DECODERS`, deprecated in 0.8.0, went in 0.9.0). None of the
+  decoders that only it isolated has a known crash, it made reads 1.05 to 6 times
+  slower, and it gave every codec a second code path. Rejected: keeping it as a guard
+  against a crash nobody has found, which reading in a process of your own also gives.
+- **pyppmd in this process from 1.3.3** (ADR 0023, which reverses ADR 0022). Rejected:
+  keeping the child for a defect that the oldest version archivey accepts does not have.
 - **`NONE` refuses `use_rapidgzip=ON`.** Rejected: rapidgzip in-process under `NONE`. Its
   abort on a truncated stream cannot be caught, and the setting would then mean "crash on
   a cut file".
@@ -408,10 +351,10 @@ this section says what each cost comes from.
 - **Does rapidgzip still crash?** `scripts/investigations/accelerator_crash_search.py` answers it. A run
   with no crash over a new release would let the DEFLATE family come back in-process,
   and with it the bzip2 decoder, which is isolated only because the DEFLATE one is.
-- **Where should brotli and inflate64 run on a free-threaded build?** Importing them turns
-  the GIL back on. Today the default only defers the import until a stream needs them
-  (`codecs/deps.py`, `LazyOptional`); `NATIVE_DECODERS` keeps them out of the parent.
-  Running them in a child under the default with the GIL off would keep it off, at the
+- **Where should brotli, inflate64 and pyppmd run on a free-threaded build?** Importing
+  them turns the GIL back on. Today the default only defers the import until a stream
+  needs them (`codecs/deps.py`, `LazyOptional`), and so it is for pyppmd. Running them
+  in a child under the default with the GIL off would keep it off, at the
   cost of the copy (§3). It would be the first isolation for a reason other than a crash.
   A proposal exists and is tracked internally; nothing is built.
 
@@ -419,7 +362,7 @@ this section says what each cost comes from.
 
 ```bash
 ./scripts/test.sh tests/test_process_isolation.py tests/test_decoder_child.py \
-    tests/test_ppmd_crash_isolation.py tests/test_rapidgzip_file_range.py \
+    tests/test_decoder_child_deaths.py tests/test_rapidgzip_file_range.py \
     tests/test_accelerator_truncation_abort.py tests/test_accelerator_takeover.py \
     tests/test_accelerator_memory_limit.py tests/test_error_translation.py
 ./scripts/test.sh --all-configs    # the configs without rapidgzip or pyppmd
@@ -428,7 +371,6 @@ this section says what each cost comes from.
 The costs:
 
 ```bash
-uv run --no-sync python scripts/investigations/bench_process_isolation.py   # NONE / KNOWN_CRASHES / NATIVE_DECODERS
 uv run --no-sync python scripts/investigations/bench_accelerator_reads.py   # reads through the rapidgzip child
 uv run --no-sync python scripts/investigations/bench_rapidgzip_child.py     # the rapidgzip child against in-process
 uv run --no-sync python scripts/investigations/bench_bzip2_child.py         # the same for bzip2
@@ -438,8 +380,8 @@ Whether the rapidgzip child is still needed: `scripts/investigations/accelerator
 
 ## 8. References
 
-- Decisions: [ADR 0022](../decisions/0022-ppmd-always-in-a-child-process.md) and its
-  2026-10-22 amendment (`max_ppmd_held_input`) ·
+- Decisions: [ADR 0023](../decisions/0023-pyppmd-in-process-from-1-3-3.md), which
+  supersedes [ADR 0022](../decisions/0022-ppmd-always-in-a-child-process.md) ·
   [ADR 0008](../decisions/0008-single-accelerator-rapidgzip.md)
 - Archived OpenSpec changes, under `openspec/changes/archive/`:
   `2026-10-20-native-decoder-process-isolation` (the setting) ·
@@ -450,8 +392,9 @@ Whether the rapidgzip child is still needed: `scripts/investigations/accelerator
   [`formats/bzip2.md`](../formats/bzip2.md) §2.3 · [`formats/7z.md`](../formats/7z.md) ·
   [`formats/zip.md`](../formats/zip.md)
 - Registers: [`known-issues.md`](../known-issues.md) §"rapidgzip accelerator: upstream
-  defects", §"`pyppmd` crashes on damaged or crafted PPMd data", §"PyPy: rapidgzip,
-  python-lz4, pyppmd and inflate64 misbehave" · [`threat-model.md`](../threat-model.md)
+  defects", §"`pyppmd` before 1.3.3 crashes on damaged or crafted PPMd data", §"PyPy:
+  rapidgzip, python-lz4, pyppmd and inflate64 misbehave" ·
+  [`threat-model.md`](../threat-model.md)
 - Investigations:
   [`process-isolation-overhead.md`](../investigations/process-isolation-overhead.md) ·
   [`rapidgzip-worker-deaths.md`](../investigations/rapidgzip-worker-deaths.md)
@@ -459,7 +402,7 @@ Whether the rapidgzip child is still needed: `scripts/investigations/accelerator
   `docs/recipes.md`
 - Code: `config.py` (`ProcessIsolation`, `AcceleratorMode`) ·
   `internal/streams/child_process.py` (spawn, exit classification) ·
-  `internal/streams/codecs/isolated.py` (`natives_for`, the proxies) ·
+  `internal/native_codec.py` (`CodecCall.native`, in this process or in a child) ·
   `codecs/decoder_child.py` and `decoder_worker.py` (the generic child) ·
   `codecs/rapidgzip_child.py`, `rapidgzip_worker.py`, `rapidgzip_select.py` ·
-  `codecs/ppmd_child.py`, `ppmd_decoder.py` · `streamtools/slice.py` (`file_region`)
+  `codecs/ppmd_decoder.py` · `streamtools/slice.py` (`file_region`)

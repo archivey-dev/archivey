@@ -1072,7 +1072,7 @@ class CabReader(IndexedReader[_Location]):
 
     def _park(self, stream: _FolderStream) -> None:
         # Two members open at once (``concurrent_operations``) can both park: the one
-        # replaced gives back its decoder child now.
+        # replaced lets go of its decoder now.
         with self._lock:
             old, self._parked = self._parked, stream
         if old is not None and old is not stream:
@@ -1254,8 +1254,8 @@ class _FolderStream:
             self._lzx_sized = size is not None
 
     def release(self) -> None:
-        """Give back the decoder child the LZX kernel holds under ``NATIVE_DECODERS``
-        now, not when the stream is collected. The stream is not read after this."""
+        """Let go of the LZX decoder now, not when the stream is collected. The stream is
+        not read after this."""
         lzx, self._lzx = self._lzx, None
         close = getattr(lzx, "close", None)
         if close is not None:

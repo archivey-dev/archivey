@@ -129,7 +129,6 @@ TUNING_SETTINGS = (
     "archivey.detection_cost.DetectionBudget.max_probe_forward_bytes",
     "archivey.config.DecoderLimits.ratio_activation_threshold",
     "archivey.config.DecoderLimits.live_ratio_activation_threshold",
-    "archivey.config.DecoderLimits.max_ppmd_held_input",
     "archivey.config.SalvageLimits.max_reported_regions",
     "archivey.config.SalvageLimits.max_search_bytes",
     "archivey.ArchiveyConfig.max_retained_diagnostic_references",

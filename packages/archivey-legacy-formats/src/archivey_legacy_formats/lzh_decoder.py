@@ -845,7 +845,7 @@ class LzhStream(ReadStream):
     @override
     def close(self) -> None:
         if self._closer is not None:
-            # Gives back the decoder child an archivey-speedups decompressor runs in.
+            # The member is done with its decompressor.
             closer, self._closer = self._closer, None
             closer()
         if self._view is not None:

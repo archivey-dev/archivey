@@ -379,7 +379,7 @@ class OptionalLibrary(OpenName):
     installed."""
     ARCHIVEY_SPEEDUPS: ClassVar[OptionalLibrary] = core_name("archivey_speedups")
     """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
-    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), Brotli
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd), Brotli
     (else brotli), and, in place of Python decoders, CAB's LZX, Unix ``compress``
     (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V filters, traditional ZIP encryption, the
     CRC-16 of LHA archives, and the LZFSE and LZVN of DMG images. The results are
@@ -459,7 +459,9 @@ class MissingComponent:
     reason: str = ""
     """Why archivey does not use the package on this interpreter, where installing it
     would not help, such as ``"archivey does not use lz4 under PyPy, where its frame
-    decoder crashes the interpreter"``. Empty when installing it is the fix."""
+    decoder crashes the interpreter"``; or why it does not use the installed version,
+    one that is too old, with the upgrade to run. Empty when installing the package is
+    the fix."""
 
     @property
     def advice(self) -> str:

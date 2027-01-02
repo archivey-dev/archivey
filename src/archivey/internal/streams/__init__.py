@@ -33,8 +33,8 @@ Package map:
 - :mod:`.codecs` — everything specific to one codec: ``Codec`` / ``StreamCodec`` /
   ``open_codec_stream`` (the uniform pull-based codec table + detection signals), each
   codec's ``<name>_codec`` descriptor, and its engine beside it (``<name>_decoder``,
-  framing and resume helpers, the 7z branch filters, the PPMd and rapidgzip child
-  processes).
+  framing and resume helpers, the 7z branch filters, the rapidgzip child
+  process).
 - :mod:`.decompressor_stream` — seekable decode *engine* (``DecompressorStream`` +
   ``Decoder`` protocol) that the codec decoders plug into.
 - :mod:`.child_process` — spawning and reaping the codec child processes.

@@ -203,9 +203,8 @@ def _windows_isolated_codec_roundtrip(
 
     Isolation pinned the flake to the ``ppmd`` label (valid solid PPMd / ``pyppmd``).
     With PPMd decodes now bounded by folder ``unpack_size``, that param runs on
-    ``win32`` again through this harness like the other codec labels; the non-blocking
-    ``PPMd native stress`` workflow / ``scripts/investigations/ppmd_native_stress.py`` keep watching
-    for regressions — see ``dev-docs/known-issues.md``.
+    ``win32`` again through this harness like the other codec labels; see
+    ``dev-docs/known-issues.md``.
 
     The child writes flushed phase breadcrumbs to ``phase.txt`` so a hard abort still
     leaves a last-known step for the parent to report.
@@ -386,7 +385,6 @@ def _windows_isolated_codec_roundtrip(
         # PPMd: previously skipped on win32 due to intermittent pyppmd STATUS_HEAP_CORRUPTION
         # on unbounded decode(..., -1). archivey now always passes folder unpack_size as
         # max_length and never does unbounded after-eof decode; see known-issues.md.
-        # Still covered by the non-blocking PPMd native stress workflow.
         pytest.param("ppmd", ("PPMD",), marks=requires("pyppmd"), id="ppmd"),
     ],
 )
@@ -770,10 +768,6 @@ def test_encrypted_ppmd_chunked_reads_roundtrip(tmp_path: Path) -> None:
     truncate them (or refuse to construct). Read via ``open(...).read(64)`` — ``read()``
     alone passes a large ``max_length`` and would hide the regression.
     """
-    if sys.platform == "win32":
-        # Valid decodes are bounded/safe, but win32 PPMd runs are isolated in the
-        # non-required stress workflow; keep required CI off the native-abort surface.
-        pytest.skip("win32 PPMd runs are covered by the isolated stress workflow")
     files = {
         "big.txt": b"alpha\n" * 4000,  # compressible -> tiny pack -> premature eof
         "nested/z.bin": b"\x00" * 20000,
@@ -2826,6 +2820,7 @@ def _overstate_ppmd_unpack_size(path: Path, unpack_size: int) -> int:
 
 @requires_binary("7z")
 @requires("pyppmd")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 @pytest.mark.parametrize("unpack_size", [56, 1 << 40], ids=["plus-1", "1TiB"])
 def test_ppmd_folder_overstating_unpack_size_is_truncated(
     tmp_path: Path, unpack_size: int
@@ -2833,10 +2828,9 @@ def test_ppmd_folder_overstating_unpack_size_is_truncated(
     """A PPMd folder declaring more output than its pack holds is a truncated member.
 
     #315 thread K6: the read used to end in a bare ``MemoryError`` from pyppmd, which
-    reads as the host running out of memory. The decode runs in a child process
-    like the other truncated-PPMd cases in ``test_ppmd_raw_streams``.
+    reads as the host running out of memory.
     """
-    from tests.test_ppmd_raw_streams import _K6_PAYLOAD, _run_ppmd_child
+    from tests.test_ppmd_raw_streams import _K6_PAYLOAD
 
     member = tmp_path / "small.txt"
     member.write_bytes(_K6_PAYLOAD)
@@ -2844,28 +2838,15 @@ def test_ppmd_folder_overstating_unpack_size_is_truncated(
     run_7z(["a", "-mhc=off", "-m0=PPMd", str(archive), str(member)], check=True)
     assert _overstate_ppmd_unpack_size(archive, unpack_size) == len(_K6_PAYLOAD)
 
-    _run_ppmd_child(
-        f"""\
-from archivey import open_archive
-from archivey.exceptions import TruncatedError
-from archivey.types import CompressionAlgorithm
-
-with open_archive({str(archive)!r}) as reader:
-    (entry,) = reader.members()
-    # 7-Zip stores what it cannot compress; a stored member never reaches PPMd.
-    assert [m.algo for m in entry.compression] == [CompressionAlgorithm.PPMD]
-    assert entry.size == {unpack_size}
-    for read_size in (-1, 64, 3_000_000_000):
-        with reader.open(entry) as stream:
-            try:
+    with open_archive(archive) as reader:
+        (entry,) = reader.members()
+        # 7-Zip stores what it cannot compress; a stored member never reaches PPMd.
+        assert [m.algo for m in entry.compression] == [CompressionAlgorithm.PPMD]
+        assert entry.size == unpack_size
+        for read_size in (-1, 64, 3_000_000_000):
+            with reader.open(entry) as stream, pytest.raises(TruncatedError):
                 while stream.read(read_size):
                     pass
-            except TruncatedError:
-                continue
-            raise SystemExit(f"read({{read_size}}) ended without TruncatedError")
-print("ok")
-"""
-    )
 
 
 # 194-byte 7z: PPMd + 7zAES, headers in the clear, one member of 51200 ``a`` bytes,
@@ -2883,17 +2864,15 @@ _AES_PPMD_WRONG_KEY_7Z = (
 
 @requires("pyppmd")
 @requires("cryptography")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_aes_ppmd_wrong_key_moves_on_to_the_next_password(tmp_path: Path) -> None:
     """A wrong key whose garbage stops PPMd short is a wrong key, not a crash.
 
     ``wrong856`` used to end password iteration with pyppmd's ``MemoryError`` before
-    ``secret`` was tried. Run in a child process like
-    the other PPMd garbage decodes.
+    ``secret`` was tried.
     """
     import base64
     import hashlib
-
-    from tests.test_ppmd_raw_streams import _run_ppmd_child
 
     raw = base64.b64decode(_AES_PPMD_WRONG_KEY_7Z)
     assert hashlib.sha256(raw).hexdigest() == (
@@ -2902,16 +2881,9 @@ def test_aes_ppmd_wrong_key_moves_on_to_the_next_password(tmp_path: Path) -> Non
     archive = tmp_path / "aes-ppmd.7z"
     archive.write_bytes(raw)
 
-    _run_ppmd_child(
-        f"""\
-from archivey import open_archive
-
-with open_archive({str(archive)!r}, password=["wrong856", "secret"]) as reader:
-    member = next(m for m in reader.members() if m.is_file)
-    assert reader.read(member) == b"a" * 51200
-print("ok")
-"""
-    )
+    with open_archive(archive, password=["wrong856", "secret"]) as reader:
+        member = next(m for m in reader.members() if m.is_file)
+        assert reader.read(member) == b"a" * 51200
 
 
 def _created_slot_record(attributes: int | None) -> SevenZipFileRecord:

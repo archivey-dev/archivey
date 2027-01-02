@@ -2080,7 +2080,6 @@ class ZipReader(ZipReaderBase):
             and self._past_damage_found is None
             and self._data_bounds().moved is None
             and self._member_decoder_config.use_rapidgzip is not AcceleratorMode.ON
-            and not self._member_decoder_config.natives.isolated
             and source is not None
             and source.size is not None
             and not source.seek_is_expensive
@@ -2173,11 +2172,7 @@ class ZipReader(ZipReaderBase):
             # says it is missing (DR-11): only the codec layer selects it.
             and not (
                 loc.method == _METHOD_DEFLATE
-                and (
-                    self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
-                    # The codec layer decodes in a child process.
-                    or self._member_decoder_config.natives.isolated
-                )
+                and self._member_decoder_config.use_rapidgzip is AcceleratorMode.ON
             )
         )
 

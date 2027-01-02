@@ -3,15 +3,15 @@
 :class:`DecoderChild` is one decoder object living in a child process. It forwards
 each call to the child unchanged and keeps the state the child reported with its last
 reply, so the codec that uses it cannot tell it from the native object, except that a
-native crash costs the member and not the caller. The proxies in
-``codecs/isolated.py`` give it each library's surface.
+native crash costs the member and not the caller. It serves a package codec's native
+object (``native_codec.ChildNative``) whose handler asks for a child under the default
+``process_isolation``: libbzip3.
 
 Children come from a small pool. A decoder takes a child of its own when it is built,
 so a crash is charged to exactly the decoder whose request was in flight, and threads
 decode in parallel. It gives the child back when it is closed or collected: the child
 waits for the next decoder, which skips the 12 to 18 ms a start costs, unless the
-decoder reported an error, died or was interrupted, or the codec is one whose known
-fault is a corruption that need not crash at once (PPMd); that child is ended. Idle
+decoder reported an error, died or was interrupted; that child is ended. Idle
 children are ended at interpreter exit, and a forked process forgets its parent's.
 """
 
@@ -25,7 +25,7 @@ import threading
 import weakref
 import zlib
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -60,12 +60,12 @@ WORKER = Path(__file__).with_name("decoder_worker.py")
 
 # The most idle children the pool keeps for any stream to take. Members are mostly read
 # one after another, so one or two are reused in turn; more than this serve only many
-# threads at once. A search's own child (``_Process.bound``) is not counted.
+# threads at once.
 MAX_IDLE = 4
 # Decoders one child serves before it is ended. A fault that corrupts a child's memory
 # without crashing it at once can surface on a later decoder; a bound on how many it
-# serves bounds how long such a state can live. The decoders of one stream (a gzip
-# file's members, one after another) count as one: they all decode the same input, and
+# serves bounds how long such a state can live. The decoders of one stream (its
+# frames, one after another) count as one: they all decode the same input, and
 # a file cut into many tiny units would otherwise start a process for every 64.
 MAX_DECODERS_PER_CHILD = 64
 # Input a decoder in a reused child records so that it can re-run in a fresh child (see
@@ -127,19 +127,11 @@ class _Process:
         self.served = 0
         # The stream the last decoder belonged to, or ``None`` when it named none.
         self.stream: object | None = None
-        # Whether a trial of ``stream`` failed here (``DecoderChild``'s ``trial``): the
-        # child then serves no other stream, as one that reported any other error
-        # serves nothing more.
-        self.bound = False
 
     def owned(self) -> bool:
         """Whether this process started the child: a process created by ``fork``
         inherits the pipes, and must not write to them or reap the child."""
         return self.pid == os.getpid()
-
-    def served_only(self, stream: object | None) -> bool:
-        """Whether every decoder this child served belonged to ``stream``."""
-        return stream is not None and self.stream is stream and self.served == 1
 
     def alive(self) -> bool:
         return self.owned() and self.proc.poll() is None
@@ -192,7 +184,7 @@ class _Pool:
     def take(self, *, fresh: bool = False, stream: object | None = None) -> _Process:
         """An idle child, or a new one; always a new one when ``fresh``. The child that
         last served ``stream`` is taken first, so two streams read in turn keep one
-        each. One bound to another stream is never taken."""
+        each."""
         if fresh:
             return _Process()
         while True:
@@ -210,18 +202,7 @@ class _Pool:
             for index, process in enumerate(self._idle):
                 if process.stream is stream:
                     return self._idle.pop(index)
-        for index in reversed(range(len(self._idle))):
-            if not self._idle[index].bound:
-                return self._idle.pop(index)
-        return None
-
-    def end_bound(self, stream: object) -> None:
-        """End the idle children bound to ``stream``, which is done."""
-        with self._lock:
-            done = [p for p in self._idle if p.bound and p.stream is stream]
-            self._idle = [p for p in self._idle if p not in done]
-        for process in done:
-            process.end()
+        return self._idle.pop() if self._idle else None
 
     def give_back(self, process: _Process, stream: object | None = None) -> None:
         if not process.owned():
@@ -243,19 +224,10 @@ class _Pool:
             process.end()
             raise
         with self._lock:
-            if process.alive() and self._has_room(process):
+            if process.alive() and len(self._idle) < MAX_IDLE:
                 self._idle.append(process)
                 return
         process.end()
-
-    def _has_room(self, process: _Process) -> bool:
-        """Whether the pool keeps ``process``: called under the lock. The children that
-        serve one search each are apart from the others: with one limit for both, the
-        open searches of other threads would leave no place for this one's child, and
-        it would start a process for every trial."""
-        if process.bound:
-            return not any(p.bound and p.stream is process.stream for p in self._idle)
-        return sum(not p.bound for p in self._idle) < MAX_IDLE
 
     def close_idle(self) -> None:
         """End every idle child. The pool stays usable."""
@@ -308,12 +280,7 @@ def _unraised(exc: Exception) -> Exception:
 
     A decoder keeps the error its child died with and raises it again on every later
     call (:class:`DecoderChild`), and the kept instance must never be the one raised
-    (see :mod:`kept_errors`). When the raise comes from a decoder that the collector
-    is finalizing (``PpmdDecoder.__del__`` sends its one-symbol decode at close), the
-    new frames also reach, through ``f_back``, the code the collection interrupted,
-    and the cycle keeps that code's locals alive past its return: a decoder there
-    keeps its child process leased. A recorded death is built fresh and carries no
-    notes.
+    (see :mod:`kept_errors`). A recorded death is built fresh and carries no notes.
     """
     return unraised(exc)
 
@@ -390,19 +357,8 @@ class DecoderChild:
     ``args`` and ``kwargs`` are the constructor's, sent with ``marshal``. ``known``
     maps the exception types the decoder raises to the types rebuilt here. ``reuse``
     lets the child serve another decoder after this one, if it ends cleanly.
-    ``stateless`` says that no call needs an earlier one, so none is run again.
-    ``setting`` names the ``process_isolation`` value that put this decoder in a child,
-    for the error raised when a fresh child is needed part-way and none can start.
     ``stream`` stands for the stream this decoder decodes a part of: decoders built one
     after another with the same object count as one toward ``MAX_DECODERS_PER_CHILD``.
-    ``trial`` is for a search that builds a decoder per candidate of one ``stream`` and
-    expects most to fail: an error in ``known`` is the library's answer about the data,
-    so the child goes on to the next candidate of the same search, and no other stream
-    (``_Process.bound``; the search ends it with ``Natives.end_trials``). In a child
-    that served nothing but this stream the error is taken without the re-run below.
-    Otherwise every failed candidate would cost a new process or two, and hostile input
-    chooses how many fail.
-
     A child that served earlier decoders may carry damage one of them left without
     crashing, so its crash or error is not blamed on this decoder at once: the decoder
     records what it sent (up to ``REPLAY_LIMIT`` bytes, then it moves to a fresh child
@@ -411,8 +367,7 @@ class DecoderChild:
     The output the caller already has is checked on the way: the re-run's output for
     each request must match it (CRC-32), or the call raises ``ReadError``, since the
     reused child gave wrong bytes that no later read can take back. Neither child's
-    verdict is then charged to the data. A ``stateless`` decoder records nothing and
-    stays in the reused child: only the call that failed runs again.
+    verdict is then charged to the data.
 
     After the child dies, every later call raises the same error again. After a request
     or its reply was interrupted (``KeyboardInterrupt`` part-way through), every later
@@ -421,12 +376,7 @@ class DecoderChild:
     reply is still in the pipe.
     """
 
-    # How a death during a request is reported: the subclass for PPMd keeps the
-    # codec's own error types.
     describe = "decoder process"
-    # Whether this decoder runs in a child under every setting but ``NONE``, which
-    # decides the advice when no child can start (``isolation_error``).
-    isolated_unless_none = False
 
     def __init__(
         self,
@@ -436,22 +386,16 @@ class DecoderChild:
         *,
         known: dict[tuple[str, str], type[Exception]] | None = None,
         reuse: bool = True,
-        stateless: bool = False,
-        setting: str = "NATIVE_DECODERS",
         native_errors: frozenset[str] = frozenset(),
         stream: object | None = None,
-        trial: bool = False,
     ) -> None:
         self._codec = codec
         self._stream = stream
-        self._trial = trial
-        self._setting = setting
         message: tuple[Any, ...] = (codec, args, kwargs or {})
         self._open_message = marshal.dumps(message)
         self._known = known or {}
         self._native_errors = native_errors
         self._reuse = reuse
-        self._stateless = stateless
         self._state: dict[str, object] = {}
         self._input = b""
         self._unused = b""
@@ -459,9 +403,6 @@ class DecoderChild:
         self._interrupted = False
         # Never raise this instance: raise ``_unraised(self._death)`` (see there).
         self._death: Exception | None = None
-        # True between the two replies to ``OPEN``: the library is imported and the
-        # decoder is being built (see ``_death_error``).
-        self._building = False
         # What was sent since ``OPEN``, while the child is a reused one (see the class
         # docstring); ``None`` in a fresh child. Each entry: the request, and the CRC-32
         # of the output it got.
@@ -473,7 +414,7 @@ class DecoderChild:
         self._holder = [_Lease(process, reuse, stream)]
         self._finalizer = weakref.finalize(self, _release, self._holder)
         try:
-            if process.served and not (trial and process.served_only(stream)):
+            if process.served:
                 self._log = []
             try:
                 self._open()
@@ -505,13 +446,9 @@ class DecoderChild:
 
     def _open(self) -> None:
         """Send ``OPEN`` and take its two replies (after the import, after the build)."""
-        self._building = False
         tag, state, output = self._exchange(OPEN, 0, (self._open_message,))
         if tag != OK:
             exc = rebuild_error(output, self._known, native=self._native_errors)
-            if isinstance(exc, KeyError):
-                # No loader for this codec name: a bug in this process.
-                raise start_error(str(exc))
             # Before its first reply the child runs only the library's import, so
             # any other error there is the import failing, whatever its type, as
             # ``deps.LazyOptional.load`` counts any exception here.
@@ -519,11 +456,9 @@ class DecoderChild:
                 "cannot start the decoder process: cannot import the "
                 f"{self._codec} library: {exc}"
             )
-        self._building = True
         tag, state, output = self._receive_raw()
         if tag != OK:
             raise rebuild_error(output, self._known, native=self._native_errors)
-        self._building = False
         self._state = state
 
     # -- requests -------------------------------------------------------------------
@@ -613,7 +548,6 @@ class DecoderChild:
         self._check_usable()
         if (
             self._log is not None
-            and not self._stateless
             and self._log_size + sum(len(part) for part in parts) > REPLAY_LIMIT
         ):
             # Past the record's bound: move before sending, so the reused child never
@@ -628,19 +562,10 @@ class DecoderChild:
         if reply != OK:
             if self._log is not None:
                 return self._rerun_fresh(tag, arg, parts)
-            exc = rebuild_error(output, self._known, native=self._native_errors)
-            process = self._lease.process
-            if (
-                self._trial
-                and process is not None
-                and isinstance(exc, tuple(self._known.values()))
-            ):
-                process.bound = True
-            else:
-                self._lease.reusable = False
-            raise exc
+            self._lease.reusable = False
+            raise rebuild_error(output, self._known, native=self._native_errors)
         self._state = state
-        if self._log is not None and not self._stateless:
+        if self._log is not None:
             self._log.append((tag, arg, parts, zlib.crc32(output)))
             self._log_size += sum(len(part) for part in parts)
         return output
@@ -680,11 +605,9 @@ class DecoderChild:
 
     def _fresh_child_error(self, exc: Exception) -> Exception:
         """The error for a fresh child that could not be started and opened part-way
-        through a member. PPMd overrides this for a model it cannot allocate."""
+        through a member."""
         if isinstance(exc, DecoderChildStartError):
-            return isolation_error(
-                str(exc), self._setting, isolated_unless_none=self.isolated_unless_none
-            )
+            return isolation_error(str(exc))
         return exc
 
     def _death_from(self, died: _Died) -> Exception:
@@ -710,8 +633,8 @@ class DecoderChild:
     def _death_error(self, returncode: int | None) -> Exception:
         """The error for a child that ended during a request (``returncode``): a crash
         is a verdict on the data, any other end is not. A death while the decoder is
-        built (``_building``) is reported the same way: the constructor's arguments come
-        from the archive. PPMd overrides this."""
+        built is reported the same way: the constructor's arguments come from the
+        archive."""
         if is_crash(returncode):
             return CorruptionError(
                 f"the {self.describe} crashed while decoding this data "
@@ -775,14 +698,6 @@ class DecoderChild:
     def has(self, name: str) -> bool:
         return name in self._state
 
-    def reported(self, name: str) -> object:
-        """The kernel attribute ``name`` that archivey-speedups' host reported with the
-        last reply (``decoder_worker._Codecs.report``)."""
-        report = self._state.get("report")
-        if not isinstance(report, dict) or name not in report:
-            raise AttributeError(name)
-        return cast("dict[str, object]", report)[name]
-
     @property
     def result(self) -> object:
         return self._state.get("result")
@@ -835,32 +750,19 @@ class DecoderChild:
         """Whether the child served another decoder before this one (tests)."""
         return self._log is not None
 
-    def spoil(self) -> None:
-        """End the child at :meth:`close` instead of giving it back: the decoder left
-        the library in a state that must not serve another decoder."""
-        self._lease.reusable = False
-
     def close(self) -> None:
         """Give the child back (or end it). Idempotent; raises only an interrupt (from
         ``reap``, which kills the child first)."""
         self._finalizer()
 
 
-def isolation_error(
-    reason: str, setting: str = "NATIVE_DECODERS", *, isolated_unless_none: bool = False
-) -> ResourceUnavailableError:
-    """The error for a decoder that ``process_isolation`` (``setting``) runs only in a
-    child process, when no child can start. ``isolated_unless_none``: the decoder runs
-    in a child under every setting but ``NONE`` (PPMd), so ``NONE`` is the only advice
-    that helps."""
-    instead = (
-        "ProcessIsolation.KNOWN_CRASHES"
-        if setting == "NATIVE_DECODERS" and not isolated_unless_none
-        else "ProcessIsolation.NONE (not recommended for files you do not trust)"
-    )
+def isolation_error(reason: str) -> ResourceUnavailableError:
+    """The error for a decoder that runs only in a child process under the default
+    ``process_isolation``, when no child can start."""
     error = ResourceUnavailableError(
-        f"{reason}. process_isolation={setting} decodes this only in a child "
-        f"process; use {instead} to decode it in this process."
+        f"{reason}. process_isolation=KNOWN_CRASHES decodes this only in a child "
+        "process; use ProcessIsolation.NONE (not recommended for files you do not "
+        "trust) to decode it in this process."
     )
     mark_no_verdict(error)
     return error

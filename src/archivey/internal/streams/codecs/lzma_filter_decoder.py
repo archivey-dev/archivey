@@ -228,7 +228,7 @@ def branch_maker(
     name = BRANCH_FILTERS.get(filter_id)
     if name is None:
         return None
-    make = getattr(kernels.filters(excluded, isolated=natives.isolated), name)
+    make = getattr(kernels.filters(excluded), name)
     return lambda: make(start_offset)
 
 

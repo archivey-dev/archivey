@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import re
 from types import ModuleType
 
 from archivey.internal import logs
@@ -51,6 +52,7 @@ class LazyOptional:
         *,
         module: str | None = None,
         present: bool | None = None,
+        minimum: tuple[int, ...] | None = None,
     ) -> None:
         self.name = name
         # The module :meth:`load` imports: ``name``'s own, or one inside it.
@@ -58,19 +60,51 @@ class LazyOptional:
         # ``present=`` overrides the lookup: ``False`` stands for an absent package
         # (also one archivey does not use here), ``True`` for an installed one (tests).
         self._present = present
+        # The oldest release to use. An older one reads as absent (:meth:`too_old`).
+        self._minimum = minimum
+        self._too_old: str | None = None
         self._module: ModuleType | None = None
         self._import_failed = False
-        # A decoder child could not import it (``failed_in_child``).
-        self.child_import_failed = False
 
     def available(self) -> bool:
         """Whether the package is installed. Does not import it."""
         if self._present is None:
             try:
-                self._present = importlib.util.find_spec(self.name) is not None
+                found = importlib.util.find_spec(self.name) is not None
             except (ImportError, ValueError):
-                self._present = False
+                found = False
+            self._present = found and not self.too_old()
         return self._present
+
+    def too_old(self) -> str:
+        """The installed version when it is older than ``minimum``, else ``""``. Does
+        not import the package. A prerelease of ``minimum`` (``1.3.3rc1``) is older
+        than it. A version that cannot be found or read does not count as old: a frozen
+        application carries the package without its metadata."""
+        if self._too_old is None:
+            old = ""
+            if self._minimum is not None:
+                from importlib.metadata import PackageNotFoundError, distribution
+
+                try:
+                    # Not ``version()``, which warns or raises ``KeyError``, by Python
+                    # version, for metadata that names no version.
+                    metadata = distribution(self.name).metadata
+                    (installed, *_) = metadata.get_all("Version") or ("",)
+                except PackageNotFoundError:
+                    installed = ""
+                release = re.match(
+                    r"([0-9]+(?:\.[0-9]+)*)([-_.]?(?:a|b|c|rc|pre|dev))?",
+                    installed.lower(),
+                )
+                if release is not None:
+                    numbers = tuple(map(int, release[1].split(".")))
+                    if numbers < self._minimum or (
+                        numbers == self._minimum and release[2]
+                    ):
+                        old = installed
+            self._too_old = old
+        return self._too_old
 
     def load(self) -> ModuleType | None:
         """The imported package, or ``None`` if it is absent or fails to import.
@@ -87,19 +121,6 @@ class LazyOptional:
                 self._import_failed = True
                 warn_import_failed(self.name, exc)
         return self._module
-
-    def failed_in_child(self, exc: BaseException) -> None:
-        """Record that a decoder child process could not import the package, and log
-        it once. Only decoders that run in a child read :attr:`child_import_failed`:
-        a child is a fresh interpreter, so this process may still import it."""
-        if not self.child_import_failed:
-            self.child_import_failed = True
-            logs.streams.warning(
-                "%r cannot be imported in a decoder process (%r); archivey decodes "
-                "there as if it were absent.",
-                str(self.name),
-                exc,
-            )
 
     def loaded(self) -> ModuleType | None:
         """The package if it has been imported already, else ``None``. Never imports.

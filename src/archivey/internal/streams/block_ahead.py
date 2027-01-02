@@ -35,7 +35,6 @@ from typing import (
     TypeVar,
 )
 
-from archivey.config import ProcessIsolation
 from archivey.internal.caller_stop import release_left_held
 from archivey.internal.streams.decode_ahead import MAX_AHEAD_BYTES
 
@@ -475,10 +474,10 @@ if hasattr(os, "register_at_fork"):
 
 def block_jobs(config: StreamConfig, *, dictionaries: bool) -> BlockJobs[Any] | None:
     """The jobs for one stream opened with ``config``, or ``None`` when it is decoded
-    without threads: they are not asked for, the decoders run in a child process, or the
-    source cannot seek or has no known size. A pipe's bytes may not have come yet, and
-    the bytes read of a source of unknown size are the ratio guard's denominator. Nor
-    with a ``max_decoder_memory`` under ``MIN_MEMORY``.
+    without threads: they are not asked for, or the source cannot seek or has no known
+    size. A pipe's bytes may not have come yet, and the bytes read of a source of
+    unknown size are the ratio guard's denominator. Nor with a ``max_decoder_memory``
+    under ``MIN_MEMORY``.
 
     The jobs together, their input and output, stay within half of
     ``max_decoder_memory``, and with the dictionaries of all decoders within the whole.
@@ -488,7 +487,6 @@ def block_jobs(config: StreamConfig, *, dictionaries: bool) -> BlockJobs[Any] | 
     cap = config.decoder_limits.max_decoder_memory
     if (
         config.decode_threads < 2
-        or config.process_isolation is ProcessIsolation.NATIVE_DECODERS
         or config.probe_read_bound is not None
         or not config.source_seekable
         or config.compressed_input_size is None

@@ -543,8 +543,6 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # Scheduled workflows that are not release gates, and why.
 NOT_RELEASE_GATES = {
     "pr-dashboard.yml": "rewrites the PR dashboard issue; it tests nothing",
-    "ppmd-native-stress.yml": "it finds pyppmd's known native crashes, which archivey "
-    "contains in a child process; a red run must not hold a release",
     "real-archives.yml": "a difference goes in an issue and never turns it red; a red "
     "run means package servers were down or the check broke",
 }

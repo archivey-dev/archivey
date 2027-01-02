@@ -1064,28 +1064,27 @@ translate: its parsers raise archivey's own errors, and a bit-flip campaign chec
 nothing else escapes (`packages/archivey-disk-images/tests/test_iso9660_parser.py`).
 Advisories that are not errors are `Diagnostic` values with stable codes and a per-code
 policy (`IGNORE` / `COLLECT` / `RAISE`), attached to the surface they concern, with
-logging as the zero-configuration projection. Native decoders known to crash on crafted
-input run in a child process: the rapidgzip accelerator for gzip, zlib, raw DEFLATE and
-bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and every PPMd member pyppmd
-decodes (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is `NONE`.
-libbzip3 runs there too, as a precaution rather than for a known crash: it had seven
-memory-safety CVEs in 2023, and archivey checks each block's framing before the native
-call (`archivey-compressors`' `bzip3_codec.py`); `NATIVE_DECODERS`, deprecated and
-removed in 0.9.0, moves every other native decoder there too
-(`internal/streams/codecs/decoder_child.py`). A fault signal there becomes
-`CorruptionError` and costs only the member; a crash in a reused child is
+logging as the zero-configuration projection. The rapidgzip accelerator, known to crash
+on crafted input, runs in a child process for gzip, zlib, raw DEFLATE and bzip2
+(`internal/streams/codecs/rapidgzip_child.py`). pyppmd before 1.3.3, known to crash too,
+is not used. libbzip3 runs in a child process unless `process_isolation` is `NONE`, as a
+precaution rather than for a known crash: it had seven memory-safety CVEs in 2023, and
+archivey checks each block's framing before the native call (`archivey-compressors`'
+`bzip3_codec.py`, `internal/streams/codecs/decoder_child.py`). A fault signal there
+becomes `CorruptionError` and costs only the member; a crash in a reused child is
 re-run in a fresh one before it is charged. A rapidgzip child stopped at its memory cap
 ([Decoder memory](#decoder-memory)) raises no error to the caller: the standard library
 reads the rest of the stream.
 
 **Residual.** `MemoryError` passes through, and an in-process native decoder can still
 abort the process ([accepted](#a-native-decoder-crash-or-memoryerror)). A plugin's
-native decoder goes to a child only when the plugin declares it (`native` on its
-`CodecHandler`). One it calls by itself runs in the caller's process under every
+native decoder goes to a child only when the plugin asks for it (`native_isolation` on
+its `CodecHandler`). One it calls by itself runs in the caller's process under every
 setting: archivey cannot see it, and a plugin is trusted code.
 
-**Tests.** `tests/test_error_translation.py`, `tests/test_ppmd_crash_isolation.py`,
-`tests/test_accelerator_truncation_abort.py`, and the fuzz layers below.
+**Tests.** `tests/test_error_translation.py`, `tests/test_ppmd_hostile_input.py`,
+`tests/test_decoder_child_deaths.py`, `tests/test_accelerator_truncation_abort.py`, and
+the fuzz layers below.
 
 ### Parsers survive hostile bytes
 
@@ -1415,28 +1414,17 @@ resume walked the whole call it was given (up to 64 KiB) before liblzma failed a
 next damaged block a few dozen bytes in, and the cost was the segment count times the
 call size: 48 s for the 360 KB file. It needs the
 caller to opt into salvage; a file with one damaged block lists in well under a second.
-A file cut into many tiny units costs
-calls, not bytes, under `ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a
-round trip to the child. A plain decode makes about one call per 64 KiB of input. A
-concatenated stream (gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new
-decoder in the child for each unit and makes about three round trips a unit. One child
-serves them all: a child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders, and
-one stream's decoders count as one (`decoder_child.py`). 6 000 one-byte units, CPython
-3.11: gzip (126 KB) 1.0 s isolated against 0.3 s or less in the parent, about 8 s a MB;
-zstd (60 KB) 1.8 s against 0.3 s, about 30 s a MB; xz (360 KB) 1.7 s; lz4 (144 KB) 1.5
-s; bzip2 streams (222 KB) 1.9 s. A normal 30 MB gzip member decodes isolated in 0.11 s.
-Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block in the
-standard library engine (the feed up to the block marker, which returns the block, and
-one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
-(671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
-of the block magic inside block data costs the same feed and drain. A 7z salvage search
-tries a decoder at each offset that could start a stream or a header, in one child for
-the whole search. A file crafted of streams that fail costs about 0.7 ms each, 18 s a MB
-against 0.8 s in the parent. A header is searched for in the last 1 MiB only, at about
-0.16 ms for each zero byte that is not followed by four more. At most four bytes in five
-are such a byte, so a file crafted for that costs at most about 135 s, against 6 s. All
-of these are linear in the input and need the caller to opt into `NATIVE_DECODERS`,
-which 0.9.0 removes. On declared seek demand, a forward seek past the known points, a
+A file cut into many tiny units costs calls, not bytes: each unit (a gzip member, a
+bzip2 or xz stream, a zstd or lz4 frame) opens a new decoder. 6 000 one-byte units read
+in 0.7 s or less, CPython 3.11. Inside one bzip2 stream, one-byte blocks cost at least
+two `bz2` calls a block in the standard library engine (the feed up to the block marker,
+which returns the block, and one empty drain call; [bzip2
+§2.3](formats/bzip2.md#23-member-data)), so 30 000 of them (671 KB) decode in 0.15 s; a
+match of the block magic inside block data costs the same feed and drain. A 7z salvage
+search tries a decoder at each offset that could start a stream or a header. A file
+crafted of streams that fail costs 0.8 s a MB. A header is searched for in the last 1
+MiB only, and a file crafted for that search costs about 6 s. All of these are linear in
+the input. On declared seek demand, a forward seek past the known points, a
 `SEEK_END` or a size query reads a Seekable Zstandard seek table, and a forward seek
 past the known points or a `SEEK_END` walks a BGZF file's members. Both scans are linear
 but run one Python step per table entry or member, and the scan is paid before the
@@ -1488,19 +1476,18 @@ stop](../docs/security.md#where-the-guarantees-stop).
 ### A native decoder crash or MemoryError
 
 Under the default `process_isolation` the stdlib `zlib`, `bz2` and `lzma`, zstd, lz4,
-brotli, inflate64 and compress-utils run in-process (`NATIVE_DECODERS` isolates them
-too until 0.9.0 removes it, and after that a caller who wants this reads the archive in
-a process of their own; under `NONE` pyppmd decodes in-process as well and rapidgzip is
-not used). So do archivey-speedups' kernels, its PPMd decoder included: Rust, with
-`unsafe` only in one allocation and in the generated Python bindings. A crash
-nobody has found yet would abort the process. pyppmd runs in a child by default because
-of a known pyppmd issue ([`known-issues.md`](known-issues.md) §`pyppmd` crashes on
-damaged or crafted PPMd data). libbzip3 runs in a child by default too, as a precaution:
-no crash is known, but it had seven memory-safety CVEs in 2023 (under `NONE` it decodes
-in-process). compress-utils' LZO1X decoder stays in-process like python-lzo before it:
-it is about 100 lines of C (`third_party/lzokay/lzokay.c` in 0.12.1) that checks every
-read and write against the input and output ends, upstream fuzzes it under ASan and
-UBSan on every pull request and nightly, and 700,000 fuzzed blocks found no crash
+brotli, inflate64, compress-utils and pyppmd run in-process (a caller who cannot accept
+that reads the archive in a process of their own). So do archivey-speedups' kernels, its
+PPMd decoder included: Rust, with `unsafe` only in one allocation and in the generated
+Python bindings. A crash nobody has found yet would abort the process. pyppmd before
+1.3.3 has a known issue that can, and is not used ([`known-issues.md`](known-issues.md)
+§`pyppmd` before 1.3.3 crashes on damaged or crafted PPMd data). libbzip3 runs in a
+child by default, as a precaution: no crash is known, but it had seven memory-safety
+CVEs in 2023 (under `NONE` it decodes in-process). compress-utils' LZO1X decoder stays
+in-process like python-lzo before it: it is about 100 lines of C
+(`third_party/lzokay/lzokay.c` in 0.12.1) that checks every read and write against the
+input and output ends, upstream fuzzes it under ASan and UBSan on every pull request and
+nightly, and 700,000 fuzzed blocks found no crash
 ([`investigations/lzo-compress-utils-vs-python-lzo.md`](investigations/lzo-compress-utils-vs-python-lzo.md)).
 Both rapidgzip decoders run in a child process;
 `scripts/investigations/accelerator_crash_search.py` tells whether they still need to.

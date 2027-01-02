@@ -33,9 +33,8 @@ How an open goes, from :func:`open_codec_stream`:
    exception translator that matches the engine.
 4. **Isolate it.** ``process_isolation`` decides which native decoders run in a child
    process, so a crash on hostile input costs the member and not the caller. Under the
-   default (``KNOWN_CRASHES``), rapidgzip, pyppmd and libbzip3 run in a child.
-   ``NONE`` runs pyppmd and libbzip3 in this process and drops rapidgzip.
-   ``NATIVE_DECODERS`` moves every native decoder into a child.
+   default (``KNOWN_CRASHES``), rapidgzip and libbzip3 run in a child. ``NONE`` runs
+   libbzip3 in this process and drops rapidgzip.
 5. **Seek and recover.** A backward seek re-decodes from the nearest seek point the
    decoder knows: an index the format carries (xz, lzip, BGZF, the Seekable Zstandard
    table), block boundaries a decoder found, or rapidgzip's index. When rapidgzip fails
@@ -55,12 +54,12 @@ The package, one module per codec plus the shared pieces:
   opening it in a child process, and handing a failed decode to the standard library.
   Checks that parse one format (the gzip first-member header probe, the zlib Adler-32
   check, the bzip2 empty-stream check) live in that codec's module.
-- Process isolation: ``isolated`` builds each native decoder in this process or as a
-  proxy to a child; ``decoder_child`` / ``decoder_worker`` are the parent and child
-  sides of that child, and ``ppmd_child`` is PPMd's use of it. ``rapidgzip_child`` /
-  ``rapidgzip_worker`` are rapidgzip's own child: it starts from the same worker script
-  and frame format, with messages of its own. ``callers_source`` marks an exception that
-  the caller's own source raised, so no layer translates it.
+- ``isolated`` builds the native decoders that run in this process.
+- Process isolation: ``decoder_child`` / ``decoder_worker`` are the parent and child
+  sides of the child that runs a package codec's native object (libbzip3's).
+  ``rapidgzip_child`` / ``rapidgzip_worker`` are rapidgzip's own child: it starts from
+  the same worker script and frame format, with messages of its own. ``callers_source``
+  marks an exception that the caller's own source raised, so no layer translates it.
 - The engines: ``<name>_decoder`` (``deflate``, ``ppmd``, ``deflate64``,
   ``xz``, ``lzip`` and ``lzma_filter``) and ``framed_decoder`` for the libraries
   that decode one stream at a time.

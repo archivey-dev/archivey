@@ -34,8 +34,7 @@ class CodecHint:
 
     ``requirement`` is the library it cannot decode without, ``present`` whether that
     library is installed and used here, and ``loads``, called when a stream opens and
-    not for a listing, whether it also imports: given ``isolated``, it leaves the import
-    to a decoder child where that is where it runs. ``install_both`` is the command that
+    not for a listing, whether it also imports. ``install_both`` is the command that
     installs the package and the library, for a listing where the package is missing.
     ``missing_speedups`` gives the absent libraries it would decode faster with.
     ``speedup_runs`` says whether archivey-speedups can decode it, for a codec that
@@ -49,7 +48,7 @@ class CodecHint:
 
     requirement: MissingComponent | None = None
     present: Callable[[], bool] | None = None
-    loads: Callable[[bool], bool] | None = None
+    loads: Callable[[], bool] | None = None
     install_both: str | None = None
     missing_speedups: Callable[[LibrariesOff], tuple[MissingComponent, ...]] | None = (
         None
@@ -73,30 +72,24 @@ LZ4_REQUIREMENT = MissingComponent(
 )
 
 
-# Both checks also run for a decoder child: a broken build then reads as absent, and lz4
-# keeps the GIL disabled.
-def _lz4_block_loads(isolated: bool) -> bool:
-    del isolated
+def _lz4_block_loads() -> bool:
     return deps.lz4_block.load() is not None
 
 
-def _lz4_loads(isolated: bool) -> bool:
+def _lz4_loads() -> bool:
     # A legacy stream decodes through ``lz4.block``. One package, warned about once.
-    return deps.lz4.load() is not None and _lz4_block_loads(isolated)
+    return deps.lz4.load() is not None and _lz4_block_loads()
 
 
-def _brotli_loads(isolated: bool) -> bool:
-    # Under ``isolated`` it may still be missing: an archivey-speedups that is installed
-    # and cannot run makes the codec look available.
-    package = deps.brotli
-    return package.available() if isolated else package.load() is not None
+def _brotli_loads() -> bool:
+    return deps.brotli.load() is not None
 
 
-def _brotli_kernel_runs(excluded: LibrariesOff, *, isolated: bool) -> bool:
+def _brotli_kernel_runs(excluded: LibrariesOff) -> bool:
     # Imported here: the kernels import the codecs package.
     from archivey.internal import kernels
 
-    return kernels.brotli(excluded, isolated=isolated)
+    return kernels.brotli(excluded)
 
 
 CODEC_HINTS: Mapping[Codec, CodecHint] = {

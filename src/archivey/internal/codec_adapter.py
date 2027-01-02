@@ -71,7 +71,6 @@ from archivey.internal.streams.codecs.base import (
     Codec,
     CodecId,
     CodecParams,
-    CodecSource,
     ForwardProbeSample,
     MetadataContext,
     ProbeChargeDecode,
@@ -89,7 +88,7 @@ from archivey.internal.streams.codecs.framed_decoder import (
     offset0_start,
     weigh_plugin_block_state,
 )
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
+from archivey.internal.streams.codecs.isolated import IN_PROCESS
 from archivey.internal.streams.codecs.registry import (
     add_alternative_codec,
     add_stream_codec,
@@ -703,13 +702,14 @@ def apply_stored_metadata(
 
 
 class LeasedDecompressor:
-    """A plugin codec's decompressor, and the lease of the speedups its handler took
+    """A plugin codec's decompressor, and the lease of the packages its handler took
     for it. It passes every attribute through to the decompressor. Its
-    ``close()`` gives back those speedups' decoder children, and the stream calls it
-    when it releases its decoder (``release_decoder``, ``release_decoder_children``
-    in decompressor_stream.py look for ``holds_decoder_child``). The lease belongs to
-    this object, so two decompressors that compare equal, or one that cannot be
-    hashed, each give back their own."""
+    ``close()`` gives back any decoder child those packages run in (archivey-speedups
+    runs in this process, and has none), and the stream calls it when it releases its
+    decoder (``release_decoder``, ``release_decoder_children`` in
+    decompressor_stream.py look for ``holds_decoder_child``). The lease belongs to this
+    object, so two decompressors that compare equal, or one that cannot be hashed, each
+    give back their own."""
 
     __slots__ = ("_lease", "_plugin", "block_starts")
 
@@ -953,20 +953,18 @@ def codec_call(
 
 def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompressor:
     """:meth:`archivey.formats.CodecCall.core_decompressor`: core's decoder for one
-    ``stream_format`` stream, under ``call.limits`` and the caller's isolation, excluded
-    methods, usage record and diagnostics (none for a detection probe), kept in the
-    call's lease so the stream gives back a decoder child
-    it holds when it releases the handler's decompressor."""
+    ``stream_format`` stream, under ``call.limits`` and the caller's excluded methods,
+    usage record and diagnostics (none for a detection probe), kept in the call's lease
+    so the stream releases it with the handler's decompressor."""
     if stream_format is not StreamFormat.XZ:
         raise codec_plugin_error(
             f"CodecCall.core_decompressor() serves StreamFormat.XZ only, not "
             f"{stream_format!r}"
         )
     speedups = speedups_of(call)
-    natives = ISOLATED if speedups.isolated else IN_PROCESS
     return speedups.lease.track(XzStreamDecompressor)(
         call.limits,
-        natives,
+        IN_PROCESS,
         speedups.usage,
         xz_filters_off(speedups.excluded_methods),
         None
@@ -1501,16 +1499,13 @@ class PackagedCodec(PluginCodec):
         if self.requirement is None:
             return uses
         codec = tuple(use for use in uses if use[0] == "codec")
-        if self._speedup_runs(
-            config.excluded_libraries,
-            isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
-        ):
+        if self._speedup_runs(config.excluded_libraries):
             # ``CodecCall.speedup`` records archivey-speedups itself.
             return codec
         # The library by the name archivey has for it, not the module's.
         return codec + StreamCodec.backend_uses(self, config)
 
-    def _speedup_runs(self, excluded: LibrariesOff, *, isolated: bool) -> bool:
+    def _speedup_runs(self, excluded: LibrariesOff) -> bool:
         """Whether archivey-speedups decodes this in place of the library in
         ``requirement`` (``CodecHint.speedup_runs``)."""
         runs = None if self.hint is None else self.hint.speedup_runs
@@ -1518,7 +1513,7 @@ class PackagedCodec(PluginCodec):
             runs is not None
             and self.entry is not None
             and not bars_provider(self.package, excluded)
-            and runs(excluded, isolated=isolated)
+            and runs(excluded)
         )
 
     @override
@@ -1534,23 +1529,6 @@ class PackagedCodec(PluginCodec):
             and not bars_provider(self.package, excluded)
             and installed(excluded)
         )
-
-    @override
-    def open(
-        self, source: CodecSource, params: CodecParams, config: StreamConfig
-    ) -> BinaryIO:
-        excluded = config.excluded_libraries
-        if (
-            config.process_isolation is ProcessIsolation.NATIVE_DECODERS
-            and not super().available(excluded)
-            and self._speedup_runs(excluded, isolated=False)
-            and not self._speedup_runs(excluded, isolated=True)
-        ):
-            # Only a decoder child is missing, and the library would need one too.
-            from archivey.internal.kernels.child import no_child_error
-
-            raise no_child_error(self.stream_name)
-        return super().open(source, params, config)
 
     @override
     def missing_speedups(
@@ -1580,11 +1558,7 @@ class PackagedCodec(PluginCodec):
     def _library_loads(self, config: StreamConfig) -> bool:
         if self.hint is None or self.hint.loads is None:
             return True
-        isolated = config.process_isolation is ProcessIsolation.NATIVE_DECODERS
-        excluded = config.excluded_libraries
-        if self._speedup_runs(excluded, isolated=isolated):
-            return True
-        return self.hint.loads(isolated)
+        return self._speedup_runs(config.excluded_libraries) or self.hint.loads()
 
     @override
     def _has_module(self, name: str) -> bool:

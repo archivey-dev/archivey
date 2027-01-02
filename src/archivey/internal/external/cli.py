@@ -458,8 +458,8 @@ def signal_exit_error(
     Not a verdict on the archive, which is why this never raises ``CorruptionError``
     or ``TruncatedError``: SIGKILL comes from outside (most often the out-of-memory
     killer), and is a ``ResourceUnavailableError`` as in ``outside_death``
-    (``archivey.internal.streams.child_process``), which classifies the end of the ppmd
-    and rapidgzip decoder children. Any other signal is a ``ReadError``, the crash
+    (``archivey.internal.streams.child_process``), which classifies the end of
+    decoder children. Any other signal is a ``ReadError``, the crash
     signals included: ``unar`` 1.10.1 crashes on some valid archives, so a crash of
     these programs does not condemn the data. That is where the two differ:
     ``outside_death`` handles only ends that are not crashes, because a decoder

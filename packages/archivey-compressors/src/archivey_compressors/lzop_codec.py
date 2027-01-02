@@ -58,8 +58,8 @@ _HEADER_PEEK = 512
 # decode (``CU_ERR_SIZE_LIMIT`` in 0.12.1).
 _SIZE_LIMIT = "decompressed size exceeds configured limit"
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
-# The names a Rust panic's type has, in this process and from a decoder child.
-_PANICS = frozenset({"PanicException", "ChildPanic"})
+# The name a Rust panic's type has.
+_PANICS = frozenset({"PanicException"})
 
 
 def _block_check(call: CodecCall) -> Callable[[int], None]:

@@ -80,7 +80,6 @@ from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.decompressor_stream import (
     _LARGE_READ_STEP,
-    retire_decoder_children,
 )
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.resume import (
@@ -1991,11 +1990,7 @@ class VerifyingStream(ReadOnlyIOStream):
         # The verifier answers some reads without the inner (``read(0)``, past the
         # end), so the closed check is here, not left to the inner.
         self._checkClosed()
-        try:
-            return self._verifier.read(self._inner, n)
-        except CorruptionError:
-            retire_decoder_children(self._inner)
-            raise
+        return self._verifier.read(self._inner, n)
 
     @override
     def readall(self) -> bytes:

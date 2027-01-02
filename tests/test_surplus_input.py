@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 import archivey
-from archivey.config import AcceleratorMode, ArchiveyConfig, DecoderLimits
+from archivey.config import AcceleratorMode, ArchiveyConfig
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
 from archivey.internal.backends.sevenzip import parser as sevenzip_parser
 from tests.conftest import (
@@ -227,12 +227,6 @@ def test_zip_lzma_without_marker_and_a_cut_size_is_corrupt(
 
 # --- ZIP PPMd8 (method 98) ----------------------------------------------------------------
 
-_PPMD_IN_A_CHILD = ArchiveyConfig(decoder_limits=DecoderLimits(max_ppmd_held_input=16))
-_PPMD_WHERE = [
-    pytest.param({}, id="in-process"),
-    pytest.param({"config": _PPMD_IN_A_CHILD}, id="child"),
-]
-
 
 def _ppmd8_member_body(payload: bytes, *, endmark: bool = True) -> bytes:
     import pyppmd
@@ -245,41 +239,37 @@ def _ppmd8_member_body(payload: bytes, *, endmark: bool = True) -> bytes:
 
 
 @requires("pyppmd")
-@pytest.mark.parametrize("where", _PPMD_WHERE)
-def test_zip_ppmd8_reads(payload: bytes, where: dict[str, object]) -> None:
+def test_zip_ppmd8_reads(payload: bytes) -> None:
     blob = _zip_member(_ppmd8_member_body(payload), payload, method=98, flags=0)
-    assert _outcome(blob, **where) == _ok(payload)
+    assert _outcome(blob) == _ok(payload)
 
 
 @requires("pyppmd")
-@pytest.mark.parametrize("where", _PPMD_WHERE)
 @pytest.mark.parametrize("tail", sorted(_TAILS))
 def test_zip_ppmd8_with_bytes_after_its_end_mark_is_corrupt(
-    payload: bytes, tail: str, where: dict[str, object]
+    payload: bytes, tail: str
 ) -> None:
     body = _ppmd8_member_body(payload) + _TAILS[tail]
     blob = _zip_member(body, payload, method=98, flags=0)
-    _assert_surplus(_outcome(blob, **where))
+    _assert_surplus(_outcome(blob))
 
 
 @requires("pyppmd")
-@pytest.mark.parametrize("where", _PPMD_WHERE)
 def test_zip_ppmd8_with_a_cut_size_is_corrupt(
-    payload: bytes, where: dict[str, object]
+    payload: bytes,
 ) -> None:
     blob = _zip_member(_ppmd8_member_body(payload), _cut(payload), method=98, flags=0)
-    _assert_surplus(_outcome(blob, **where))
+    _assert_surplus(_outcome(blob))
 
 
 @requires("pyppmd")
-@pytest.mark.parametrize("where", _PPMD_WHERE)
 def test_zip_ppmd8_without_an_end_mark_is_corrupt(
-    payload: bytes, where: dict[str, object]
+    payload: bytes,
 ) -> None:
     # 7-Zip 23.01 fails such a member too; a ZIP PPMd8 stream ends with its end mark.
     body = _ppmd8_member_body(payload, endmark=False)
     blob = _zip_member(body, payload, method=98, flags=0)
-    _assert_surplus(_outcome(blob, **where))
+    _assert_surplus(_outcome(blob))
 
 
 @requires_binary("7z")
@@ -458,36 +448,31 @@ def sz_ppmd(
     return _7z_coder_stream(_7zip(tmp_path, payload, "-t7z", "-mhc=off", "-m0=PPMd"))
 
 
-@pytest.mark.parametrize("where", _PPMD_WHERE)
-def test_7z_ppmd_reads(
-    sz_ppmd: tuple[bytes, bytes], payload: bytes, where: dict[str, object]
-) -> None:
+def test_7z_ppmd_reads(sz_ppmd: tuple[bytes, bytes], payload: bytes) -> None:
     packed, props = sz_ppmd
     blob = _codec_archive([_coder(_PPMD, props=props)], [len(payload)], packed, payload)
-    assert _outcome(blob, **where) == _ok(payload)
+    assert _outcome(blob) == _ok(payload)
 
 
-@pytest.mark.parametrize("where", _PPMD_WHERE)
 @pytest.mark.parametrize("tail", sorted(_TAILS))
 def test_7z_ppmd_with_bytes_after_it_is_corrupt(
-    sz_ppmd: tuple[bytes, bytes], payload: bytes, tail: str, where: dict[str, object]
+    sz_ppmd: tuple[bytes, bytes], payload: bytes, tail: str
 ) -> None:
     packed, props = sz_ppmd
     coder = _coder(_PPMD, props=props)
     blob = _codec_archive([coder], [len(payload)], packed + _TAILS[tail], payload)
-    _assert_surplus(_outcome(blob, **where))
+    _assert_surplus(_outcome(blob))
 
 
-@pytest.mark.parametrize("where", _PPMD_WHERE)
 def test_7z_ppmd_with_a_cut_size_is_corrupt(
-    sz_ppmd: tuple[bytes, bytes], payload: bytes, where: dict[str, object]
+    sz_ppmd: tuple[bytes, bytes], payload: bytes
 ) -> None:
     packed, props = sz_ppmd
     declared = _cut(payload)
     blob = _codec_archive(
         [_coder(_PPMD, props=props)], [len(declared)], packed, declared
     )
-    outcome = _outcome(blob, **where)
+    outcome = _outcome(blob)
     if outcome[0] == "ok" and not payload[len(declared) :].strip(b"\0"):
         pytest.skip("the cut hides only zero bytes")
     _assert_surplus(outcome)

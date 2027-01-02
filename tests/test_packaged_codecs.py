@@ -469,7 +469,7 @@ def test_its_own_worker_module_runs_where_the_setting_puts_it(
     codec = CODEC.replace("bz2.BZ2Decompressor()", "call.native()").replace(
         "    checks_content = True",
         '    checks_content = True\n    native = "toz_plugin.native:Decoder"\n'
-        '    native_errors = ("OSError",)',
+        '    native_errors = ("OSError",)\n    native_isolation = "known_crashes"',
     )
     files = _package(codec=codec, more={f"toz_plugin/{worker}": NATIVE})
     if zipped:
@@ -480,7 +480,7 @@ def test_its_own_worker_module_runs_where_the_setting_puts_it(
         autoload.register_installed(get_registry())
     else:
         _install(site, files)
-    isolation = ProcessIsolation.NATIVE_DECODERS if child else ProcessIsolation.NONE
+    isolation = ProcessIsolation.KNOWN_CRASHES if child else ProcessIsolation.NONE
     config = ArchiveyConfig(process_isolation=isolation)
     with open_stream(io.BytesIO(toz(TEXT)), config=config) as stream:
         assert stream.read() == TEXT

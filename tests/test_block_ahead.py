@@ -28,7 +28,7 @@ import pytest
 
 import archivey
 from archivey import ArchiveyConfig
-from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.config import DecoderLimits
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
 from archivey.internal.caller_stop import release_left_held
 from archivey.internal.config import AcceleratorMode, StreamConfig
@@ -334,16 +334,12 @@ def test_a_small_read_or_seek_starts_no_thread(started: list[str]) -> None:
         assert started == []
 
 
-@pytest.mark.parametrize(
-    "why", ["one thread", "a pipe", "decoders in a child process", "a decoder limit"]
-)
+@pytest.mark.parametrize("why", ["one thread", "a pipe", "a decoder limit"])
 def test_who_reads_without_threads(why: str, started: list[str]) -> None:
     source: Any = io.BytesIO(_large())
     options: dict[str, Any] = {}
     if why == "a pipe":
         source = NonSeekableBytesIO(_large())
-    elif why == "decoders in a child process":
-        options["process_isolation"] = ProcessIsolation.NATIVE_DECODERS
     elif why == "a decoder limit":
         options["decoder_limits"] = DecoderLimits(
             max_decoder_memory=block_ahead.MIN_MEMORY - 1
@@ -1213,7 +1209,6 @@ def test_the_memory_of_the_jobs_is_half_of_the_decoder_limit_when_lower() -> Non
         {"source_seekable": False},
         {"compressed_input_size": None},
         {"probe_read_bound": 100},
-        {"process_isolation": ProcessIsolation.NATIVE_DECODERS},
     ],
 )
 def test_which_configs_give_no_jobs(change: dict[str, Any]) -> None:

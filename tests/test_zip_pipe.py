@@ -37,10 +37,10 @@ from archivey import (
     UnsupportedFeatureError,
 )
 from archivey.config import (
+    AcceleratorMode,
     DecoderLimits,
     FormatPolicy,
     ListingLimits,
-    ProcessIsolation,
 )
 from archivey.cost import StreamCapability
 from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
@@ -565,17 +565,25 @@ def test_an_encrypted_file_only_marked_as_a_link_is_a_file_once_read(
         assert archive.members_report().members[0].type is MemberType.SYMLINK
 
 
-@pytest.mark.parametrize("read", [False, True])
-def test_a_link_is_not_decoded_here_when_decoders_are_isolated(
-    read: bool, monkeypatch: pytest.MonkeyPatch
+@requires("rapidgzip")
+def test_a_deflated_link_has_no_target_when_rapidgzip_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """rapidgzip needs a seekable source, so the caller's read raises, and the pass does
+    not decode the member with another decoder behind the caller's back."""
     monkeypatch.setattr(pipe_reader, "_Inflating", None)
-    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON)
     data = _windows_zip(members=[("link", _BUFFER)])
     with _open_pipe(data, config=config) as archive:
-        (_pass_whole if read else _pass_unread)(archive)
+        _pass_unread(archive)
         (link,) = archive.members_report().members
-    assert link.link_target == ("dir/a.txt" if read else None)
+    assert link.type is MemberType.SYMLINK
+    assert link.link_target is None
+    with (
+        _open_pipe(data, config=config) as archive,
+        pytest.raises(StreamNotSeekableError, match="use_rapidgzip"),
+    ):
+        _pass_whole(archive)
 
 
 def test_a_real_windows_archive() -> None:

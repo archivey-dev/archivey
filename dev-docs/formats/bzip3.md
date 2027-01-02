@@ -135,7 +135,7 @@ need it skip.
 libbzip3 had several memory-safety fixes in its 2023 releases (out-of-bounds reads and writes
 on crafted blocks). archivey's answer, ruled by davi when the format was added:
 
-- libbzip3 runs in a child process under `KNOWN_CRASHES` and `NATIVE_DECODERS`, as pyppmd does;
+- libbzip3 runs in a child process under `KNOWN_CRASHES`, the default;
   the parent imports `bz3` only under `NONE`.
 - Every size libbzip3 would trust is range-checked first (§2).
 - The block size is checked against the decoder memory cap before allocation.

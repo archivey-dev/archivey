@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import zlib
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
@@ -49,14 +48,6 @@ def test_damage_is_corruption(isolation: ProcessIsolation) -> None:
         context.inflate(b"not a zlib stream", 100)
 
 
-def test_no_native_decoder_runs_here_when_the_caller_asked_for_none() -> None:
-    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
-    context = _context(config=config)
-    stored = zlib.compress(_PLAIN)
-    with patch.object(zlib, "decompressobj", side_effect=AssertionError("in process")):
-        assert context.inflate(stored, 1 << 20) == (_PLAIN, True)
-
-
 @pytest.mark.parametrize("isolation", list(ProcessIsolation))
 def test_a_size_past_what_zlib_takes(isolation: ProcessIsolation) -> None:
     """A reader may pass a 64-bit size a header states."""
@@ -90,35 +81,6 @@ def streams_counted(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     monkeypatch.setattr(decoder_child._Pool, "give_back", counting)
     decoder_child.POOL.close_idle()
     return counts
-
-
-def test_a_decoder_child_counts_the_blocks_of_one_stream_as_one(
-    streams_counted: list[int],
-) -> None:
-    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
-    context = _context(config=config)
-    for seed in (b"a", b"b"):
-        for block, before in zip(*_chain(5, seed), strict=True):
-            context.inflate(block, 1000, wbits=-15, dictionary=before or None)
-    assert streams_counted == [1] * 5 + [2] * 5
-
-
-def test_a_decoder_child_never_counts_two_streams_as_one(
-    streams_counted: list[int],
-) -> None:
-    """Unrelated blocks count each, and so do the blocks of streams read in turn."""
-    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
-    context = _context(config=config)
-    for _ in range(3):
-        context.inflate(zlib.compress(_PLAIN), 1 << 20)
-    assert streams_counted == [1, 2, 3]
-    first, second = _chain(3, b"a"), _chain(3, b"b")
-    for number in range(3):
-        for blocks, before in (first, second):
-            context.inflate(
-                blocks[number], 1000, wbits=-15, dictionary=before[number] or None
-            )
-    assert streams_counted == list(range(1, 10))
 
 
 @pytest.mark.parametrize("size", [0, -1, True, 1.5])

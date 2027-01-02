@@ -652,10 +652,6 @@ class AheadStream(ReadOnlyIOStream):
                 left -= skipped
         self._on_serial = True
 
-    def decoder_layers_below(self) -> tuple[BinaryIO]:
-        """``serial``, for ``retire_decoder_children``."""
-        return (self._serial,)
-
     @override
     def close(self) -> None:
         if self.closed:

@@ -18,7 +18,7 @@ from archivey import (
     open_archive,
     open_pipe,
 )
-from archivey.config import DecoderLimits, ProcessIsolation
+from archivey.config import DecoderLimits
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 
@@ -79,14 +79,6 @@ def test_reads_from_a_pipe() -> None:
     assert got == [_DATA]
 
 
-@pytest.mark.parametrize(
-    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
-)
-def test_reads_in_and_out_of_process(isolation: ProcessIsolation) -> None:
-    config = ArchiveyConfig(process_isolation=isolation)
-    assert _read(io.BytesIO(_mozlz4(_DATA)), config=config) == _DATA
-
-
 @pytest.mark.parametrize("block", [None, b""], ids=["lz4-token", "no-block"])
 def test_an_empty_file_reads_empty(block: bytes | None) -> None:
     assert _read(io.BytesIO(_mozlz4(b"", block=block))) == b""
@@ -97,16 +89,10 @@ def test_a_file_cut_after_its_header_is_truncated() -> None:
         _read(io.BytesIO(_mozlz4(_DATA)[:12]), format=archivey_compressors.MOZLZ4)
 
 
-@pytest.mark.parametrize(
-    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
-)
-def test_a_damaged_block_raises(isolation: ProcessIsolation) -> None:
-    """lz4's error is the same ``CorruptionError`` whether the block decoded in a
-    child or here."""
+def test_a_damaged_block_raises() -> None:
     good = _mozlz4(_DATA)
-    config = ArchiveyConfig(process_isolation=isolation)
     with pytest.raises(CorruptionError, match="Error reading mozlz4 file"):
-        _read(io.BytesIO(good[:-40] + b"\xff" * 40), config=config)
+        _read(io.BytesIO(good[:-40] + b"\xff" * 40))
 
 
 def test_a_cut_header_is_truncated() -> None:

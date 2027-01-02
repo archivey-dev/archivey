@@ -1,7 +1,6 @@
 """archivey-speedups' kernel objects with archivey's errors.
 
-Each class here wraps one object of the package (or its stand-in in a decoder child,
-:mod:`archivey.internal.kernels.child`) and keeps its API. A method raises the
+Each class here wraps one object of the package and keeps its API. A method raises the
 package's errors as archivey's with the same message (``CorruptDataError`` as
 ``CorruptionError``, ``TruncatedDataError`` as ``TruncatedError``,
 ``UnsupportedDataError`` as ``UnsupportedFeatureError``), and a Rust panic as
@@ -19,7 +18,6 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from archivey.exceptions import ResourceUnavailableError
 from archivey.internal.kernels._select import (
-    Kernels,
     Latch,
     codec_errors,
     panic_to_corruption,
@@ -33,14 +31,13 @@ _T = TypeVar("_T")
 
 
 class _Guarded:
-    """One package object: its calls go through :meth:`_run`. CRC-16, ZipCrypto and
-    BCJ2 run in this process only, so they take the package module itself."""
+    """One package object: its calls go through :meth:`_run`."""
 
     __slots__ = ("__weakref__", "_k", "_latch", "_module")
 
     _label = ""
 
-    def __init__(self, module: Kernels, make: Callable[[], Any]) -> None:
+    def __init__(self, module: ModuleType, make: Callable[[], Any]) -> None:
         self._module = module
         self._latch = Latch(self._label)
         with codec_errors(module, self._label):
@@ -51,10 +48,8 @@ class _Guarded:
             return call()
 
     def close(self) -> None:
-        """Give back the decoder child the object holds, if it is in one."""
-        close = getattr(self._k, "close", None)
-        if close is not None:
-            close()
+        """Nothing to do: the object's memory goes with it. The interfaces in
+        :mod:`archivey.speedups` have it."""
 
 
 # ── CRC-16/ARC ────────────────────────────────────────────────────────────────────────
@@ -100,7 +95,7 @@ class ZipCryptoDecryptor(_Guarded):
         super().__init__(module, lambda: module.zipcrypto.Decryptor(password))
 
     @classmethod
-    def _of(cls, module: Kernels, kernel: Any) -> ZipCryptoDecryptor:
+    def _of(cls, module: ModuleType, kernel: Any) -> ZipCryptoDecryptor:
         self = cls.__new__(cls)
         self._module = module
         self._latch = Latch(cls._label)
@@ -126,9 +121,6 @@ class BranchDecoder(_Guarded):
 
     __slots__ = ()
 
-    # Its kernel object may be in a decoder child (``release_decoder``).
-    holds_decoder_child = True
-
     def decode(self, data: bytes | bytearray | memoryview) -> bytes:
         return self._run(lambda: self._k.decode(data))
 
@@ -148,7 +140,7 @@ class Arm64Decoder(BranchDecoder):
     __slots__ = ()
     _label = "ARM64"
 
-    def __init__(self, module: Kernels, start_offset: int = 0) -> None:
+    def __init__(self, module: ModuleType, start_offset: int = 0) -> None:
         super().__init__(module, lambda: module.filters.Arm64Decoder(start_offset))
 
 
@@ -156,7 +148,7 @@ class RiscvDecoder(BranchDecoder):
     __slots__ = ()
     _label = "RISC-V"
 
-    def __init__(self, module: Kernels, start_offset: int = 0) -> None:
+    def __init__(self, module: ModuleType, start_offset: int = 0) -> None:
         super().__init__(module, lambda: module.filters.RiscvDecoder(start_offset))
 
 
@@ -165,14 +157,14 @@ class RiscvDecoder(BranchDecoder):
 
 def _one_size(kernel: str, out_size: int | None, max_size: int | None) -> None:
     """Raise ``TypeError`` unless exactly one size is given, as the Python twins do.
-    Checked before the package's call, since a child's proxy passes only one on."""
+    Checked before the package's call, for one message."""
     if (out_size is None) == (max_size is None):
         raise TypeError(
             f"{kernel}.decompress() takes exactly one of out_size= and max_size="
         )
 
 
-def lzo1x_decompress(module: Kernels) -> BlockDecompress:
+def lzo1x_decompress(module: ModuleType) -> BlockDecompress:
     """The package's ``lzo1x.decompress(block, *, out_size= | max_size=)``."""
     kernel = module.lzo1x.decompress
 
@@ -197,7 +189,7 @@ def lzo1x_decompress(module: Kernels) -> BlockDecompress:
 _BLOCK_LABELS = {"adc": "ADC", "lzfse": "LZFSE", "lzvn": "LZVN", "snappy": "Snappy"}
 
 
-def block_decompress(module: Kernels, kernel: str) -> BlockDecompress:
+def block_decompress(module: ModuleType, kernel: str) -> BlockDecompress:
     """The package's ``decompress`` of ``kernel`` (``adc``, ``lzfse``, ``lzvn`` or
     ``snappy``), with ``lzo1x.decompress``'s shape."""
     decompress = getattr(module, kernel).decompress
@@ -228,12 +220,9 @@ class LzwDecompressor(_Guarded):
     __slots__ = ()
     _label = "LZW"
 
-    # Its kernel object may be in a decoder child (``release_decoder``).
-    holds_decoder_child = True
-
     def __init__(
         self,
-        module: Kernels,
+        module: ModuleType,
         *,
         max_width: int | None = None,
         block_mode: bool | None = None,
@@ -301,9 +290,6 @@ class _StreamDecompressor(_Guarded):
 
     __slots__ = ()
 
-    # Its kernel object may be in a decoder child (``release_decoder``).
-    holds_decoder_child = True
-
     def decompress(
         self, data: bytes | bytearray | memoryview, max_length: int = -1
     ) -> bytes:
@@ -328,7 +314,7 @@ class BrotliDecompressor(_StreamDecompressor):
     __slots__ = ()
     _label = "Brotli"
 
-    def __init__(self, module: Kernels) -> None:
+    def __init__(self, module: ModuleType) -> None:
         super().__init__(module, lambda: module.brotli.Decompressor())
 
     @override
@@ -361,7 +347,7 @@ class ZipLegacyDecompressor(_EndInputDecompressor):
     _label = "ZIP legacy"
 
     def __init__(
-        self, module: Kernels, method: int, size: int | None, flags: int = 0
+        self, module: ModuleType, method: int, size: int | None, flags: int = 0
     ) -> None:
         super().__init__(
             module, lambda: module.zip_legacy.Decompressor(method, size, flags)
@@ -376,7 +362,7 @@ class PpmdDecompressor(_EndInputDecompressor):
 
     def __init__(
         self,
-        module: Kernels,
+        module: ModuleType,
         variant: int,
         order: int,
         mem_size: int,
@@ -400,7 +386,7 @@ class PpmdDecompressor(_EndInputDecompressor):
             return super().decompress(data, max_length)
         except MemoryError as exc:
             # The first call allocates the model the archive declares.
-            from archivey.internal.streams.codecs.ppmd_child import (
+            from archivey.internal.streams.codecs.ppmd_decoder import (
                 model_allocation_message,
             )
 
@@ -417,10 +403,7 @@ class LzhDecompressor(_Guarded):
     __slots__ = ()
     _label = "LZH"
 
-    # Its kernel object may be in a decoder child (``release_decoder``).
-    holds_decoder_child = True
-
-    def __init__(self, module: Kernels, method: str, size: int) -> None:
+    def __init__(self, module: ModuleType, method: str, size: int) -> None:
         super().__init__(module, lambda: module.lzh.Decompressor(method, size))
 
     def decompress(
@@ -453,11 +436,8 @@ class LzxDecompressor(_Guarded):
     __slots__ = ()
     _label = "LZX"
 
-    # Its kernel object may be in a decoder child (``release_decoder``).
-    holds_decoder_child = True
-
     def __init__(
-        self, module: Kernels, window_bits: int, *, output_size: int | None = None
+        self, module: ModuleType, window_bits: int, *, output_size: int | None = None
     ) -> None:
         super().__init__(
             module,

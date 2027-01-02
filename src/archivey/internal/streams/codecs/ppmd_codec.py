@@ -3,19 +3,17 @@ when it can run, else by pyppmd.
 
 The parameters come from the container: a 7z coder's properties blob, or ZIP's order,
 memory size and restore method. The declared model memory is checked against
-``DecoderLimits`` before a decoder is built. archivey-speedups' decoder is Rust with
-checked memory access, so it runs as the other kernels do: in this process unless
-``process_isolation`` is ``NATIVE_DECODERS``. pyppmd has crashed on damaged data, so it
-runs in a child process unless ``process_isolation`` is ``NONE`` (``ppmd_decoder``,
-``ppmd_child``).
+``DecoderLimits`` before a decoder is built. Both decoders run in this process. pyppmd
+before 1.3.3 can crash it on damaged data, so an older one reads as not installed
+(``deps.PYPPMD_MINIMUM``, ADR 0023).
 """
 
 from __future__ import annotations
 
 import struct
+from dataclasses import replace
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 
-from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -36,7 +34,6 @@ from archivey.internal.streams.codecs.base import (
     CodecSource,
     StreamCodec,
 )
-from archivey.internal.streams.codecs.ppmd_child import ppmd_child_unavailable_reason
 from archivey.internal.streams.codecs.ppmd_decoder import PpmdDecompressorStream
 from archivey.internal.streams.decompressor_stream import truncated_message
 from archivey.types import BackendKindStr, MissingComponent, OptionalLibrary
@@ -134,6 +131,21 @@ class PpmdCodec(StreamCodec):
         return deps.pyppmd.available()
 
     @override
+    def requirement_under(self, excluded: LibrariesOff) -> MissingComponent | None:
+        requirement = super().requirement_under(excluded)
+        old = deps.pyppmd.too_old()
+        if requirement is None or not old or requirement.reason:
+            return requirement
+        # Installed, so "install it" is not the fix.
+        minimum = ".".join(map(str, deps.PYPPMD_MINIMUM))
+        return replace(
+            requirement,
+            reason=f"archivey needs pyppmd {minimum} or newer, and pyppmd {old}, which "
+            "can crash on damaged data, is installed: run "
+            f"pip install 'pyppmd>={minimum}'",
+        )
+
+    @override
     def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
         if super().available(excluded):
             return True
@@ -158,10 +170,7 @@ class PpmdCodec(StreamCodec):
         # Imported here: the kernels import the codecs package.
         from archivey.internal import kernels
 
-        make = kernels.ppmd(
-            config.excluded_libraries,
-            isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
-        )
+        make = kernels.ppmd(config.excluded_libraries)
         if make is not None:
             library = OptionalLibrary.ARCHIVEY_SPEEDUPS
             stream = self.open_framed(source, params, config)
@@ -177,10 +186,7 @@ class PpmdCodec(StreamCodec):
         """archivey-speedups' decoder, for :meth:`open_framed`."""
         from archivey.internal import kernels
 
-        make = kernels.ppmd(
-            config.excluded_libraries,
-            isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
-        )
+        make = kernels.ppmd(config.excluded_libraries)
         assert make is not None, "open() chose this decoder"
         variant, order, mem_size = _model(params, config)
         return make(
@@ -191,37 +197,15 @@ class PpmdCodec(StreamCodec):
             size=params.unpack_size,
         )
 
-    def _refuse_without_a_child(self, config: StreamConfig) -> None:
-        """Raise ``ResourceUnavailableError`` when archivey-speedups could decode this
-        in this process and only a decoder child is missing. pyppmd would need a child
-        too, so neither installing it nor ``NONE``, its own advice, is the way out."""
-        from archivey.internal import kernels
-        from archivey.internal.kernels.child import no_child_error
-
-        if (
-            config.process_isolation is ProcessIsolation.NATIVE_DECODERS
-            and kernels.ppmd(config.excluded_libraries, isolated=False) is not None
-        ):
-            raise no_child_error("PPMd")
-
     def _open_pyppmd(
         self,
         source: CodecSource,
         params: CodecParams,
         config: StreamConfig,
     ) -> BinaryIO:
-        # Every PPMd member pyppmd decodes runs in a child unless NONE, so this process
-        # does not import pyppmd then (it re-enables the GIL on a free-threaded build).
+        # Checked before the import, which re-enables the GIL on a free-threaded build.
         excluded = config.excluded_libraries
-        if self.excluded_by(excluded):
-            present = False
-        elif config.process_isolation is ProcessIsolation.NONE:
-            present = deps.pyppmd.load() is not None
-        else:
-            present = deps.pyppmd.available()
-        if not present or ppmd_child_unavailable_reason() is not None:
-            self._refuse_without_a_child(config)
-        if not present:
+        if self.excluded_by(excluded) or deps.pyppmd.load() is None:
             raise self._missing("PPMd streams", excluded=excluded)
         model = _model(params, config)
         # Prefer an explicit ``pack_size``; fall back to the sized source length
@@ -238,10 +222,8 @@ class PpmdCodec(StreamCodec):
             restore_method=params.ppmd_restore_method,
             unpack_size=params.unpack_size,
             pack_size=pack_size,
-            max_held_input=config.decoder_limits.max_ppmd_held_input,
             collector=config.collector,
             refuse_input_after_end=config.refuse_input_after_end,
-            isolation=config.process_isolation,
         )
 
     @override

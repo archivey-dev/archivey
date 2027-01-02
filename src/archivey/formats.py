@@ -639,9 +639,6 @@ class NeedsPassword(Generic[UnlockedT, ResultT]):
     request). ``None`` for a yielded request."""
 
 
-# How far back a deflate block refers.
-_DEFLATE_WINDOW = 32 * 1024
-
 DEFAULT_TRAILING_SCAN = MAX_TRAILING_SCAN
 """How far past an archive's end archivey looks for bytes that are not zero padding:
 1 MiB, the distance its own readers look past ZIP, 7z, RAR, TAR, ISO, cpio and
@@ -1718,9 +1715,6 @@ class ReaderContext:
         # Decodes stored paths that are not UTF-8. A built-in reader that decodes its
         # names itself (ISO) uses it directly.
         self._names = NameFallback(encoding)
-        # What the last :meth:`inflate` left for a block that continues it, and the
-        # object that stands for its chain of blocks (:meth:`_block_chain`).
-        self._last_inflated: tuple[bytes, object] | None = None
         self._charge_key_derivation = charge_key_derivation
         # The open reader's resource-usage recorder, for a built-in reader that checks
         # a declared allocation itself (``check_decoder_memory``), or that calls a
@@ -1735,14 +1729,6 @@ class ReaderContext:
         self._hold = hold
         self._charge_metadata = charge_metadata
         self._open_nested = open_nested
-        from archivey.internal.kernels import KernelLease
-
-        # The kernel objects ``speedup()`` handed out, given back at close. Not a
-        # class annotation: the kernels module imports this one, so the name would not
-        # resolve for ``typing.get_type_hints``. Made here, not on first use: two
-        # threads asking at once would each make one, and what the lost one tracked
-        # would never be given back.
-        self._kernel_lease = KernelLease()
 
     @property
     def encoding(self) -> str | None:
@@ -2053,32 +2039,16 @@ class ReaderContext:
             crc = context.speedup("crc16_arc") or my_crc16
 
         ``None`` when archivey-speedups is not installed, too old for this speedup, or
-        excluded by the caller's library policy, and, for a decoder (every name but the
-        ``"crc16_arc"`` and ``"crc32c"`` checksums, which run in this process under
-        every setting), under ``ProcessIsolation.NATIVE_DECODERS`` when no decoder child
-        can run it. The names and their interfaces are in :mod:`archivey.speedups`.
-        archivey gives back the decoder child of every object made from the result when
-        the reader closes. Another name raises ``PluginError``."""
+        excluded by the caller's library policy. The names and their interfaces are in
+        :mod:`archivey.speedups`. Another name raises ``PluginError``."""
         # Checked here, not by ``_while_open``: the decorator would hide the
         # overloads' signatures.
         closed = self._closed
         if closed is not None and closed():
             raise closed_reader_error("ReaderContext.speedup()")
         from archivey.internal import kernels
-        from archivey.internal.config import ProcessIsolation
 
-        config = self._config
-        return kernels.for_plugin(
-            name,
-            config.formats._libraries_off,
-            isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
-            lease=self._kernel_lease,
-        )
-
-    def _release_kernels(self) -> None:
-        """Give back the decoder children of the kernel objects :meth:`speedup` handed
-        out. The adapter calls it when the reader closes."""
-        self._kernel_lease.release()
+        return kernels.for_plugin(name, self._config.formats._libraries_off)
 
     @_while_open
     def require_library(self, name: str, *, purpose: str) -> None:
@@ -2662,9 +2632,8 @@ class ReaderContext:
 
         For a small deflate block a reader decodes itself: a compressed header or table,
         or a block that continues the one before it (CAB's MSZIP), which
-        :meth:`decompress_block` cannot decode. Call this rather than ``zlib``: under
-        ``ProcessIsolation.NATIVE_DECODERS`` the caller is promised that no native
-        decoder reads archive data in its own process, and zlib is one.
+        :meth:`decompress_block` cannot decode. It raises archivey's errors, and bounds
+        the output.
 
         ``wbits`` is as for ``zlib.decompressobj``: 15 for a zlib stream, -15 for raw
         deflate. ``dictionary`` is the output the block may refer back to, its last
@@ -2676,38 +2645,8 @@ class ReaderContext:
         One that is not an ``int`` of 1 or more raises ``PluginError``.
         """
         from archivey.internal.block_inflate import inflate_block
-        from archivey.internal.config import ProcessIsolation
 
-        isolation = self._config.process_isolation
-        chain = None
-        if isolation is ProcessIsolation.NATIVE_DECODERS:
-            chain = self._block_chain(dictionary)
-        output, ended = inflate_block(
-            isolation,
-            data,
-            max_size,
-            wbits=wbits,
-            dictionary=dictionary,
-            stream=chain,
-        )
-        if chain is not None:
-            window = (dictionary or b"") + output[-_DEFLATE_WINDOW:]
-            self._last_inflated = (window[-_DEFLATE_WINDOW:], chain)
-        return output, ended
-
-    def _block_chain(self, dictionary: bytes | None) -> object:
-        """What stands for the stream a block belongs to, where a decoder child counts
-        the streams it served: the last call's object when ``dictionary`` is the output
-        that call left, and a new one otherwise.
-
-        So the blocks of one CAB folder count as one stream, and each folder's first
-        block, which has no dictionary, starts a new one. Folders read in turn count
-        each block, which ends a child sooner, unless their data is the same. A bare
-        object, since an idle child holds on to it."""
-        last = self._last_inflated
-        if dictionary and last is not None and last[0] == dictionary:
-            return last[1]
-        return object()
+        return inflate_block(data, max_size, wbits=wbits, dictionary=dictionary)
 
 
 class _FormatReader(ABC):
@@ -3320,21 +3259,11 @@ class CodecCall:
 
             make = call.speedup("lzw") or my_lzw.Decompressor
 
-        archivey gives back the decoder child of every object made from the
-        result when the stream closes, or when ``decompressor()`` raises. The
-        decompressor it returns may compare equal to another, or have no hash: each
-        one gives back only its own. A decoder it gives is listed in the reader's
-        ``backends_used``."""
+        A decoder it gives is listed in the reader's ``backends_used``."""
         from archivey.internal import kernels
 
         state = kernels.speedups_of(self)
-        found = kernels.for_plugin(
-            name,
-            state.excluded,
-            isolated=state.isolated,
-            lease=state.lease,
-            codec=True,
-        )
+        found = kernels.for_plugin(name, state.excluded, codec=True)
         if found is not None and state.usage is not None and self.probe_bound is None:
             state.usage.note_backend("library", "archivey_speedups", state.label)
         return found
@@ -3445,16 +3374,13 @@ class CodecCall:
 
         The decoder decodes one xz stream; bytes fed after its end are in its
         ``unused_data``. It runs under this call's :attr:`limits`, refusing a
-        dictionary over ``max_decoder_memory`` before it allocates it, and under the
-        caller's process isolation, and the dictionary each stream declares is
-        counted in the caller's resource usage, as for a ``.xz`` file. It refuses a
-        block that runs a filter the caller's ``FormatPolicy`` excludes, and reports a
-        check liblzma cannot compute as ``DIGEST_UNVERIFIABLE``. It raises
-        archivey's own exceptions (``CorruptionError``, ``ResourceLimitError``,
-        ``UnsupportedFeatureError``), so :meth:`CodecHandler.translate_exception`
-        need not know the library behind it. It gives back its decoder child when
-        its xz stream ends, and archivey gives back one it still holds when the
-        stream closes, or when ``decompressor()`` raises, as for :meth:`speedup`.
+        dictionary over ``max_decoder_memory`` before it allocates it, and the
+        dictionary each stream declares is counted in the caller's resource usage, as
+        for a ``.xz`` file. It refuses a block that runs a filter the caller's
+        ``FormatPolicy`` excludes, and reports a check liblzma cannot compute as
+        ``DIGEST_UNVERIFIABLE``. It raises archivey's own exceptions
+        (``CorruptionError``, ``ResourceLimitError``, ``UnsupportedFeatureError``), so
+        :meth:`CodecHandler.translate_exception` need not know the library behind it.
 
         Raises ``PluginError`` for any other ``stream_format``."""
         from archivey.internal.codec_adapter import core_decompressor
@@ -3639,10 +3565,10 @@ class CodecHandler(ABC):
         "native_decoders"
     )
     """The lowest ``ArchiveyConfig.process_isolation`` at which :attr:`native` runs
-    in a decoder child: ``"native_decoders"`` (only under
-    ``ProcessIsolation.NATIVE_DECODERS``) or ``"known_crashes"`` (under the default
-    ``KNOWN_CRASHES`` too, for a library with a history of memory-safety bugs).
-    ``ProcessIsolation.NONE`` runs it in this process whatever this says."""
+    in a decoder child: ``"native_decoders"`` (never: no setting of today isolates it)
+    or ``"known_crashes"`` (under the default ``KNOWN_CRASHES``, for a library with a
+    history of memory-safety bugs). ``ProcessIsolation.NONE`` runs it in this process
+    whatever this says."""
 
     native_errors: ClassVar[tuple[str, ...]] = ()
     """The names of the exception types :attr:`native` raises on bad data

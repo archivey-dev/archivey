@@ -783,8 +783,9 @@ can steer is checked against a limit before it is made (DR-9).
 rule.
 
 **Rulings.**
-- PPMd decoding past the end could corrupt memory, so it runs in a child process
-  (2026-09-26, PR 481).
+- PPMd decoding past the end could corrupt memory, so it ran in a child process
+  (2026-09-26, PR 481). pyppmd 1.3.3 fixed it; archivey decodes with it in the process
+  and uses no older one (2026-12-30, ADR 0023).
 - rapidgzip killed the process on a truncated gzip, so it moved into a child process
   (2026-09-26, PR 493).
 - `detect_format` must not allocate an LZMA dictionary at whatever size a crafted header
@@ -1190,10 +1191,11 @@ library by how it behaves on damaged input, measured. A tool that is known to de
 wrongly is refused, not used. A library whose quirks would become part of archivey's own
 contract, as `py7zr` and `rarfile` would, stays out even when that means more work.
 
-**Rulings.** ADR 0001, 0002, 0009. PPMd (PR 481) and rapidgzip (PR 493) run in child
-processes rather than reading the whole file first, which "defeats much of the
-accelerator usefulness". Only a `unar` that passes the RAR5 probe is used
-(2026-10-01). Zero-dependency core (ADR 0011).
+**Rulings.** ADR 0001, 0002, 0009. rapidgzip (PR 493) runs in a child process rather
+than reading the whole file first, which "defeats much of the accelerator usefulness". A
+library whose crashes are fixed upstream comes back into the process with a minimum
+version checked at run time (pyppmd, ADR 0023). Only a `unar` that passes the RAR5 probe
+is used (2026-10-01). Zero-dependency core (ADR 0011).
 
 ### DR-21. Defer a fix that a planned rewrite absorbs, and document it
 

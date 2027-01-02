@@ -469,10 +469,7 @@ open, so that the archive is refused when it opens.
 stream, or raw deflate with `wbits=-15`, and returns `(output, ended)`: at most `max_size`
 bytes, and whether the stream ended there. Use it when bytes follow the stream, when you
 want only its start, or when each block refers back to the last one's output, which you
-pass as `dictionary` (CAB's MSZIP). Call it rather than `zlib` yourself: with
-`ProcessIsolation.NATIVE_DECODERS` the caller is promised that no native decoder, zlib
-included, reads archive data in their own process. It checks no limit, so bound
-`max_size` yourself.
+pass as `dictionary` (CAB's MSZIP). It checks no limit, so bound `max_size` yourself.
 
 **Your own decoder.** For a method archivey does not decode, wrap the view in your
 library's decoder, or one of your own. archivey holds what the stream returns to
@@ -1545,11 +1542,8 @@ the path the archive was opened from, or `None` when it was opened from a stream
 archivey-speedups, archivey's optional Rust package, makes some decoders faster and safer, with the
 same results either way. A reader asks for one by name with `context.speedup()`, and a codec with
 `call.speedup()`. The call returns the speedup when it can run, and `None` when it can't:
-the package is not installed or too old, the caller's `FormatPolicy` turns it off, or,
-for a decoder under `ProcessIsolation.NATIVE_DECODERS`, no decoder child can run it.
-`"crc16_arc"` and `"crc32c"` are checksums, and checksums run in this process under every
-isolation setting, so those two are not affected. Keep a Python decoder with the same interface for
-the `None` case:
+the package is not installed or too old, or the caller's `FormatPolicy` turns it off. Keep a Python
+decoder with the same interface for the `None` case:
 
 ```python
 make = context.speedup("lzw") or my_lzw.Decompressor
@@ -1575,19 +1569,7 @@ Each one decodes one format's variant of a method, so check that yours is the sa
 `archivey.speedups` has the interface each one returns. A speedup gives
 the same bytes and raises the same errors as a correct Python decoder of the same interface, so the
 choice changes speed only. `"brotli"` also reports where a stream ends, which the `brotli` package
-can't. When a speedup runs in a decoder child, archivey gives the child back when the reader closes
-(for `context.speedup()`) or when the member stream closes (for `call.speedup()`). It does so too
-when the reader's `open` or the handler's `decompressor()` raises. A reader that makes an `"lzw"` or
-`"lzx"` decompressor for each member calls its `close()` when the member is done, so it does
-not hold a decoder child per member until the reader closes. Closing twice is harmless,
-so archivey's own close at the end does no harm. The Python decoder you keep for the
-`None` case needs a `close()` too, one that does nothing.
-
-Under `NATIVE_DECODERS`, the first `speedup()` call in a process may start a decoder
-child, to learn what the package can run. Making a decoder or decoding a block then
-takes a decoder child of its own. If none can start then, that call raises
-`ResourceUnavailableError`, as archivey's own decoders do. The fallback happens at the
-`speedup()` call only.
+can't. Every speedup runs in the caller's process.
 
 An `"lzw"` decompressor has its own interface, with a `flush()` that marks the end of
 the input. A codec's decompressor signals the end with `end_input()` (see

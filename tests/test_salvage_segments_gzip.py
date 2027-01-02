@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 from archivey import ArchiveFormat, ArchiveyConfig, DiagnosticCode, open_archive
-from archivey.config import AcceleratorMode, ProcessIsolation, SalvageLimits
+from archivey.config import AcceleratorMode, SalvageLimits
 from archivey.diagnostics import Diagnostic
 from archivey.exceptions import (
     CorruptionError,
@@ -404,18 +404,12 @@ def test_a_lost_start(tmp_path: Path) -> None:
         assert reader.read(member) == DATA[PART:]
 
 
-@pytest.mark.parametrize("process", [False, True], ids=["in-process", "isolated"])
-def test_a_bomb_in_a_later_member_is_refused(process: bool, tmp_path: Path) -> None:
+def test_a_bomb_in_a_later_member_is_refused(tmp_path: Path) -> None:
     bomb = gzip.compress(bytes(64 << 20), mtime=0)
     blob = bytearray(_plain(PARTS[0]))
     blob[len(blob) // 2] ^= 0xFF
     path = _write(tmp_path, bytes(blob) + bomb)
-    config = ArchiveyConfig(
-        salvage=SalvageLimits(),
-        process_isolation=ProcessIsolation.NATIVE_DECODERS
-        if process
-        else ProcessIsolation.NONE,
-    )
+    config = ArchiveyConfig(salvage=SalvageLimits())
     with open_archive(path, config=config) as reader, pytest.raises(ResourceLimitError):
         reader.members()
 

@@ -143,13 +143,12 @@ declares. With both, the count also depends on how the input was split.
 
 **The `brotli` package.** `BrotliDecompressor`
 feeds `brotli.Decompressor` incrementally, built through `CodecCall.native`
-(`brotli_worker`), so `NATIVE_DECODERS` runs it in a decoder child. It asks for output
-with `output_buffer_limit` and checks `can_accept_more_data()` before feeding more, so a
-`read(1)` does not make the library materialise a whole meta-block of up to 16 MiB. The
-limit is per block, with a floor around 32 KiB, not a byte cap. Those two calls exist
-from `brotli` 1.2.0: earlier versions have no way to bound one call's output
-(CVE-2025-6176). The minimum is 1.2.1, which also fixes a decoder buffer overflow
-(CVE-2026-111497).
+(`brotli_worker`). It asks for output with `output_buffer_limit` and checks
+`can_accept_more_data()` before feeding more, so a `read(1)` does not make the library
+materialise a whole meta-block of up to 16 MiB. The limit is per block, with a floor
+around 32 KiB, not a byte cap. Those two calls exist from `brotli` 1.2.0: earlier
+versions have no way to bound one call's output (CVE-2025-6176). The minimum is 1.2.1,
+which also fixes a decoder buffer overflow (CVE-2026-111497).
 
 A `brotli.error` is `CorruptionError`. A cut stream does not raise in the library: the
 decompressor simply never reports that it finished, so the engine arms a `TruncatedError`

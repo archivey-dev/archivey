@@ -2,13 +2,13 @@
 """Deterministic valgrind gate for archivey's PPMd decoder.
 
 Runs archivey's ``PpmdDecoder`` on truncated PPMd7 input under valgrind's memcheck
-and fails on any memcheck error. It runs in the non-required ``PPMd native stress``
-workflow (Linux). See ``dev-docs/known-issues.md``.
+and fails on any memcheck error. Run it by hand on Linux when pyppmd or the decoder
+changes. See ``dev-docs/known-issues.md``.
 
 Scenarios
 ---------
 * ``archivey-truncated`` — archivey ``PpmdDecoder``: truncated PPMd7 fed + flushed
-  then disposed via ``__del__``. Expected **clean**.
+  then dropped. Expected **clean**.
 * ``archivey-stream`` — same, driven through ``PpmdDecompressorStream`` so disposal
   runs the explicit ``close()`` path. Expected **clean**.
 
@@ -55,7 +55,7 @@ _PREAMBLE = textwrap.dedent(
 )
 
 _SCENARIOS: dict[str, str] = {
-    # archivey PpmdDecoder, truncated PPMd7, disposed via __del__.
+    # archivey PpmdDecoder, truncated PPMd7, then dropped.
     "archivey-truncated": _PREAMBLE
     + textwrap.dedent(
         """\

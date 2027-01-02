@@ -161,8 +161,7 @@ class ZooReader(IndexedReader[_Location]):
         self._context = context
         self._include_deleted = context.options(ZooOptions).include_deleted
         self._crc16 = context.speedup("crc16_arc") or crc16
-        # The decompressor class, looked up at the first member that needs one: under
-        # NATIVE_DECODERS the first lookup may start a decoder child.
+        # The decompressor class, looked up at the first member that needs one.
         self._lzh: LzhFactory | None = None
         self._deleted: int | None = None
         self._comment: str | None = None

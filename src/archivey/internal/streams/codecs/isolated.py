@@ -1,17 +1,9 @@
-"""Where a codec gets its native decoder objects: this process, or a child process.
+"""The native decoder objects the codecs build, all in this process.
 
 Every native decoder construction in the codec layer goes through a :class:`Natives`,
-picked by :func:`natives_for` from ``ArchiveyConfig.process_isolation``. In-process it
-builds the library's own object; under ``NATIVE_DECODERS`` it builds a proxy with the
-same surface whose decoder lives in a child process (``codecs/decoder_child.py``). The
-proxy forwards each call with its arguments unchanged, so a codec's per-library details
-(zlib's ``max_length=0`` meaning "no limit", the others' ``-1``) stay where they are.
-
-The libraries that re-enable the GIL on a free-threaded build (inflate64, pyppmd) are
-never imported here when isolated: their exception types have a stand-in
-(:class:`PpmdChildError`) that the codecs catch and translate alongside the real
-ones. Brotli and raw LZO1X, package codecs now, build their decoders through
-``CodecCall.native`` instead.
+which notes what the decoder allocates (``native_memory``) where PyPy needs to know. A
+codec that decodes in a child process chooses that itself: rapidgzip
+(``rapidgzip_child``) and a package codec's ``CodecCall.native``.
 """
 
 from __future__ import annotations
@@ -21,16 +13,7 @@ import zlib
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Protocol
 
-from archivey.config import ProcessIsolation
-from archivey.internal.overrides import override
 from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.decoder_child import (
-    POOL,
-    DecoderChild,
-    DecoderChildStartError,
-    decoder_child_unavailable_reason,
-    isolation_error,
-)
 from archivey.internal.streams.native_memory import note_native_memory
 
 if TYPE_CHECKING:
@@ -38,7 +21,7 @@ if TYPE_CHECKING:
 
 
 class ZlibDecompressor(Protocol):
-    """``zlib.decompressobj()``'s surface, in-process or in a child."""
+    """``zlib.decompressobj()``'s surface."""
 
     def decompress(self, data: bytes, max_length: int = ..., /) -> bytes: ...
 
@@ -52,34 +35,6 @@ class ZlibDecompressor(Protocol):
 
     @property
     def unconsumed_tail(self) -> bytes: ...
-
-
-class PpmdChildError(ValueError):
-    """Stand-in for ``pyppmd.PpmdError`` raised by a PPMd decoder in a child process.
-
-    A ``ValueError``, so ``PpmdCodec.translate`` maps it as it maps the real one.
-    """
-
-
-def _known(*classes: type[Exception] | None) -> dict[tuple[str, str], type[Exception]]:
-    return {
-        (cls.__module__, cls.__qualname__): cls for cls in classes if cls is not None
-    }
-
-
-_ZLIB_ERRORS = _known(zlib.error)
-_LZMA_ERRORS = _known(lzma.LZMAError)
-
-
-# Matched by type name alone ("*"): the modules that raise them differ by build.
-PPMD_ERRORS: dict[tuple[str, str], type[Exception]] = {
-    ("*", "PpmdError"): PpmdChildError
-}
-
-
-def _zstd_errors() -> dict[tuple[str, str], type[Exception]]:
-    zstd = deps.zstd.loaded()
-    return _known(getattr(zstd, "ZstdError", None)) if zstd is not None else {}
 
 
 # What a decoder of an unknown stream most likely holds outside PyPy's heap
@@ -125,169 +80,22 @@ def _zstd_decoder_memory(options: Mapping[int, int] | None) -> int:
     return min(_TYPICAL_DECODER_MEMORY, 1 << int(log_max))
 
 
-class _ChildProxy:
-    """The common part of every proxy: the child and its close."""
-
-    # What ``release_decoder`` (decompressor_stream.py) looks for.
-    holds_decoder_child = True
-
-    def __init__(self, child: DecoderChild) -> None:
-        self._child = child
-
-    def spoil(self) -> None:
-        """End the child at :meth:`close` instead of reusing it."""
-        self._child.spoil()
-
-    def close(self) -> None:
-        self._child.close()
-
-
-class ChildDecompressor(_ChildProxy):
-    """A ``bz2``, ``lzma`` or zstd decompressor in a child.
-
-    No ``flush``: those libraries' decompressors have none, so a proxy ``flush`` would
-    fail in the child, and ``FramedDecoder`` calls ``flush`` on any decompressor that
-    has one. Only :class:`ChildZlibDecompressor` defines it.
-    """
-
-    def decompress(
-        self, data: bytes | bytearray | memoryview, *args: Any, **kwargs: Any
-    ) -> bytes:
-        return self._child.call("decompress", data, args, kwargs)
-
-    @property
-    def eof(self) -> bool:
-        return self._child.flag("eof")
-
-    @property
-    def needs_input(self) -> bool:
-        return self._child.flag("needs_input")
-
-    @property
-    def unused_data(self) -> bytes:
-        return self._child.unused_data()
-
-
-class ChildZlibDecompressor(ChildDecompressor):
-    """A zlib decompressor in a child."""
-
-    def flush(self, *args: Any) -> bytes:
-        return self._child.call("flush", None, args)
-
-    @property
-    def unconsumed_tail(self) -> bytes:
-        return self._child.unconsumed_tail()
-
-
-class ChildInflater(_ChildProxy):
-    """An ``inflate64.Inflater`` in a child."""
-
-    def inflate(self, data: bytes) -> bytes:
-        return self._child.call("inflate", data)
-
-    @property
-    def eof(self) -> bool:
-        return self._child.flag("eof")
-
-
-class ChildPpmdDecoder(_ChildProxy):
-    """A ``pyppmd.Ppmd7Decoder`` or ``Ppmd8Decoder`` in a child.
-
-    ``unused_data`` is asked for, not carried with each reply: pyppmd builds that value
-    once, on its first read after ``eof``, and keeps it.
-    """
-
-    def decode(self, data: bytes | bytearray | memoryview, length: int) -> bytes:
-        return self._child.call("decode", data, (length,))
-
-    @property
-    def eof(self) -> bool:
-        return self._child.flag("eof")
-
-    @property
-    def needs_input(self) -> bool:
-        return self._child.flag("needs_input")
-
-    @property
-    def unused_data(self) -> bytes:
-        return self._child.get("unused_data") if self.eof else b""
-
-
 class Natives:
-    """Builds native decoder objects in this process, or in child processes when
-    ``isolated``. A shared instance per mode: :data:`IN_PROCESS`, :data:`ISOLATED`.
-    ``stream`` stands for the one stream an isolated instance decodes
-    (``DecoderChild``'s ``stream``), ``None`` for the shared ones.
-    ``trial`` says that it builds the decoders of a search (``DecoderChild``'s
-    ``trial``)."""
-
-    def __init__(
-        self, *, isolated: bool, stream: object | None = None, trial: bool = False
-    ) -> None:
-        self.isolated = isolated
-        self._stream = stream
-        self._trial = trial
-
-    @override
-    def __repr__(self) -> str:
-        return f"Natives(isolated={self.isolated})"
-
-    def end_trials(self) -> None:
-        """End the child a search's failed trials kept (:func:`natives_for_trials`)."""
-        if self._trial:
-            POOL.end_bound(self._stream)
-
-    # -- the child ---------------------------------------------------------------------
-
-    def _child(
-        self,
-        codec: str,
-        args: tuple[object, ...] = (),
-        kwargs: dict[str, object] | None = None,
-        *,
-        known: dict[tuple[str, str], type[Exception]] | None = None,
-        reuse: bool = True,
-    ) -> DecoderChild:
-        """A decoder of ``codec`` in a child process. Raises ``ResourceUnavailableError``
-        naming ``process_isolation`` when no child can run it."""
-        reason = decoder_child_unavailable_reason(codec)
-        if reason is not None:
-            raise isolation_error(reason)
-        try:
-            return DecoderChild(
-                codec,
-                args,
-                kwargs,
-                known=known,
-                reuse=reuse,
-                stream=self._stream,
-                trial=self._trial,
-            )
-        except DecoderChildStartError as exc:
-            raise isolation_error(str(exc)) from exc
-
-    # -- constructors --------------------------------------------------------------
+    """Builds the native decoder objects. One shared instance: :data:`IN_PROCESS`."""
 
     def zlib_decompressobj(
         self, wbits: int = zlib.MAX_WBITS, zdict: bytes | None = None
     ) -> ZlibDecompressor:
-        if not self.isolated:
-            if zdict is None:
-                return zlib.decompressobj(wbits)
-            return zlib.decompressobj(wbits, zdict=zdict)
-        kwargs: dict[str, object] = {} if zdict is None else {"zdict": bytes(zdict)}
-        return ChildZlibDecompressor(
-            self._child("zlib", (wbits,), kwargs, known=_ZLIB_ERRORS)
-        )
+        if zdict is None:
+            return zlib.decompressobj(wbits)
+        return zlib.decompressobj(wbits, zdict=zdict)
 
     def bz2_decompressor(self) -> Decompressor:
-        if not self.isolated:
-            import bz2
+        import bz2
 
-            decoder = bz2.BZ2Decompressor()
-            note_native_memory(decoder, _BZ2_DECODER_MEMORY)
-            return decoder
-        return ChildDecompressor(self._child("bz2"))
+        decoder = bz2.BZ2Decompressor()
+        note_native_memory(decoder, _BZ2_DECODER_MEMORY)
+        return decoder
 
     def lzma_decompressor(
         self,
@@ -295,70 +103,27 @@ class Natives:
         memlimit: int | None = None,
         filters: list[dict[str, Any]] | None = None,
     ) -> Decompressor:
-        if not self.isolated:
-            decoder = lzma.LZMADecompressor(
-                format=format, memlimit=memlimit, filters=filters
-            )
-            note_native_memory(decoder, _lzma_decoder_memory(memlimit, filters))
-            return decoder
-        kwargs: dict[str, object] = {"format": format}
-        if memlimit is not None:
-            kwargs["memlimit"] = memlimit
-        if filters is not None:
-            kwargs["filters"] = [dict(f) for f in filters]
-        return ChildDecompressor(self._child("lzma", (), kwargs, known=_LZMA_ERRORS))
+        decoder = lzma.LZMADecompressor(
+            format=format, memlimit=memlimit, filters=filters
+        )
+        note_native_memory(decoder, _lzma_decoder_memory(memlimit, filters))
+        return decoder
 
     def zstd_decompressor(
         self, options: Mapping[int, int] | None = None
     ) -> Decompressor:
         """Needs zstd installed (``deps.zstd``); the codec checks first."""
-        if not self.isolated:
-            zstd = deps.zstd.load()
-            assert zstd is not None
-            decoder = zstd.ZstdDecompressor(options=options)
-            note_native_memory(decoder, _zstd_decoder_memory(options))
-            return decoder
-        # The option keys are ``DecompressionParameter`` members, an ``IntEnum`` that
-        # ``marshal`` does not carry; the decoder takes their integer values too.
-        kwargs: dict[str, object] = {}
-        if options is not None:
-            kwargs["options"] = {int(k): int(v) for k, v in options.items()}
-        return ChildDecompressor(self._child("zstd", (), kwargs, known=_zstd_errors()))
+        zstd = deps.zstd.load()
+        assert zstd is not None
+        decoder = zstd.ZstdDecompressor(options=options)
+        note_native_memory(decoder, _zstd_decoder_memory(options))
+        return decoder
 
     def inflater(self) -> Any:
         """An ``inflate64.Inflater``; needs inflate64 installed."""
-        if not self.isolated:
-            inflate64 = deps.inflate64.load()
-            assert inflate64 is not None
-            return inflate64.Inflater()
-        return ChildInflater(self._child("inflate64"))
-
-    def package_available(self, lazy: deps.LazyOptional) -> bool:
-        """Whether a lazily imported package can decode. In-process this imports it
-        (``load``); isolated only looks it up, so this process never imports it."""
-        if self.isolated:
-            return lazy.available()
-        return lazy.load() is not None
+        inflate64 = deps.inflate64.load()
+        assert inflate64 is not None
+        return inflate64.Inflater()
 
 
-IN_PROCESS = Natives(isolated=False)
-ISOLATED = Natives(isolated=True)
-
-
-def natives_for(isolation: ProcessIsolation, stream: object | None = None) -> Natives:
-    """The :class:`Natives` for a ``process_isolation`` setting, and for the one stream
-    ``stream`` stands for when that is set (``StreamConfig.child_stream``). An idle
-    child keeps ``stream`` after its decoder is released, so pass a bare ``object()``:
-    anything that leads to a source would keep a closed archive's source alive."""
-    if isolation is not ProcessIsolation.NATIVE_DECODERS:
-        return IN_PROCESS
-    return ISOLATED if stream is None else Natives(isolated=True, stream=stream)
-
-
-def natives_for_trials(isolation: ProcessIsolation) -> Natives:
-    """The :class:`Natives` for one search that decodes at many candidate offsets of
-    one archive, most of which fail (``DecoderChild``'s ``trial``). The search calls
-    :meth:`Natives.end_trials` when it is done."""
-    if isolation is not ProcessIsolation.NATIVE_DECODERS:
-        return IN_PROCESS
-    return Natives(isolated=True, stream=object(), trial=True)
+IN_PROCESS = Natives()

@@ -59,15 +59,14 @@ Parsing in Python still needs care in three places:
 
 ## Layer 2: native decoders in a child process
 
-Some native decoders crash the process on bad input: pyppmd segfaults after the model ends
-on hostile data; rapidgzip aborts on a truncated stream. Nothing at the Python level can
-prevent that in every case, so those decoders run in a child process
-([page 6](06-streams-and-codecs.md#child-processes),
-[process isolation](../topics/process-isolation.md)). A crash becomes `CorruptionError`.
-The rule is "observed crashes", not "native code", with one precaution: libbzip3, a young
-library with memory-safety fixes in its recent releases, is isolated too. The standard
-library's decoders are native and stay in-process unless the caller asks for
-`NATIVE_DECODERS`, which is deprecated and goes in 0.9.0.
+A native decoder can crash the process on bad input: rapidgzip aborts on a truncated
+stream. Nothing at the Python level can prevent that in every case, so it runs in a
+child process ([page 6](06-streams-and-codecs.md#child-processes), [process
+isolation](../topics/process-isolation.md)). A crash becomes `CorruptionError`. The rule
+is "observed crashes", not "native code", with one precaution: libbzip3, a young library
+with memory-safety fixes in its recent releases, is isolated too. The standard library's
+decoders are native and stay in-process. pyppmd before 1.3.3 crashed too, so archivey
+refuses to use an older one.
 
 The child is a crash boundary, not a sandbox. It has the caller's user and filesystem,
 and no timeout.

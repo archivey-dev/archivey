@@ -110,9 +110,8 @@ def _in_child(decoder: object) -> bool:
     [
         (ProcessIsolation.NONE, False),
         (None, False),
-        (ProcessIsolation.NATIVE_DECODERS, True),
     ],
-    ids=["none", "default", "native-decoders"],
+    ids=["none", "default"],
 )
 def test_the_native_object_runs_where_the_setting_puts_it(
     isolation: ProcessIsolation | None, child: bool
@@ -137,7 +136,7 @@ def test_a_codec_may_ask_for_a_child_under_known_crashes(
 
 @pytest.mark.parametrize(
     "isolation",
-    [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS],
+    [ProcessIsolation.NONE, ProcessIsolation.KNOWN_CRASHES],
     ids=["in-process", "child"],
 )
 def test_a_listed_library_error_is_one_native_error_in_both_places(
@@ -146,7 +145,7 @@ def test_a_listed_library_error_is_one_native_error_in_both_places(
     damaged = bytearray(bz2.compress(_TEXT))
     damaged[20:40] = bytes(20)
     with pytest.raises(CorruptionError, match="bad nbz data: Invalid data stream"):
-        _read(StreamFormat("nbz"), bytes(damaged), isolation)
+        _read(StreamFormat("nbzk"), bytes(damaged), isolation)
     native = [exc for exc in _Bz2Handler.seen if isinstance(exc, NativeError)]
     assert native
     assert (native[0].type_name, native[0].message) == (
@@ -181,35 +180,27 @@ def test_the_in_process_object_keeps_its_surface() -> None:
 
 
 def test_the_child_is_given_back_when_the_stream_closes() -> None:
-    _read(StreamFormat("nbz"), bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)
+    _read(StreamFormat("nbzk"), bz2.compress(_TEXT))
     (decoder,) = _Bz2Handler.made
     assert decoder._child._lease.process is None
 
 
 def test_the_child_stand_in_has_only_the_objects_methods() -> None:
-    _read(StreamFormat("nbz"), bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)
+    _read(StreamFormat("nbzk"), bz2.compress(_TEXT))
     (decoder,) = _Bz2Handler.made
     assert callable(decoder.decompress)
     assert not hasattr(decoder, "flush")
     assert not hasattr(decoder, "block_starts")
 
 
-@pytest.mark.parametrize(
-    ("stream", "advice"),
-    [
-        (StreamFormat("nbz"), "ProcessIsolation.KNOWN_CRASHES"),
-        (StreamFormat("nbzk"), "ProcessIsolation.NONE"),
-    ],
-    ids=["default-floor", "known-crashes-floor"],
-)
 def test_no_child_names_the_setting_that_helps(
-    monkeypatch: pytest.MonkeyPatch, stream: StreamFormat, advice: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         native_codec, "decoder_child_unavailable_reason", lambda name: "no child here"
     )
-    with pytest.raises(ResourceUnavailableError, match=advice):
-        _read(stream, bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)
+    with pytest.raises(ResourceUnavailableError, match="ProcessIsolation.NONE"):
+        _read(StreamFormat("nbzk"), bz2.compress(_TEXT))
 
 
 # --- errors and results that must not depend on where the object runs ----------------
@@ -381,13 +372,13 @@ def _call(isolation: str, errors: tuple[str, ...] = ("LibError", "Error")) -> Co
     speedups = CallSpeedups(
         frozenset(),
         isolation=isolation,
-        native=NativeTarget(f"{_FAKE}:Obj", "native_decoders", frozenset(errors), ()),
+        native=NativeTarget(f"{_FAKE}:Obj", "known_crashes", frozenset(errors), ()),
     )
     return CodecCall(_speedups=speedups)
 
 
 _PLACES = pytest.mark.parametrize(
-    "isolation", ["NONE", "NATIVE_DECODERS"], ids=["here", "child"]
+    "isolation", ["NONE", "KNOWN_CRASHES"], ids=["here", "child"]
 )
 
 
@@ -544,7 +535,7 @@ def test_unused_data_that_replaced_the_last_is_not_rebuilt_from_it(
 def test_closing_after_an_interrupt_gives_the_child_back_and_raises_nothing() -> None:
     from archivey.internal.kernels import speedups_of
 
-    call = _call("NATIVE_DECODERS")
+    call = _call("KNOWN_CRASHES")
     native = call.native()
     native._child._abandon()  # what an interrupt part-way through a reply leaves
     native.close()
@@ -567,7 +558,7 @@ def test_a_close_that_fails_still_lets_the_lease_release_the_rest(
     first.failing_close()
     speedups_of(call).lease.release()
     assert (tmp_path / "closed").read_text() == "x"
-    if isolation == "NATIVE_DECODERS":
+    if isolation == "KNOWN_CRASHES":
         assert first._child._lease.process is None
         assert second._child._lease.process is None
 
@@ -619,7 +610,7 @@ def _optional_call(
         excluded,  # type: ignore[arg-type]  # plugin module names, as a policy holds them
         isolation=isolation,
         native=NativeTarget(
-            f"{_FAKE}:{target}", "native_decoders", frozenset(), speedups
+            f"{_FAKE}:{target}", "known_crashes", frozenset(), speedups
         ),
         usage=usage,
         label="fastz",
@@ -635,10 +626,10 @@ def test_each_decompressor_of_one_decode_has_a_lease_of_its_own() -> None:
     from archivey.internal.streams.codecs.base import CodecParams
 
     calls = HandlerCalls(
-        _Bz2Handler(),
+        _FloorHandler(),
         CodecParams(),
-        StreamConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS),
-        "nbz",
+        StreamConfig(),
+        "nbzk",
     )
     first = calls.decompressor()
     second = calls.decompressor()
@@ -698,7 +689,7 @@ def test_an_optional_object_is_none_when_no_child_can_start(
     monkeypatch.setattr(
         native_codec, "decoder_child_unavailable_reason", lambda path: "frozen"
     )
-    assert _optional_call("NATIVE_DECODERS", ("zlib",)).native(optional=True) is None
+    assert _optional_call("KNOWN_CRASHES", ("zlib",)).native(optional=True) is None
 
 
 def test_an_optional_object_is_none_when_its_child_fails_to_start(
@@ -712,9 +703,7 @@ def test_an_optional_object_is_none_when_its_child_fails_to_start(
 
     monkeypatch.setattr(native_codec.DecoderChild, "__init__", no_start)
     with caplog.at_level(logging.DEBUG, logger="archivey.streams"):
-        assert (
-            _optional_call("NATIVE_DECODERS", ("zlib",)).native(optional=True) is None
-        )
+        assert _optional_call("KNOWN_CRASHES", ("zlib",)).native(optional=True) is None
     assert "cannot run in a decoder process (no interpreter)" in caplog.text
 
 
@@ -768,7 +757,7 @@ def test_a_child_stand_in_answers_libraries_used_without_the_child(
     from archivey.internal.kernels import speedups_of
     from archivey.internal.streams.codecs.decoder_child import DecoderChild
 
-    call = _optional_call("NATIVE_DECODERS", ("zlib", "bz2"), target="Picky")
+    call = _optional_call("KNOWN_CRASHES", ("zlib", "bz2"), target="Picky")
     native = call.native("t", optional=True)
     sent: list[str] = []
     real = DecoderChild.call
@@ -1002,6 +991,7 @@ class _FastWrapper:
 class _FastHandler(CodecHandler):
     stream_format = StreamFormat("fastbz")
     native = f"{_FAKE}:Fast"
+    native_isolation = "known_crashes"
     speedups = ("archivey_no_such_module", "lz4")
     used_python: ClassVar[int] = 0
 
@@ -1015,7 +1005,7 @@ class _FastHandler(CodecHandler):
 
 @pytest.mark.parametrize(
     "isolation",
-    [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS],
+    [ProcessIsolation.NONE, ProcessIsolation.KNOWN_CRASHES],
     ids=["here", "child"],
 )
 @pytest.mark.parametrize("excluded", [False, True], ids=["allowed", "excluded"])
@@ -1101,7 +1091,7 @@ def test_a_failing_close_in_a_reused_child_runs_once(tmp_path: Any) -> None:
     then fails has its side effect once, and the child is not reused."""
     from archivey.internal.kernels import speedups_of
 
-    call = _call("NATIVE_DECODERS")
+    call = _call("KNOWN_CRASHES")
     first = call.native()
     first.reset()
     first.close()  # gives a clean child back to the pool
@@ -1181,9 +1171,9 @@ def test_an_import_that_failed_in_a_child_is_still_offered_here(
     monkeypatch.setattr(native_codec, "_FAILED", {})
     passed = []
     for isolation, broken in [
-        ("NATIVE_DECODERS", ("zlib",)),
+        ("KNOWN_CRASHES", ("zlib",)),
         ("NONE", ()),
-        ("NATIVE_DECODERS", ()),
+        ("KNOWN_CRASHES", ()),
     ]:
         call = _optional_call(isolation, ("zlib", "bz2"), target="Broken")
         native = None

@@ -203,8 +203,7 @@ Every compressed block goes through `ReaderContext.decompress_block`, so archive
 decoder limits, library policy and process isolation apply; an LZ4 block is one raw
 `lz4.block` block, capped at the block's size. LZO blocks
 are raw LZO1X (`CompressionAlgorithm("lzo")`), decoded by the codec a `.lzo` file uses:
-`archivey-speedups` when it is installed (in the decoder child under `NATIVE_DECODERS`),
-then `compress-utils` when it is installed, in a child process under `NATIVE_DECODERS`,
+`archivey-speedups` when it is installed, then `compress-utils` when it is installed,
 and otherwise archivey's port of the kernel's `lzo1x_decompress_safe`.
 `archivey-speedups` takes the exact decoded size, so a block shorter than the most it
 may decode to is decoded again at the size its refusal names. All three refuse an end
@@ -325,11 +324,10 @@ offsets the image declares:
   archivey-speedups (in `[recommended]`) and, without it, `compress-utils` (MIT, in no
   extra) are accelerators. When `compress-utils` is installed,
   and built with LZO1X (each of its algorithms is a build option, `is_available`), it
-  decodes, in a child process under `NATIVE_DECODERS`, so `exclude_libraries` and
-  process isolation reach it as they reach every native decoder. An earlier version of
-  this reader kept its own Python-only decoder; the shared codec made it unnecessary.
-  The tests read the LZO images with each decoder. `python-lzo` (GPL) was the
-  accelerator until compress-utils replaced it
+  decodes, and `exclude_libraries` reaches it as it reaches every native decoder. An
+  earlier version of this reader kept its own Python-only decoder; the shared codec made
+  it unnecessary. The tests read the LZO images with each decoder. `python-lzo` (GPL)
+  was the accelerator until compress-utils replaced it
   (`investigations/lzo-compress-utils-vs-python-lzo.md`); it stays a test oracle, which
   the CI benchmark job (its `LZO against liblzo2` step) and the session setup script
   install.

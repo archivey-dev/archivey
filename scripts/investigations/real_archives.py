@@ -70,8 +70,8 @@ MAX_BYTES = 20_000_000
 MAX_INDEX_BYTES = 100_000_000
 #: Seconds for one read or one extraction of an archive.
 TIME_LIMIT = 180
-#: The official tool runs only when archivey read no more than this from the archive, and
-#: no file it writes may be larger. The tools have no limits of their own.
+#: The official tool runs only when archivey read no more than this from the archive,
+#: and no file it writes may be larger. The tools have no limits of their own.
 MAX_EXTRACTED = 2 * 2**30
 
 #: A file's entry is ("file", size, sha256), a link's ("symlink", target), a directory's

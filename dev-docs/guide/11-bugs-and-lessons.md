@@ -134,7 +134,9 @@ wrong password on a 7z PPMd folder is enough to get there. In a hostile-input st
 and moved large ones to a child process (0 crashes in 1,200 hostile members). On
 2026-10-20 the in-process path went too: the call order was safe only because tests had
 not found a crash, not by a rule anyone could check
-(ADR [0022](../decisions/0022-ppmd-always-in-a-child-process.md)).
+(ADR [0022](../decisions/0022-ppmd-always-in-a-child-process.md)). Upstream fixed the
+crashes, and from 0.9.0 archivey decodes with pyppmd 1.3.3 or newer in the process
+(ADR [0023](../decisions/0023-pyppmd-in-process-from-1-3-3.md)).
 
 **Lesson.** "We measured and it didn't crash" is weaker than "it cannot reach the crash".
 When a library hides the state that would make a call safe, isolate it.

@@ -2,7 +2,7 @@
 
 archivey-speedups (the optional Rust package) has fast versions of some of archivey's
 Python decoders. Each kernel here is one ``archivey_speedups`` module: a call site asks
-for it with the call's excluded libraries and isolation, and gets a namespace with that
+for it with the call's excluded libraries, and gets a namespace with that
 module's classes and functions. They are the package's when it is installed, current
 and allowed (:mod:`~archivey.internal.kernels._select`), wrapped to raise archivey's
 errors (:mod:`~archivey.internal.kernels.rust`), and otherwise the Python twins
@@ -12,10 +12,8 @@ call site does not know which runs: the choice changes speed only. ``library`` i
 archivey-speedups when the package decodes, else ``None``, for a call site that records
 its backend (LZO does).
 
-Under ``ProcessIsolation.NATIVE_DECODERS`` (``isolated``) a decoding kernel runs in a
-decoder child, or as its Python twin when no child can run it; BCJ2 is not run there
-yet, so its twin decodes. CRC-16/ARC and ZipCrypto run in this process under every
-setting, as checksums and AES do.
+Every kernel runs in this process, whatever ``process_isolation`` says: they are Rust
+with checked memory access, and a panic comes out as ``CorruptionError``.
 
 Design: openspec change ``rust-codecs-package``, D4 and D5.
 """
@@ -32,12 +30,10 @@ from typing import TYPE_CHECKING, Any, Protocol, get_args
 from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels._select import (
     caused_by_panic,
-    decoding_kernels,
     is_panic,
     kernels,
     panic_of,
 )
-from archivey.internal.kernels.child import ChildBlockDecompress
 from archivey.internal.overrides import override
 from archivey.speedups import (
     BlockDecompress,
@@ -223,7 +219,7 @@ class Bcj2:
 
 
 def _bind(cls: Callable[..., Any], module: object) -> Any:
-    """``cls`` with the package module (or its stand-in) as its first argument. Its
+    """``cls`` with the package module as its first argument. Its
     signature, for the reader and ``inspect``, is the rest of ``cls``'s: the
     namespace field's type gives it to the type checker."""
     return functools.partial(cls, module)
@@ -253,7 +249,7 @@ def crc32c(excluded: LibrariesOff) -> Crc32c | None:
 
 
 def zipcrypto(excluded: LibrariesOff) -> ZipCrypto:
-    """``zipcrypto``, in this process under every isolation setting."""
+    """``zipcrypto``: the package's, or the Python twin."""
     module = kernels("zipcrypto", excluded)
     if module is None:
         from archivey.internal.kernels.python import zipcrypto as twin
@@ -264,14 +260,14 @@ def zipcrypto(excluded: LibrariesOff) -> ZipCrypto:
     return ZipCrypto(Decryptor=_bind(rust.ZipCryptoDecryptor, module), library=_CODECS)
 
 
-def filters(excluded: LibrariesOff, *, isolated: bool) -> Filters:
+def filters(excluded: LibrariesOff) -> Filters:
     """``filters`` (ARM64 and RISC-V). The two filters are separate kernels, so each
     is the package's or the twin as its own revision allows."""
     from archivey.internal.kernels import rust
     from archivey.internal.kernels.python import filters as twin
 
-    arm64 = decoding_kernels("arm64", excluded, isolated=isolated)
-    riscv = decoding_kernels("riscv", excluded, isolated=isolated)
+    arm64 = kernels("arm64", excluded)
+    riscv = kernels("riscv", excluded)
     return Filters(
         Arm64Decoder=twin.Arm64Decoder
         if arm64 is None
@@ -284,11 +280,11 @@ def filters(excluded: LibrariesOff, *, isolated: bool) -> Filters:
     )
 
 
-def lzw(excluded: LibrariesOff, *, isolated: bool) -> LzwFactory | None:
+def lzw(excluded: LibrariesOff) -> LzwFactory | None:
     """``lzw.Decompressor`` (Unix ``compress``), or ``None`` when the package's cannot
     run. Its Python twin lives with the ``.Z`` codec, in the package
     ``archivey-legacy-formats``: the codec calls its own when this is ``None``."""
-    module = decoding_kernels("lzw", excluded, isolated=isolated)
+    module = kernels("lzw", excluded)
     if module is None:
         return None
     from archivey.internal.kernels import rust
@@ -296,11 +292,11 @@ def lzw(excluded: LibrariesOff, *, isolated: bool) -> LzwFactory | None:
     return _bind(rust.LzwDecompressor, module)
 
 
-def ppmd(excluded: LibrariesOff, *, isolated: bool) -> PpmdFactory | None:
+def ppmd(excluded: LibrariesOff) -> PpmdFactory | None:
     """``ppmd.Decompressor`` (7z's PPMd7 and ZIP's PPMd8), or ``None`` when the
     package's cannot run. It has no Python twin: the codec decodes with pyppmd then
     (``codecs/ppmd_codec.py``)."""
-    module = decoding_kernels("ppmd", excluded, isolated=isolated)
+    module = kernels("ppmd", excluded)
     if module is None:
         return None
     from archivey.internal.kernels import rust
@@ -308,17 +304,16 @@ def ppmd(excluded: LibrariesOff, *, isolated: bool) -> PpmdFactory | None:
     return _bind(rust.PpmdDecompressor, module)
 
 
-def brotli(excluded: LibrariesOff, *, isolated: bool) -> bool:
+def brotli(excluded: LibrariesOff) -> bool:
     """Whether ``brotli.Decompressor`` can run. It has no Python twin: Brotli's codec, a
     plugin's, asks for it with ``CodecCall.speedup`` and decodes with the ``brotli``
     package otherwise."""
-    return decoding_kernels("brotli", excluded, isolated=isolated) is not None
+    return kernels("brotli", excluded) is not None
 
 
-def bcj2(excluded: LibrariesOff, *, isolated: bool) -> Bcj2:
-    """``bcj2`` (7-Zip's four-stream x86 filter). Under ``isolated`` the twin
-    decodes, until the decoder child can carry BCJ2's four inputs."""
-    module = None if isolated else kernels("bcj2", excluded)
+def bcj2(excluded: LibrariesOff) -> Bcj2:
+    """``bcj2`` (7-Zip's four-stream x86 filter)."""
+    module = kernels("bcj2", excluded)
     if module is None:
         from archivey.internal.kernels.python import bcj2 as twin
 
@@ -336,18 +331,16 @@ _FIRST_OBJECT_LOCK = threading.Lock()
 
 
 class KernelLease:
-    """The kernel objects one plugin call site was handed (``ReaderContext.speedup``,
-    ``CodecCall.speedup``), so that :meth:`release` gives back their decoder children
-    when the reader or the stream closes, not when the collector frees them.
+    """The native objects one plugin call site was handed (``CodecCall.native``,
+    ``CodecCall.core_decompressor``), so that :meth:`release` closes them when the
+    stream closes, not when the collector frees them: that gives back a decoder child,
+    and runs the object's own ``close``.
 
     It keeps weak references: an object the plugin drops is freed, and its child given
     back, as before (a native object's own ``close`` runs then too: the stand-in's
-    finalizer). Every object made is kept, wherever it runs: :meth:`release` closes
-    it, which gives back a decoder child, and runs a native object's own ``close``
-    (``CodecCall.native``).
-    The set is made at the first object, so a call site that makes none costs nothing;
-    a lock shared by every lease makes it once when two threads make their first
-    objects at once, so neither one's object is lost.
+    finalizer). The set is made at the first object, so a call site that makes none
+    costs nothing; a lock shared by every lease makes it once when two threads make
+    their first objects at once, so neither one's object is lost.
     """
 
     __slots__ = ("__weakref__", "_made")
@@ -398,8 +391,7 @@ class CallSpeedups:
     :meth:`~archivey.formats.CodecCall.native` and
     :meth:`~archivey.formats.CodecCall.core_decompressor` need for one
     ``decompressor(call)``: the caller's excluded libraries and isolation (the
-    setting, which ``native`` weighs against the handler's floor, and whether it is
-    ``NATIVE_DECODERS``, which isolates every native decoder), the handler's native
+    setting, which ``native`` weighs against the handler's floor), the handler's native
     object (``native``, or ``None``), what core's decoders refuse and report to
     (``excluded_methods``, the usage record they note what they declare to, the
     ``collector``, and ``reported_checks``, the xz check IDs already reported for this
@@ -413,7 +405,6 @@ class CallSpeedups:
         "collector",
         "excluded",
         "excluded_methods",
-        "isolated",
         "isolation",
         "label",
         "lease",
@@ -449,7 +440,6 @@ class CallSpeedups:
         # ``ProcessIsolation``'s member name, a plain string so this module imports
         # no config.
         self.isolation = isolation
-        self.isolated = isolation == "NATIVE_DECODERS"
         self.native = native
         self.lease = KernelLease()
 
@@ -508,14 +498,12 @@ def for_plugin(
     name: SpeedupName,
     excluded: LibrariesOff,
     *,
-    isolated: bool,
-    lease: KernelLease,
     codec: bool = False,
 ) -> object | None:
     """The kernel ``name`` for a plugin, or ``None`` when its Python decoder must run:
-    archivey-speedups is missing, too old for it, or excluded, or no decoder child can
-    run it under ``isolated``. A :class:`~archivey.exceptions.PluginError` for a name
-    that is not a :data:`~archivey.speedups.SpeedupName`, marked as the codec's own when
+    archivey-speedups is missing, too old for it, or excluded. A
+    :class:`~archivey.exceptions.PluginError` for a name that is not a
+    :data:`~archivey.speedups.SpeedupName`, marked as the codec's own when
     ``codec`` is true."""
     if name not in get_args(SpeedupName):
         from archivey.exceptions import PluginError
@@ -532,18 +520,13 @@ def for_plugin(
     if name == "crc32c":
         return crc32c(excluded)
     if name == "lzw":
-        make = lzw(excluded, isolated=isolated)
-        return None if make is None else lease.track(make)
-    module = decoding_kernels(name, excluded, isolated=isolated)
+        return lzw(excluded)
+    module = kernels(name, excluded)
     if module is None:
         return None
     from archivey.internal.kernels import rust
 
     if name in ("lzo1x", "adc", "lzfse", "lzvn", "snappy"):
-        decompress = getattr(module, name).decompress
-        if isinstance(decompress, ChildBlockDecompress):
-            # One child for all the blocks of the call site, not one for each.
-            lease.add(decompress.hold())
         if name == "lzo1x":
             return rust.lzo1x_decompress(module)
         return rust.block_decompress(module, name)
@@ -553,4 +536,4 @@ def for_plugin(
         "lzx": rust.LzxDecompressor,
         "zip_legacy": rust.ZipLegacyDecompressor,
     }[name]
-    return lease.track(_bind(stream, module))
+    return _bind(stream, module)

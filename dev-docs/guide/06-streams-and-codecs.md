@@ -221,12 +221,12 @@ speed, never the result or the error type, except for one crafted shape listed i
 ## Child processes
 
 `ArchiveyConfig.process_isolation` chooses which native decoders run in a child
-process. The default, `KNOWN_CRASHES`, isolates the ones that have been *seen* to crash
-the process: rapidgzip (`use_rapidgzip`), pyppmd (every PPMd member)
-and, as a precaution, libbzip3 (every `.bz3` file, a young library). `NATIVE_DECODERS` isolates the standard-library decoders too; `NONE` starts no
-child. Every native decoder object is built through `codecs/isolated.py`'s `Natives`, which
-gives either the real object or a proxy with the same methods whose object lives in a
-child. Only the native object moves; checksums, decryption and parsing stay in the caller.
+process. The default, `KNOWN_CRASHES`, isolates rapidgzip (`use_rapidgzip`), which has
+been *seen* to crash the process, and, as a precaution, libbzip3 (every `.bz3` file, a
+young library). `NONE` starts no child. Every other native decoder runs in the caller's
+process. The libbzip3 codec gets a proxy with the library's own methods, whose object
+lives in the child. Only the native object moves; checksums, decryption and parsing stay
+in the caller.
 
 A crash signal becomes `CorruptionError`; the out-of-memory killer's SIGKILL becomes
 `ResourceUnavailableError`. The child is a crash boundary, not a sandbox: it runs as the

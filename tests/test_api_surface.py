@@ -189,7 +189,6 @@ def test_tuning_settings_are_pinned() -> None:
         "archivey.detection_cost.DetectionBudget.max_probe_forward_bytes",
         "archivey.config.DecoderLimits.ratio_activation_threshold",
         "archivey.config.DecoderLimits.live_ratio_activation_threshold",
-        "archivey.config.DecoderLimits.max_ppmd_held_input",
         "archivey.config.SalvageLimits.max_reported_regions",
         "archivey.config.SalvageLimits.max_search_bytes",
         "archivey.ArchiveyConfig.max_retained_diagnostic_references",
@@ -221,7 +220,6 @@ def _without(lines: list[str], qualname: str, *names: str) -> list[str]:
         (
             "archivey.config.DecoderLimits",
             (
-                "max_ppmd_held_input",
                 "ratio_activation_threshold",
                 "live_ratio_activation_threshold",
             ),
@@ -260,7 +258,10 @@ def test_a_budget_constant_may_go_in_a_patch() -> None:
             "ratio_activation_threshold: int = 5242880",
             "ratio_activation_threshold: int = 7",
         ),
-        ("max_ppmd_held_input: int | None = 16777216", "max_ppmd_held_input: int = 1"),
+        (
+            "live_ratio_activation_threshold: int = 268435456",
+            "live_ratio_activation_threshold: int | None = 1",
+        ),
     ],
 )
 def test_a_tuning_default_may_change_in_a_patch(before: str, after: str) -> None:

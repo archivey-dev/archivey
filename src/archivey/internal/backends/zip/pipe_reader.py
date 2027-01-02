@@ -52,8 +52,8 @@ within a bound of its own (:meth:`ZipPipeReader._keep_text`).
 
 No member is decoded twice by a slow method for this, or decoded only for this when that
 is slow or could ask for a password. A stored or deflated member is looked at whether or
-not the caller reads it, as that costs little (unless isolated decoders or
-``use_rapidgzip=ON`` send a deflated one to the codec layer). So is a compressed one
+not the caller reads it, as that costs little (unless ``use_rapidgzip=ON`` sends a
+deflated one to the codec layer). So is a compressed one
 with its sizes after the data, which is decoded to its end anyway. Any other, and an
 encrypted one, is looked at when the caller reads it.
 """
@@ -860,13 +860,9 @@ class ZipPipeReader(ZipReaderBase):
     @override
     def _iter_members(self) -> Iterator[ArchiveMember]:
         decoders = self._member_decoder_config
-        inflates_here = (
-            # A caller that asked for rapidgzip by name gets it, or the error that says
-            # it is missing (DR-11): only the codec layer selects it.
-            decoders.use_rapidgzip is not AcceleratorMode.ON
-            # The codec layer decodes in a child process.
-            and not decoders.natives.isolated
-        )
+        # A caller that asked for rapidgzip by name gets it, or the error that says it
+        # is missing (DR-11): only the codec layer selects it.
+        inflates_here = decoders.use_rapidgzip is not AcceleratorMode.ON
         entry = self._first
         while entry is not None:
             member = self._members.from_local(entry, entry.index)

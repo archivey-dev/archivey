@@ -225,11 +225,11 @@ class Bzip2BlockDecompressor:
     """One bzip2 stream, behind the one-stream decompressor interface, with each
     block's output held until its CRC passes (module docstring).
 
-    ``new_bz2`` builds the ``bz2`` decompressor, in this process or in a child
-    (``process_isolation``). ``memory_cap`` is ``DecoderLimits.max_decoder_memory``:
-    a block whose held output grows past it is refused. Input positions here are bits
-    from the first byte this decompressor was given. The input buffer keeps the bytes
-    from the last one fed on, plus what is not fed yet.
+    ``new_bz2`` builds the ``bz2`` decompressor. ``memory_cap`` is
+    ``DecoderLimits.max_decoder_memory``: a block whose held output grows past it is
+    refused. Input positions here are bits from the first byte this decompressor was
+    given. The input buffer keeps the bytes from the last one fed on, plus what is not
+    fed yet.
     """
 
     # A failed block raises only once every byte before it is handed out, which the

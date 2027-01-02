@@ -26,6 +26,18 @@ Names that 0.8 deprecated:
 | `archivey.diagnostics.format_path_name` | `None if path is None else str(path)` |
 | `archivey.diagnostics.validate_code_context` | nothing |
 | `archivey.types.EXTRA_RAR_EXTRACT_VERSION` | `RarExtra.EXTRACT_VERSION` |
+| `ProcessIsolation.NATIVE_DECODERS`, and the string `"native_decoders"` | the default, `KNOWN_CRASHES`. If a crash in any decoder must not end your program, read the archive in a process of your own |
+
+Also changed:
+
+- `ArchiveyConfig.UNTRUSTED` no longer runs every decoder in a child process. It
+  isolates what the default does: rapidgzip and bzip3.
+- pyppmd decodes PPMd in your process, which makes an archive of many small PPMd members
+  faster to read without archivey-speedups. Archivey uses pyppmd 1.3.3 or newer only. An
+  older one, which can crash on damaged data, now counts as not installed, and the error
+  says how to upgrade it.
+- `DecoderLimits.max_ppmd_held_input` is gone. Nothing replaces it: PPMd members are no
+  longer held in memory before they decode.
 
 ### Security
 

@@ -19,7 +19,6 @@ from __future__ import annotations
 import dataclasses
 import os
 import pathlib
-import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum
@@ -43,7 +42,6 @@ from archivey.internal.arg_checks import (
     check_limit_fields,
 )
 from archivey.internal.enum_args import coerce_enum
-from archivey.internal.warning_site import caller_stacklevel
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember, OptionalLibrary
 
@@ -132,65 +130,29 @@ class ProcessIsolation(Enum):
     """
 
     KNOWN_CRASHES = "known_crashes"
-    """The default: only the decoders seen to crash on some input run in a child
-    process: rapidgzip (``use_rapidgzip``), pyppmd (every PPMd
-    member, unless archivey-speedups is installed and decodes it, in the caller's
-    process) and libbzip3 (every ``.bz3`` file, a young library with memory-safety fixes
-    in its 2023 releases). Every other decoder runs in the caller's process. Processes
-    are reused for later decoders. Measured on one Linux machine
-    (``scripts/investigations/bench_process_isolation.py``), each pyppmd decoder costs
-    about 1.4 to 2 ms more than in-process: a non-solid 7z of 1024 PPMd members of 4 KiB
-    took about twice as long. A ZIP member or a non-solid 7z member has a decoder of its
-    own. A solid PPMd folder is one decoder for all its members: it pays that once, and
-    about 0.1 to 0.35 ms for each 4 KiB member read from it; the decoded bytes cross
-    between processes on top of that, at the copying cost ``NATIVE_DECODERS`` gives for
-    single streams. Where no child process can be started, a PPMd member pyppmd would
-    decode or a ``.bz3`` file raises
+    """The default: rapidgzip (``use_rapidgzip``) and libbzip3 (every ``.bz3`` file, a
+    young library with memory-safety fixes in its 2023 releases) run in a child process,
+    and so does a plugin's native decoder that asks for it.
+    Every other decoder runs in the caller's process. Processes are reused for later
+    decoders. Where no child process can be started, a ``.bz3`` file raises
     :class:`~archivey.exceptions.ResourceUnavailableError` and rapidgzip
-    under ``AUTO`` falls back to the standard library."""
-    NATIVE_DECODERS = "native_decoders"
-    """Every native decoder runs in a child process: zlib, bz2, lzma, zstd, lz4, brotli,
-    inflate64, pyppmd, libbzip3, rapidgzip, compress-utils and archivey-speedups,
-    including the trial decodes format detection runs.
+    under ``AUTO`` falls back to the standard library.
 
-    Deprecated: choosing it emits a ``DeprecationWarning``, and archivey 0.9.0 removes
-    it. Leave ``process_isolation`` at its default, ``KNOWN_CRASHES``. To keep a crash
-    in any decoder out of your process, read the archive in a process of your own.
-
-    archivey's own decoders written in Python stay in the caller's process: the ones it
-    uses where archivey-speedups is not installed, too old or turned off, or where no
-    child process can be started, and always 7z's BCJ2.
-
-    Each open decoder has a process of its own, and processes are reused for later
-    decoders. Measured on one Linux machine
-    (``scripts/investigations/bench_process_isolation.py``), a single stream (1 to 64
-    MiB for gzip and zstd, 1 to 16 MiB for bzip2 and xz) took about 1.05 to 1.5 times as
-    long for bzip2, 1.1 to 1.6 times for xz, 1.4 to 2 times for gzip and deflate, and 2
-    to 6 times for zstd, mostly copying data between processes. Each decoder also costs
-    about 0.6 to 1 ms (ZIP deflate and non-solid 7z LZMA2 members), and a PPMd decoder
-    about 1.4 to 2 ms, as under ``KNOWN_CRASHES``; an archive of many small members pays
-    mostly that. A solid 7z folder is one decoder, plus about 0.1 to 0.3 ms for each 4
-    KiB member read from it, with the copying of larger members on top. An idle process
-    holds about 9 MB. Where no child process can be started (a frozen application,
-    archivey imported from a zip, a refused spawn), opening a decoder raises
-    :class:`~archivey.exceptions.ResourceUnavailableError`; nothing is decoded in the caller's
-    process."""
+    Every decoder can have a crash nobody has found yet. To keep one out of your
+    process, read the archive in a process of your own."""
     NONE = "none"
     """No child process at all: every decoder runs in the caller's process.
 
-    Not recommended for archives you do not trust: rapidgzip, pyppmd and libbzip3 are
-    isolated by default because they crash the process on some input or may, and here a
-    crash takes the caller with it. It suits trusted files where speed matters, tests,
-    and environments that cannot start processes. PPMd members and ``.bz3`` files decode
-    in-process, and rapidgzip is not used: ``use_rapidgzip`` under ``AUTO`` uses the
-    standard library, and ``ON`` is refused with
-    :class:`~archivey.ArchiveyUsageError` when the config is built."""
+    Not recommended for archives you do not trust: a crash in one of those decoders
+    takes the caller with it. It suits trusted files where speed matters, tests, and
+    environments that cannot start processes. ``.bz3`` files decode in-process, and
+    rapidgzip is not used: ``use_rapidgzip`` under ``AUTO`` uses the standard library,
+    and ``ON`` is refused
+    with :class:`~archivey.ArchiveyUsageError` when the config is built."""
 
 
 # The string spellings of ``ProcessIsolation``, for ``process_isolation``.
-ProcessIsolationStr = Literal[
-    "known_crashes", "known-crashes", "native_decoders", "native-decoders", "none"
-]
+ProcessIsolationStr = Literal["known_crashes", "known-crashes", "none"]
 
 
 class RarDecompressor(Enum):
@@ -554,13 +516,13 @@ class DecoderLimits:
     the declared size counts. ``unrar`` writes to it only as output is produced, so the
     declared size counts only up to the unpacked bytes the read decodes: the member's
     own size, or in a solid archive the members up to and including it. The two decoders
-    that allocate what the header says, pyppmd and liblzma, differ. A refused allocation
-    inside pyppmd takes its process down (a child process unless ``process_isolation``
-    is ``NONE``). liblzma does raise ``MemoryError`` when it cannot reserve the
-    dictionary, but a reservation that succeeds is its real cost: the dictionary fills
-    as output is written, so a 151 KB stream declaring 4 GiB held 1.1 GiB resident after
-    producing 1 GiB, where the same stream declaring 1 MiB held 59 MB. The
-    dictionary bounds how much of the output the decoder keeps, and the archive
+    that allocate what the header says, pyppmd and liblzma, differ. pyppmd takes the
+    whole model before it decodes, and a model the system refuses raises
+    ``ResourceUnavailableError``. liblzma does raise ``MemoryError`` when it cannot
+    reserve the dictionary, but a reservation that succeeds is its real cost: the
+    dictionary fills as output is written, so a 151 KB stream declaring 4 GiB held 1.1
+    GiB resident after producing 1 GiB, where the same stream declaring 1 MiB held 59
+    MB. The dictionary bounds how much of the output the decoder keeps, and the archive
     picks it.
 
     ``max_decoder_memory`` also caps the rapidgzip accelerator for gzip, zlib and raw
@@ -721,19 +683,6 @@ class DecoderLimits:
     did not choose may want ``2**24``, which still admits every
     archive the usual tools write."""
 
-    max_ppmd_held_input: int | None = 16 * 2**20
-    """Largest PPMd member, in compressed bytes, held and handed to the decoder whole.
-    16 MiB.
-
-    It applies where pyppmd is the decoder, in a child process unless
-    ``process_isolation`` is ``ProcessIsolation.NONE``. archivey-speedups' decoder is
-    fed in pieces and holds nothing. Fed whole, it is asked little after a corrupt
-    member ends early, the state in which it can crash. Fed in pieces, it cannot tell a
-    corrupt stream that ended from a valid one waiting for input. Holding costs memory
-    in this process: the held input, and about as much again while it is copied. A
-    larger member is fed in pieces. ``None`` holds every member whose size is
-    known, at a memory cost that grows with the member."""
-
     max_ratio: float | None = 800.0
     """Largest decompressed-to-compressed ratio allowed. ``800.0``.
 
@@ -843,7 +792,6 @@ class DecoderLimits:
 DecoderLimits.UNLIMITED = DecoderLimits(
     max_decoder_memory=None,
     max_key_derivation_rounds=None,
-    max_ppmd_held_input=None,
     max_ratio=None,
 )
 
@@ -1076,12 +1024,10 @@ class ArchiveyConfig:
 
     ``ArchiveyConfig.UNTRUSTED`` is for files you did not make, such as uploads. It
     opens only ``FormatPolicy.COMMON``, raises on damage (``DiagnosticPolicy.STRICT``),
-    runs every native decoder in a child process (from 0.9.0, only the ones
-    ``ProcessIsolation.KNOWN_CRASHES`` names), and lowers the limits: 10,000 members and
-    4 MiB of metadata per listing, 256 MiB of decoder memory (enough for every 7-Zip
-    preset), 2**24 key-derivation rounds, and 500 MiB and 10,000 entries per
-    extraction. It turns rapidgzip off, so the result does not
-    depend on the machine. Every other field keeps its default. Adjust it with
+    and lowers the limits: 10,000 members and 4 MiB of metadata per listing, 256 MiB of
+    decoder memory (enough for every 7-Zip preset), 2**24 key-derivation rounds, and 500
+    MiB and 10,000 entries per extraction. It turns rapidgzip off, so the result does
+    not depend on the machine. Every other field keeps its default. Adjust it with
     ``dataclasses.replace(ArchiveyConfig.UNTRUSTED, ...)``.
 
     It guards against the archive's contents, not against the machine it runs on. It
@@ -1127,8 +1073,7 @@ class ArchiveyConfig:
     process_isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES
     """Which native decoders run in a child process. See :class:`ProcessIsolation`.
 
-    Accepts the member or its name (``"known_crashes"``, ``"native_decoders"``,
-    ``"none"``).
+    Accepts the member or its name (``"known_crashes"``, ``"none"``).
     """
 
     read_link_targets: bool = True
@@ -1354,11 +1299,9 @@ class ArchiveyConfig:
     caller's loop may.
 
     It is ignored for other data and for a pipe or another source that cannot seek or
-    whose size is unknown, and with
-    ``process_isolation=ProcessIsolation.NATIVE_DECODERS``. ZIP members and 7z blocks
-    are not decoded ahead for archives read from a remote file or from inside another
-    archive, nor for a ZIP opened with ``seekable_members=True`` or
-    ``use_rapidgzip=AcceleratorMode.ON``.
+    whose size is unknown. ZIP members and 7z blocks are not decoded ahead for archives
+    read from a remote file or from inside another archive, nor for a ZIP opened with
+    ``seekable_members=True`` or ``use_rapidgzip=AcceleratorMode.ON``.
     """
 
     _on_diagnostic: OnDiagnostic | None = field(default=None, repr=False)
@@ -1366,13 +1309,6 @@ class ArchiveyConfig:
     # (``internal.config_copy.config_with_callbacks``). It is a constructor argument so
     # that a ``dataclasses.replace`` copy, a plugin reader's included, keeps it, and by
     # keyword only so that it takes no place among the public ones.
-
-    _isolation_warned: bool = field(default=False, repr=False, compare=False)
-    # Whether ``NATIVE_DECODERS`` has had its deprecation warning, or needs none because
-    # it comes from ``UNTRUSTED``. A ``dataclasses.replace`` copy keeps it, so neither a
-    # copy of the preset nor archivey's own copy for a call warns. A copy of the preset
-    # stays silent even when the caller names the member in ``replace``: nothing here
-    # tells a field passed to ``replace`` from one copied over.
 
     if TYPE_CHECKING:
         # The constructor's input types, wider than the fields for the enum fields and
@@ -1436,7 +1372,6 @@ class ArchiveyConfig:
         _check_scalar_fields(self)
         _convert_enum_fields(self)
         _refuse_unusable_forced_accelerator(self)
-        _warn_deprecated_isolation(self)
 
 
 # The helpers below are the steps of ``ArchiveyConfig.__post_init__``. The ones that
@@ -1713,19 +1648,6 @@ def _coerce_program_path(call: str, value: object) -> str | None:
     return path
 
 
-def _warn_deprecated_isolation(config: ArchiveyConfig) -> None:
-    """Warn, once for a config and its copies, that ``NATIVE_DECODERS`` goes in 0.9."""
-    chosen = config.process_isolation is ProcessIsolation.NATIVE_DECODERS
-    if chosen and not config._isolation_warned:
-        warnings.warn(
-            "ProcessIsolation.NATIVE_DECODERS is deprecated: leave process_isolation= "
-            "at its default, ProcessIsolation.KNOWN_CRASHES. archivey 0.9.0 removes it.",
-            DeprecationWarning,
-            stacklevel=caller_stacklevel(),
-        )
-    object.__setattr__(config, "_isolation_warned", chosen)
-
-
 DEFAULT_ARCHIVEY_CONFIG = ArchiveyConfig()
 """The configuration used when a call is given no ``config=``: ``ArchiveyConfig()``."""
 
@@ -1733,7 +1655,6 @@ ArchiveyConfig.UNTRUSTED = dataclasses.replace(
     ArchiveyConfig(),
     formats=FormatPolicy.COMMON,
     diagnostic_policy=DiagnosticPolicy.STRICT,
-    process_isolation=ProcessIsolation.NATIVE_DECODERS,
     listing_limits=ListingLimits(max_members=10_000, max_metadata_bytes=4 * 2**20),
     decoder_limits=DecoderLimits(
         max_decoder_memory=256 * 2**20, max_key_derivation_rounds=2**24
@@ -1742,9 +1663,6 @@ ArchiveyConfig.UNTRUSTED = dataclasses.replace(
         max_extracted_bytes=500 * 2**20, max_entries=10_000
     ),
     use_rapidgzip=AcceleratorMode.OFF,
-    # Not the caller's choice of the deprecated setting, so no warning. ``replace``
-    # takes this private field; the constructor type checkers see does not list it.
-    _isolation_warned=True,
 )
 
 

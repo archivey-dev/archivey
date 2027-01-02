@@ -413,9 +413,6 @@ exclude_also = [
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests", "."]
 testpaths = ["tests", "packages/archivey-package-formats/tests", "packages/archivey-legacy-formats/tests", "packages/archivey-disk-images/tests", "packages/archivey-compressors/tests", "packages/archivey-dmg/tests", "scripts/tests"]
-# The suite still tests the deprecated setting; `tests/test_untrusted_preset.py` checks the
-# warning itself.
-filterwarnings = ["ignore:ProcessIsolation.NATIVE_DECODERS is deprecated:DeprecationWarning"]
 # --timeout: a hung test fails fast (with a traceback of all threads) instead of stalling
 # the whole job until the CI hard limit. 60s is far above any real test here (all run in
 # milliseconds), so only a genuine hang trips it.
@@ -429,7 +426,7 @@ filterwarnings = ["ignore:ProcessIsolation.NATIVE_DECODERS is deprecated:Depreca
 # leg does not measure coverage), and it is inert once the pytest-cov floor reaches 7. It
 # sits in addopts despite the timeout_method rule below because pytest-cov has no ini key,
 # and every site that overrides addopts drops --cov along with it.
-addopts = "--cov=archivey --cov-branch --cov-report=term-missing --cov-report=xml --timeout=60 -m 'not ppmd_native_stress'"
+addopts = "--cov=archivey --cov-branch --cov-report=term-missing --cov-report=xml --timeout=60"
 # thread, not pytest-timeout's POSIX default of signal. SIGALRM is delivered to the main
 # thread and only runs when it next reaches the interpreter, so a thread blocked in C or a
 # deadlock off the main thread is invisible to it: on 2026-09-21 both the free-threaded job
@@ -453,8 +450,8 @@ addopts = "--cov=archivey --cov-branch --cov-report=term-missing --cov-report=xm
 # reports the nodeid and "node down", nothing more), so tests/timeout_stacks.py prints
 # every thread's stack to the worker's real stderr shortly before the timeout fires.
 # This is a diagnostic, not a fix; the hang itself is tracked internally.
-# It is an ini option rather than an addopts flag on purpose. Five pytest entry points
-# override addopts — the two free-threaded CI steps, the PPMd stress workflow,
+# It is an ini option rather than an addopts flag on purpose. Four pytest entry points
+# override addopts — the two free-threaded CI steps,
 # scripts/ci/ci_run_native_modules.py and the hand-run recipe in dev-docs/known-issues.md —
 # and a flag inside addopts would be dropped by every one of them, leaving a rule that
 # each new override site must remember to repeat it. The ini key is untouched by
@@ -470,7 +467,6 @@ timeout_method = "thread"
 markers = [
     "sample_archives: declarative parametrization over sample archives and config variants",
     "concurrent_reader: several member streams of one reader read from threads (also run under free-threaded CI)",
-    "ppmd_native_stress: PPMd native stress (non-blocking PPMd native stress workflow only)",
     "requires_for: skip the parameters that need a package which is missing (tests.conftest.requires_for)",
     "allow_resource_leaks: skip the leak-oracle fail for this test (still reaps)",
 ]

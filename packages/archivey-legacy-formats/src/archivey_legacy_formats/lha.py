@@ -629,8 +629,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
         super().__init__(source, crc=context.speedup("crc16_arc") or crc16)
         self._context = context
-        # The decompressor class, looked up at the first member that needs one:
-        # under NATIVE_DECODERS the first lookup may start a decoder child.
+        # The decompressor class, looked up at the first member that needs one.
         self._lzh: LzhFactory | None = None
         self._keep_damaged = True
         # The first header is read at open, so a file that is not LHA fails there.

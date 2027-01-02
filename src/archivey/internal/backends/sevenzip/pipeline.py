@@ -110,7 +110,6 @@ from archivey.internal.streams.crypto import (
 )
 from archivey.internal.streams.decompressor_stream import (
     DataAfterEndError,
-    retire_decoder_children,
 )
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import SlicingStream, read_exact
@@ -1184,7 +1183,6 @@ def open_folder_pipeline(
                 rc,
                 unpack_size=chain.source.unpack_size,
                 excluded=config.excluded_libraries,
-                isolated=config.natives.isolated,
                 # A bare pack-stream branch is a borrowed view (``rc``, usually);
                 # every other branch is wrapped in a private slice.
                 owns_inputs=[b.unpack_size is not None for b in chain.source.branches],
@@ -1386,8 +1384,6 @@ def decode_folder_to_bytes(
             and folder.crc is not None
             and zlib.crc32(decoded) & 0xFFFFFFFF != folder.crc & 0xFFFFFFFF
         ):
-            # A child that decoded bytes failing their check is not reused.
-            retire_decoder_children(stream)
             raise CorruptionError("Decoded 7z folder CRC mismatch")
         return decoded
     finally:

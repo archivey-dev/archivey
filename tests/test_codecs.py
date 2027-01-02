@@ -252,7 +252,7 @@ def test_an_archivey_speedups_that_does_not_import_is_no_decoder(
 
     get_registry()  # Declares the Brotli package's codec.
     _without(monkeypatch, library)
-    monkeypatch.setattr(kernels, "decoding_kernels", lambda *args, **kwargs: None)
+    monkeypatch.setattr(kernels, "kernels", lambda *args, **kwargs: None)
     config = StreamConfig(process_isolation=isolation)
     with pytest.raises(PackageNotInstalledError, match=library):
         open_codec_stream(codec, io.BytesIO(b""), config=config)

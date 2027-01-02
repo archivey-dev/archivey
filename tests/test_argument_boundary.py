@@ -478,12 +478,6 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
             ),
             _case(
                 "DecoderLimits",
-                "max_ppmd_held_input",
-                bad,
-                lambda b=bad: DecoderLimits(max_ppmd_held_input=b),
-            ),
-            _case(
-                "DecoderLimits",
                 "max_nest_decoded_bytes",
                 bad,
                 lambda b=bad: DecoderLimits(max_nest_decoded_bytes=b),
@@ -1472,14 +1466,14 @@ def test_empty_string_path_is_refused(
     assert sorted(p.name for p in cwd.iterdir()) == ["precious.txt"]
 
 
-def test_max_ppmd_in_process_input_kwarg_is_gone() -> None:
-    """``max_ppmd_in_process_input`` became ``max_ppmd_held_input`` with no alias.
+def test_max_ppmd_held_input_kwarg_is_gone() -> None:
+    """``max_ppmd_held_input`` went with the PPMd child process it was for.
 
     Python rejects unknown kwargs on its own; this locks the removal, so accepting the
-    old spelling again has to delete this test.
+    name again has to delete this test.
     """
-    with pytest.raises(TypeError, match="max_ppmd_in_process_input"):
-        DecoderLimits(max_ppmd_in_process_input=1)  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="max_ppmd_held_input"):
+        DecoderLimits(max_ppmd_held_input=1)  # type: ignore[call-arg]
 
 
 def test_dry_run_is_checked_before_the_closed_reader(

@@ -582,12 +582,11 @@ method archivey.config.AcceleratorMode.enabled_for(self, *, seekable: bool, avai
 reexport archivey.config.ArchiveyConfig = archivey.ArchiveyConfig
 constant archivey.config.DEFAULT_ARCHIVEY_CONFIG = ArchiveyConfig(...)
 class archivey.config.DecoderLimits()
-init archivey.config.DecoderLimits(max_decoder_memory: int | None = 2147483648, max_key_derivation_rounds: int | None = 33554432, max_ppmd_held_input: int | None = 16777216, max_ratio: float | None = 800.0, ratio_activation_threshold: int = 5242880, live_ratio_activation_threshold: int = 268435456, max_nest_decoded_bytes: int | None = None) -> None
+init archivey.config.DecoderLimits(max_decoder_memory: int | None = 2147483648, max_key_derivation_rounds: int | None = 33554432, max_ratio: float | None = 800.0, ratio_activation_threshold: int = 5242880, live_ratio_activation_threshold: int = 268435456, max_nest_decoded_bytes: int | None = None) -> None
 field archivey.config.DecoderLimits.live_ratio_activation_threshold: int = 268435456
 field archivey.config.DecoderLimits.max_decoder_memory: int | None = 2147483648
 field archivey.config.DecoderLimits.max_key_derivation_rounds: int | None = 33554432
 field archivey.config.DecoderLimits.max_nest_decoded_bytes: int | None = None
-field archivey.config.DecoderLimits.max_ppmd_held_input: int | None = 16777216
 field archivey.config.DecoderLimits.max_ratio: float | None = 800.0
 field archivey.config.DecoderLimits.ratio_activation_threshold: int = 5242880
 attribute archivey.config.DecoderLimits.UNLIMITED = DecoderLimits(...)
@@ -616,7 +615,6 @@ field archivey.config.PasswordRequest.member: ArchiveMember | None
 class archivey.config.ProcessIsolation(Enum)
 enum archivey.config.ProcessIsolation
 value archivey.config.ProcessIsolation.KNOWN_CRASHES = 'known_crashes'
-value archivey.config.ProcessIsolation.NATIVE_DECODERS = 'native_decoders'
 value archivey.config.ProcessIsolation.NONE = 'none'
 class archivey.config.RarDecompressor(Enum)
 enum archivey.config.RarDecompressor

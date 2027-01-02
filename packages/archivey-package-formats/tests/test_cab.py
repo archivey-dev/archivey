@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import functools
-import gc
 import io
 import random
 import shutil
 import struct
 import subprocess
-import weakref
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import BinaryIO
 
 import pytest
 from archivey_package_formats import CAB, cab, huffman_table, lzx_decoder
@@ -56,7 +54,6 @@ from tests.cab_util import (
     code_lengths,
     write_cab,
 )
-from tests.isolation_util import ISOLATED, refuse_decoders_in_this_process
 from tests.kernels_util import use_python_twin
 from tests.streams_util import ShortReadBytesIO
 
@@ -127,10 +124,7 @@ def lzx_kernel(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) 
     if request.param == "python":
         use_python_twin(monkeypatch, "lzx")
         # The CAB reader asks through ``ReaderContext.speedup``: it must get no kernel.
-        lease = kernels.KernelLease()
-        assert (
-            kernels.for_plugin("lzx", frozenset(), isolated=False, lease=lease) is None
-        )
+        assert kernels.for_plugin("lzx", frozenset()) is None
     return request.param
 
 
@@ -2177,67 +2171,13 @@ def test_a_read_after_an_interrupted_lzx_decode_refuses(
         assert stream.read() == data
 
 
-def test_mszip_decodes_in_a_child(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Under ``NATIVE_DECODERS`` no zlib decoder runs in the caller's process, and each
-    block still gets the output before it as its dictionary."""
-    raw = _case("mszip")
+def test_a_damaged_mszip_block_is_corruption() -> None:
     damaged = bytearray(_cab(CabFolder("mszip", checksums=False), FILES[-1:]))
     damaged[-20:] = b"\xff" * 20
-    with open_archive(io.BytesIO(raw)) as archive:
-        expected = {m.name: archive.read(m) for m in archive.members()}
-    refuse_decoders_in_this_process(monkeypatch)
-    with open_archive(io.BytesIO(raw), config=ISOLATED) as archive:
-        assert {m.name: archive.read(m) for m in archive.members()} == expected
-    with open_archive(io.BytesIO(bytes(damaged)), config=ISOLATED) as archive:
+    with open_archive(io.BytesIO(bytes(damaged))) as archive:
         (member,) = archive.members()
         with pytest.raises(CorruptionError, match="MSZIP data block"):
             archive.read(member)
-
-
-def test_each_folder_counts_toward_what_a_decoder_child_serves(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A child ends after a number of folders, and one folder's blocks count as one."""
-    from archivey.internal.streams.codecs import decoder_child
-
-    monkeypatch.setattr(decoder_child, "MAX_DECODERS_PER_CHILD", 3)
-    decoder_child.POOL.close_idle()
-    started = []
-    start = decoder_child._Process.__init__
-
-    def counting(process: decoder_child._Process, *args: Any, **kwargs: Any) -> None:
-        started.append(process)
-        start(process, *args, **kwargs)
-
-    monkeypatch.setattr(decoder_child._Process, "__init__", counting)
-
-    def children(files: list[CabFile], folders: int) -> int:
-        started.clear()
-        raw = write_cab(files, [CabFolder("mszip")] * folders)
-        with open_archive(io.BytesIO(raw), config=ISOLATED) as archive:
-            assert [archive.read(m) for m in archive.members()] == [
-                f.data for f in files
-            ]
-        decoder_child.POOL.close_idle()
-        return len(started)
-
-    assert children([CabFile(f"f{i}", b"data", i) for i in range(9)], 9) == 3
-    assert children([CabFile("long", bytes(range(256)) * 1280)], 1) == 1
-
-
-def test_an_idle_decoder_child_keeps_no_closed_cabinet_alive() -> None:
-    """The pool keeps the key of the last stream a child served, so that key must not
-    lead to the caller's source."""
-    source = io.BytesIO(_case("mszip"))
-    kept = weakref.ref(source)
-    with open_archive(source, config=ISOLATED) as archive:
-        for member in archive.members():
-            archive.read(member)
-    del source, archive, member
-    # PyPy frees an object with a finalizer, and what it holds, over several passes.
-    for _ in range(5):
-        gc.collect()
-    assert kept() is None
 
 
 def test_a_cabinet_lists_guessed_names() -> None:

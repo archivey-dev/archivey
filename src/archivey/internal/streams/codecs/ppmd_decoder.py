@@ -1,11 +1,10 @@
-"""The PPMd decoder (pyppmd), in process or in a child process."""
+"""The PPMd decoder over pyppmd (1.3.3 and later: ``deps.PYPPMD_MINIMUM``)."""
 
 from __future__ import annotations
 
 import os
-from typing import BinaryIO, NoReturn, Protocol
+from typing import BinaryIO, Protocol
 
-from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.exceptions import (
     CorruptionError,
     ResourceUnavailableError,
@@ -13,18 +12,6 @@ from archivey.exceptions import (
 )
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
-from archivey.internal.streams.codecs.decoder_child import (
-    DecoderChildStartError,
-    isolation_error,
-)
-from archivey.internal.streams.codecs.isolated import ChildPpmdDecoder
-from archivey.internal.streams.codecs.ppmd_child import (
-    ISOLATED_UNLESS_NONE,
-    PpmdChildAllocationError,
-    model_allocation_message,
-    open_ppmd_child,
-    ppmd_child_unavailable_reason,
-)
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
     DecodeOut,
@@ -47,15 +34,6 @@ _PPMD_UNSIZED_DECODE_CHUNK = 65536
 # that overstates ``unpack_size`` past that.
 _PPMD_MAX_REQUEST = (1 << 31) - 1
 
-# ``PpmdDecoder`` holds compressed input until it has the whole member, or compressed
-# EOF, or ``DecoderLimits.max_ppmd_held_input``; past that it is fed in pieces. Held,
-# a member under the limit reaches pyppmd in one call, the path measured most; whether
-# to keep the hold is open. That holds under every ``process_isolation``, which decides
-# only where the decode runs: in a child process, where a crash costs the member only,
-# unless it is ``NONE``.
-
-_DEFAULT_MAX_HELD_INPUT = DecoderLimits().max_ppmd_held_input
-
 # Input after a member's declared output that a ``refuse_input_after_end`` decoder
 # collects before its end check: room for an end mark and its range-coder flush.
 # Measured on pyppmd 1.3.1 and 7-Zip 23.01, that is at most 3 bytes for PPMd8 and 1
@@ -67,10 +45,20 @@ _PPMD_TAIL_MAX = 16
 # The five bytes 7-Zip's PPMd7 range coder writes for a stream with no symbols.
 _PPMD7_EMPTY_STREAM = b"\x00" * 5
 
-# Output asked of pyppmd per call once a held member is handed over at compressed EOF
-# (a truncated member, or a password check's capped input): the stream drains the rest
-# through further calls rather than taking it all from ``flush``.
+# Output asked of pyppmd per call at compressed EOF (a truncated member, or a password
+# check's capped input): the stream drains the rest through further calls rather than
+# taking it all from ``flush``.
 _PPMD_FLUSH_DRAIN_CHUNK = 65536
+
+
+def model_allocation_message(mem_size: int) -> str:
+    """The error for a model that cannot be allocated."""
+    return (
+        "The PPMd decoder could not allocate this member's model "
+        f"(mem_size={mem_size} bytes). A memory limit on this process (a container "
+        "limit, RLIMIT_AS) is the likely cause. Run with more memory, or lower "
+        "DecoderLimits.max_decoder_memory to refuse such members up front."
+    )
 
 
 def _request_size(max_length: int) -> int:
@@ -117,13 +105,12 @@ class PpmdDecoder(BaseDecoder):
 
     ``pack_size`` is the container-declared compressed length (7z pack stream / ZIP
     compressed size, or the sized view length). It says when the whole member is
-    here, so held input can be handed over, and it is **required for PPMd7** (see
-    ``__init__``): its end check holds back the pack's last byte (:attr:`_withheld`).
-    ``PpmdCodec`` fills it from the sized source (``compressed_input_size``) or, for
-    chained 7z folders whose PPMd input is unsized (AES), from the plumbed coder input
-    size. PPMd8 may leave it unknown. No input is ever made up: a member whose input
-    ends before its output does is ``TruncatedError``, and unsized PPMd8 ends at its
-    end mark.
+    here, and it is **required for PPMd7** (see ``__init__``): its end check holds back
+    the pack's last byte (:attr:`_withheld`). ``PpmdCodec`` fills it from the sized
+    source (``compressed_input_size``) or, for chained 7z folders whose PPMd input is
+    unsized (AES), from the plumbed coder input size. PPMd8 may leave it unknown. No
+    input is ever made up: a member whose input ends before its output does is
+    ``TruncatedError``, and unsized PPMd8 ends at its end mark.
 
     ``refuse_input_after_end`` (``StreamConfig.refuse_input_after_end``: a ZIP member,
     a 7z coder) checks that the member's input ends where its declared output does, as
@@ -135,7 +122,7 @@ class PpmdDecoder(BaseDecoder):
     input — after ZIP method-98 header stripping / as the 7z pack ``SlicingStream``
     length). If a wrapper sets ``compressed_input_size`` to a larger enclosing
     member while feeding only a subset, the decoder would never see the pack
-    complete: it would hold the input to compressed EOF and withhold no byte.
+    complete, and would withhold no byte.
     """
 
     def __init__(
@@ -147,15 +134,12 @@ class PpmdDecoder(BaseDecoder):
         restore_method: int = 0,
         unpack_size: int | None = None,
         pack_size: int | None = None,
-        max_held_input: int | None = _DEFAULT_MAX_HELD_INPUT,
         refuse_input_after_end: bool = False,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
     ) -> None:
         if variant != 8 and unpack_size is None:
             raise ValueError(
                 "PPMd7 (7z var.H) requires unpack_size: the format has no end mark, "
-                "and decoding without the exact output bound is unsafe on pyppmd "
-                "(see dev-docs/known-issues.md)"
+                "so only the declared size says where the output stops"
             )
         if variant != 8 and pack_size is None:
             # The end check (``_check_end``) holds back the pack's last byte, so it
@@ -176,28 +160,13 @@ class PpmdDecoder(BaseDecoder):
         self._produced = 0
         self._fed_compressed = 0
         self._compressed_eof = False
-        # Every member decodes in a child process, or ``ResourceUnavailableError`` where
-        # none can start, unless ``isolation`` is ``NONE``.
-        self._isolation = isolation
-        self._in_child = isolation is not ProcessIsolation.NONE
-        # ``DecoderLimits.max_ppmd_held_input``: a member up to it is handed to
-        # pyppmd whole, one past it in pieces, under every ``isolation`` (which decides
-        # only where the decode runs). ``None``: held whole whenever the size is known.
-        # Held input goes to the child in one request; ``decoder_worker.FRAME``'s 64-bit
-        # payload length carries any size.
-        self._max_held_input = max_held_input
-        # Compressed input held back from pyppmd until the whole member is here, or
-        # compressed EOF, or ``max_held_input`` is passed. ``None`` once handed
-        # over: from then on ``_decomp`` exists and the rest of this class works as
-        # a plain chunked decoder.
-        self._held: bytearray | None = bytearray()
-        # Set by ``flush`` when it hands the held input over: the stream keeps pulling
-        # output through ``feed(b"")`` until this decoder has none left
+        # Set by ``flush`` while output may still follow: the stream keeps pulling it
+        # through ``feed(b"")`` until this decoder has none left
         # (``drains_after_flush``), then calls ``flush`` again.
         self._draining = False
-        # Set when a member was refused (no child process could start): every later
-        # ``feed`` and ``flush`` raises ``ResourceUnavailableError`` again, since there is
-        # no decoder to go on with.
+        # Set when the member's model could not be allocated: every later ``feed`` and
+        # ``flush`` raises ``ResourceUnavailableError`` again, since there is no decoder
+        # to go on with.
         self._refusal: str | None = None
         self._decomp: _PpmdNativeDecoder | None = None
         self._refuse_input_after_end = refuse_input_after_end
@@ -205,8 +174,6 @@ class PpmdDecoder(BaseDecoder):
         # (``_check_end``), and whether that check has run.
         self._tail = b""
         self._end_checked = False
-        # Set by ``spoil_child``: a check above this decoder failed.
-        self._spoiled = False
         # PPMd7: the pack's last byte, held back from pyppmd until it asks for more
         # input. A 7z PPMd7 stream uses every byte of its input (see ``_check_end``), so
         # a decode that reaches the declared output without it leaves input unused.
@@ -217,46 +184,34 @@ class PpmdDecoder(BaseDecoder):
         self._withholding = variant == 7
         self._withheld = b""
 
-    def _open_native(self, *, in_child: bool) -> None:
-        """Create the decoder ``_decomp``, in this process or in a child one.
+    def _open_native(self) -> None:
+        """Create the decoder ``_decomp``, unless it is there.
 
         ``mem_size`` is bounded one layer up, by ``check_decoder_memory`` in
-        ``codecs/ppmd_codec.py``, against ``DecoderLimits.max_decoder_memory`` — not
-        here, because these constructor calls are the allocation and there is no
-        catching it once it has been made (a refused one is ``MemoryError``, which
-        ``_release_now`` reports, but a ``mem_size`` admitted here is memory this
-        process pays). Two paths reach this class without passing that guard: a direct
-        ``PpmdDecompressorStream`` in the tests, and ``recreate()`` rebuilding from a
-        ``mem_size`` the guard already passed. Anything new that constructs a decoder
-        from an archive-declared number calls the guard first.
+        ``codecs/ppmd_codec.py``, against ``DecoderLimits.max_decoder_memory``: these
+        constructor calls are the allocation, and a ``mem_size`` admitted here is memory
+        this process pays. Two paths reach this class without passing that guard: a
+        direct ``PpmdDecompressorStream`` in the tests, and ``recreate()`` rebuilding
+        from a ``mem_size`` the guard already passed. Anything new that constructs a
+        decoder from an archive-declared number calls the guard first.
         """
-        if self._decomp is not None:  # a test double installed before first use
+        if self._decomp is not None:
             return
-        if in_child:
-            self._decomp = open_ppmd_child(
-                variant=self._variant,
-                order=self._order,
-                mem_size=self._mem_size,
-                restore_method=self._restore_method,
-                setting=self._isolation.name,
-            )
-            return
+        if self._refusal is not None:
+            raise ResourceUnavailableError(self._refusal)
         import pyppmd
 
-        if self._variant == 8:
-            self._decomp = pyppmd.Ppmd8Decoder(
-                self._order, self._mem_size, self._restore_method
-            )
-        else:
-            self._decomp = pyppmd.Ppmd7Decoder(self._order, self._mem_size)
-
-    def _release_held(self, *, in_child: bool) -> bytes:
-        """Hand the held input over: open ``_decomp`` and return the bytes to feed it."""
-        held = self._held
-        assert held is not None
-        self._held = None
-        self._open_native(in_child=in_child)
-        return bytes(held)
+        try:
+            if self._variant == 8:
+                self._decomp = pyppmd.Ppmd8Decoder(
+                    self._order, self._mem_size, self._restore_method
+                )
+            else:
+                self._decomp = pyppmd.Ppmd7Decoder(self._order, self._mem_size)
+        except MemoryError as exc:
+            # The constructor allocates the model, and nothing else here allocates much.
+            self._refusal = model_allocation_message(self._mem_size)
+            raise ResourceUnavailableError(self._refusal) from exc
 
     def recreate(self, point: SeekPoint, inner: BinaryIO) -> PpmdDecoder:
         del point, inner
@@ -267,14 +222,12 @@ class PpmdDecoder(BaseDecoder):
             restore_method=self._restore_method,
             unpack_size=self._unpack_size,
             pack_size=self._pack_size,
-            max_held_input=self._max_held_input,
             refuse_input_after_end=self._refuse_input_after_end,
-            isolation=self._isolation,
         )
 
     @property
     def _native(self) -> _PpmdNativeDecoder:
-        """The decoder, once the held input has been handed over (never before)."""
+        """The decoder, once the first input has come (never before)."""
         assert self._decomp is not None
         return self._decomp
 
@@ -311,71 +264,10 @@ class PpmdDecoder(BaseDecoder):
         # ``needs_input`` is False. Valid PPMd8 stops at its end mark.
         return self._native.decode(data, _request_size(max_length))
 
-    def _refuse(self, reason: str, cause: BaseException | None = None) -> NoReturn:
-        """Refuse this member for good; see ``_refusal``."""
-        self._refusal = reason
-        self._held = None
-        raise ResourceUnavailableError(reason) from cause
-
-    def _check_refusal(self) -> None:
-        if self._refusal is not None:
-            raise ResourceUnavailableError(self._refusal)
-
-    def _release_to_child(self) -> bytes:
-        reason = (
-            "This PPMd member can only be decoded in a child process (pyppmd can crash "
-            "the process on corrupt input), and none can be started"
-        )
-        setting = self._isolation.name
-
-        def refusal(detail: object) -> str:
-            error = isolation_error(
-                f"{reason} ({detail})",
-                setting,
-                isolated_unless_none=ISOLATED_UNLESS_NONE,
-            )
-            return str(error)
-
-        unavailable = ppmd_child_unavailable_reason()
-        if unavailable is not None:
-            self._refuse(refusal(unavailable))
-        try:
-            return self._release_held(in_child=True)
-        except DecoderChildStartError as exc:
-            self._refuse(refusal(exc), exc)
-        except PpmdChildAllocationError as exc:
-            # The child started, so the advice above does not apply: in-process, the
-            # same allocation would fail too.
-            self._refuse(str(exc), exc)
-
-    def _release_now(self) -> bytes:
-        """Hand the held input over where this member decodes."""
-        if self._in_child:
-            return self._release_to_child()
-        try:
-            return self._release_held(in_child=False)
-        except MemoryError as exc:
-            # The constructor allocates the model, and nothing else here allocates much.
-            self._refuse(model_allocation_message(self._mem_size), exc)
-
     def feed(self, chunk: bytes, max_length: int = -1) -> DecodeOut:
-        self._check_refusal()
+        self._open_native()
         if chunk:
             self._fed_compressed += len(chunk)
-        if self._held is not None:
-            self._held += chunk
-            limit = self._max_held_input
-            if (limit is not None and len(self._held) > limit) or (
-                self._pack_complete() is True
-            ):
-                # Whole when the member fits under the limit, in pieces past it. A
-                # child gets the same: whole, pyppmd is asked least after a corrupt
-                # stream ends early, and it is the path measured most. Both tests
-                # lead to the same hand-over, so their order does not matter; where
-                # the member decodes is ``isolation``'s alone.
-                chunk = self._release_now()
-            else:
-                return DecodeOut(b"")
         if (
             self._withholding
             and chunk
@@ -398,9 +290,8 @@ class PpmdDecoder(BaseDecoder):
         else:
             limit = unpack_cap
         if self._compressed_eof:
-            # After compressed EOF (``flush`` has handed the held input over): the same
-            # bounded request as its first call, never the whole declared remainder,
-            # whether or not the drain is still running.
+            # After compressed EOF: the same bounded request as ``flush``'s, never the
+            # whole declared remainder, whether or not the drain is still running.
             limit = (
                 _PPMD_FLUSH_DRAIN_CHUNK
                 if limit < 0
@@ -419,8 +310,7 @@ class PpmdDecoder(BaseDecoder):
         return DecodeOut(out)
 
     def _at_declared_size(self) -> bool:
-        """Whether a ``refuse_input_after_end`` member has all its output, its input
-        handed over to the native decoder."""
+        """Whether a ``refuse_input_after_end`` member has all its output."""
         return (
             self._refuse_input_after_end
             and self._unpack_size is not None
@@ -493,45 +383,10 @@ class PpmdDecoder(BaseDecoder):
         return not _unused(native) and not self._tail
 
     def flush(self) -> DecodeOut:
-        self._check_refusal()
+        self._open_native()
+        # The only input still to give pyppmd is PPMd7's withheld last byte; nothing is
+        # made up. Output after it comes in bounded chunks, which the stream drains.
         self._compressed_eof = True
-        if self._held is not None:
-            # Compressed EOF with input still held: a member shorter than its pack
-            # (truncated, or a password check's capped read), or one with no declared
-            # pack size. Everything that will ever arrive is here, so hand it over
-            # whole and take the first chunk of output; the stream drains the rest
-            # through ``feed(b"")`` and then calls ``flush`` again.
-            data = self._release_now()
-            if self._at_declared_size():
-                # No output is declared, so this input is all after it: an end mark,
-                # or surplus. The end check judges it, as it does a sized pack's.
-                return self._feed_after_size(data)
-            limit = self._max_length()
-            limit = (
-                _PPMD_FLUSH_DRAIN_CHUNK
-                if limit < 0
-                else min(limit, _PPMD_FLUSH_DRAIN_CHUNK)
-            )
-            out = self._decode(data, limit) if limit else b""
-            self._produced += len(out)
-            # Only a full return leaves output to drain: short, the member has ended
-            # and pyppmd is asked nothing more (see ``feed``).
-            if len(out) == limit and not self.finished:
-                self._draining = True
-                return DecodeOut(out)
-            return DecodeOut(out + self._finish_input().data)
-        return self._finish_input()
-
-    @property
-    @override
-    def drains_after_flush(self) -> bool:
-        """True while ``flush`` has handed input over and output may still follow."""
-        return self._draining and not self.finished
-
-    def _finish_input(self) -> DecodeOut:
-        # Compressed EOF. The only input still to give pyppmd is PPMd7's withheld last
-        # byte; nothing is made up. Output after it comes in bounded chunks, drained
-        # like a held member's (``flush``).
         self._draining = False
         max_length = self._max_length()
         out = b""
@@ -552,6 +407,12 @@ class PpmdDecoder(BaseDecoder):
         return DecodeOut(out)
 
     @property
+    @override
+    def drains_after_flush(self) -> bool:
+        """True while output may still follow a ``flush``."""
+        return self._draining and not self.finished
+
+    @property
     def finished(self) -> bool:
         # Prefer the container size when known: it detects truncation (short output
         # at compressed EOF) and ends the member exactly at its boundary — PPMd7 has
@@ -567,35 +428,6 @@ class PpmdDecoder(BaseDecoder):
             return True
         return bool(getattr(self._decomp, "needs_input", True))
 
-    @override
-    def spoil_child(self) -> None:
-        self._spoiled = True
-
-    def _ended_cleanly(self) -> bool:
-        """Whether the member decoded to its end with nothing left wrong: the one state
-        a child may serve another member from. Anything else may have left pyppmd's
-        memory corrupt without a crash."""
-        return (
-            self.finished
-            and not self._spoiled
-            and self._pending_error is None
-            and self._refusal is None
-            and not self._input_after_end
-        )
-
-    @override
-    def close(self) -> None:
-        decomp = getattr(self, "_decomp", None)
-        if isinstance(decomp, ChildPpmdDecoder) and not self._ended_cleanly():
-            decomp.spoil()
-        if isinstance(decomp, ChildPpmdDecoder):
-            decomp.close()
-
-    def __del__(self) -> None:
-        # GC safety net: release a child even when the owning stream's close() did
-        # not run (decoder used directly, or stream leaked).
-        self.close()
-
 
 def PpmdDecompressorStream(
     path: str | os.PathLike[str] | BinaryIO,
@@ -606,10 +438,8 @@ def PpmdDecompressorStream(
     restore_method: int = 0,
     unpack_size: int | None = None,
     pack_size: int | None = None,
-    max_held_input: int | None = _DEFAULT_MAX_HELD_INPUT,
     refuse_input_after_end: bool = False,
     collector: DiagnosticCollector | None = None,
-    isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
 ) -> DecompressorStream:
     """Decode a PPMd stream (forward-only).
 
@@ -628,9 +458,7 @@ def PpmdDecompressorStream(
             restore_method=restore_method,
             unpack_size=unpack_size,
             pack_size=pack_size,
-            max_held_input=max_held_input,
             refuse_input_after_end=refuse_input_after_end,
-            isolation=isolation,
         ),
         collector=collector,
         codec_name="ppmd",

@@ -25,7 +25,6 @@ those use the AI plan's quota.
 | `docs-checks.yml` | each PR, each merge-queue group and each push to `main` | no | a docs build, OpenSpec, tracker-URL or line-width gate broke |
 | `pr-gate.yml` | each PR | no | never red: its one job is always skipped, which reports `CI gate` as passed so any PR can join the merge queue, where the real `CI gate` in `ci.yml` runs |
 | `docs-deploy.yml` | each push to `main` | no | the Pages deploy failed; the site keeps the previous version |
-| `ppmd-native-stress.yml` | weekly (Wednesday 05:29 UTC), on demand, and after a merge to `main` that changes the PPMd code, its child process, its tests or the dependency pins; never on a PR (dispatch it on the branch instead) | no | not a required check; see [Known issues](known-issues.md), pyppmd sections |
 | `fsspec-consumers.yml` | on demand, and after a merge to `main` that changes the fsspec file system, the remote source, their tests or the dependency pins; never on a PR | no | the `archivey://` tests failed with pandas, pyarrow or dask installed (their latest releases), or one of those tests skipped; not a required check; it also holds a release until it is green on the release PR ([release gate](release-checklist.md#6-version-bump-and-tag)) |
 | `atheris-fuzz.yml` | on demand | no | a fuzz target found an input; see [A fuzz job found a crash](#a-fuzz-job-found-a-crash); it also holds a release until it is green on the release PR ([release gate](release-checklist.md#6-version-bump-and-tag)) |
 | `benchmark-wall.yml` | on demand | no | a case got slower than on the last measured commit; see [The benchmark went red](#the-benchmark-went-red) |
@@ -100,7 +99,7 @@ Atheris writes the crashing input as an artifact of the run.
    §Scope lists a crash inside an in-process native decoder as a documented limit. Record
    the signature in Known issues and report it upstream. If the crash is in a decoder
    that runs in the caller's process, the usual fix is to run that decoder in the child
-   process too (`ProcessIsolation.NATIVE_DECODERS`, `internal/streams/codecs/isolated.py`).
+   process too ([process isolation](topics/process-isolation.md) §2).
    Use [A security report arrives](#a-security-report-arrives) only when the crash goes
    further than `SECURITY.md` §Scope says, for example memory corruption that the input
    can steer.
@@ -114,9 +113,9 @@ posted again, so the issue does not grow while it waits. It never closes by itse
 
 1. Reproduce a line with its address:
    `uv run python scripts/investigations/real_archives.py check URL`. A package can
-   disappear from its server; the `sha256` tells whether you have the same file.
-   This unpacks the archive with the official tool in a temporary folder. When archivey
-   fails with an error, only 2 GB a file and 180 seconds limit what the tool writes.
+   disappear from its server; the `sha256` tells whether you have the same file. This
+   unpacks the archive with the official tool in a temporary folder. When archivey fails
+   with an error, only 2 GB a file and 180 seconds limit what the tool writes.
 2. If archivey is wrong, fix it, with a small archive made in the test.
 3. If archivey is right, or the difference is a choice, add an entry with the reason to
    `scripts/investigations/real_archives_known.toml`. Make it as narrow as the cause.
@@ -162,7 +161,7 @@ What to do per package if its upstream stops for good:
 | Package | Extra | Used for | Users see, if it is absent | If upstream stops |
 | --- | --- | --- | --- | --- |
 | `archivey-speedups` | recommended, where it has a wheel; free-threaded from 3.14 | PPMd and Brotli, and faster LZO, Snappy, LZX, LZH and more | PPMd and Brotli need `pyppmd` and `brotli`; the rest decodes in Python | It is ours (`packages/archivey-speedups`), with its own releases. A new free-threaded Python needs a wheel of its own (`speedups-publish.yml`) |
-| `pyppmd` | recommended, where archivey-speedups has no wheel | PPMd in 7z and ZIP, where archivey-speedups does not decode it; runs in a child process (known native crashes) | PPMd members raise `PackageNotInstalledError` without archivey-speedups | Leave it out of `[recommended]` on the Pythons it has no wheel for. PPMd is rare; no replacement needed |
+| `pyppmd` | recommended, where archivey-speedups has no wheel | PPMd in 7z and ZIP, where archivey-speedups does not decode it; older than 1.3.3 is not used (`deps.PYPPMD_MINIMUM`) | PPMd members raise `PackageNotInstalledError` without archivey-speedups | Leave it out of `[recommended]` on the Pythons it has no wheel for. PPMd is rare; no replacement needed |
 | `inflate64` | recommended | Deflate64 in ZIP (Windows Explorer writes it for files over 2 GiB) | Deflate64 members raise `PackageNotInstalledError` | Same marker fix. A pure-Python Deflate64 decoder is possible but slow; only if users ask |
 | `backports.zstd` | recommended, Python < 3.14 | Zstandard on 3.11 to 3.13 | zstd members raise on those Pythons | Nothing: 3.14+ has `compression.zstd` in the stdlib, and 3.13 reaches end of life in 2029 |
 | `brotli` | recommended, where archivey-speedups has no wheel | Brotli single files and 7z Brotli, where archivey-speedups does not decode them | Brotli members raise `PackageNotInstalledError` without archivey-speedups | Marker fix; `brotlicffi` has the same API and could replace it |
@@ -173,7 +172,7 @@ What to do per package if its upstream stops for good:
 | `archivey-dmg` | recommended, free-threaded | Apple disk images (`.dmg`) | opening one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
 | `archivey-compressors` | recommended, bzip3, free-threaded | LZ4, mozlz4, Brotli, lzop, LZO, bzip3 and Snappy, alone and inside 7z and SquashFS | reading one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
 | `cryptography` | recommended | AES for 7z, RAR and WinZip AES | AES-encrypted members raise; a header-encrypted RAR or 7z cannot be opened at all; ZipCrypto still works (pure Python) | Very unlikely to stop. If it did: `pycryptodome` covers AES-CBC and AES-CTR |
-| `google-crc32c` | none (dev group) | the CRC-32C of Snappy (`.sz`) chunks; under `NATIVE_DECODERS` in the Snappy child process | nothing breaks: `crc32c` if installed, else archivey-speedups, else archivey's Python CRC (about 20 MB/s) | Nothing to do; `crc32c` (LGPL-2.1+) has the same use and wider wheels |
+| `google-crc32c` | none (dev group) | the CRC-32C of Snappy (`.sz`) chunks | nothing breaks: `crc32c` if installed, else archivey-speedups, else archivey's Python CRC (about 20 MB/s) | Nothing to do; `crc32c` (LGPL-2.1+) has the same use and wider wheels |
 | `tqdm` | recommended | CLI progress bars | no progress bars | Drop it; the CLI already works without it |
 | `compress-utils` | none (dev group) | Snappy blocks, and LZO1X without archivey-speedups | nothing breaks: archivey-speedups, else Python, decodes both | Nothing to do. `python-lzo` (GPL, no Linux wheels) was the accelerator before it, and stays a test oracle |
 | `rapidgzip` | seekable (not in recommended) | faster gzip, zlib, DEFLATE and bzip2 with random access; runs in a child process | nothing breaks: archivey uses the stdlib decoders and seeks get slower | Remove the accelerator, or leave the extra in place and let it go stale. Nothing depends on it for correctness |

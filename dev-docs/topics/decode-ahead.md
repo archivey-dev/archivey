@@ -133,9 +133,8 @@ to its end. The window then doubles with each.
 
 **When it is off.** Reading ahead reads several places in turn, so not on a source whose
 seeks cost (a remote file, a member of another archive). Not on a source of unknown size
-either: the bytes read so far are the ratio guard's denominator there. Not under
-`NATIVE_DECODERS`, whose decoders run in a child process, and not for a ZIP opened with
-`seekable_members=True` or `use_rapidgzip` on.
+either: the bytes read so far are the ratio guard's denominator there. And not for a ZIP
+opened with `seekable_members=True` or `use_rapidgzip` on.
 
 ## 3. The blocks of one stream
 
@@ -241,8 +240,8 @@ output for one block, with the default limits. That leaves out the 192 MiB block
 they compress to 16 MiB or less. Data that compresses less is stored for the most part,
 and gains little from threads.
 
-**When it is off.** Not for a source that cannot seek or has no known size, not under
-`NATIVE_DECODERS` or a `max_decoder_memory` under 96 MiB, not while a format is being
+**When it is off.** Not for a source that cannot seek or has no known size, not under a
+`max_decoder_memory` under 96 MiB, not while a format is being
 detected, not for xz with a format policy that refuses one of its filters, since a
 thread does not look at them, and not where rapidgzip decodes the stream, which is
 several times faster on bzip2 for each core.

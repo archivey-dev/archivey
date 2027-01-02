@@ -46,14 +46,13 @@ class Deflate64Codec(StreamCodec):
         self, source: CodecSource, params: CodecParams, config: StreamConfig
     ) -> BinaryIO:
         excluded = config.excluded_libraries
-        natives = config.natives
-        if self.excluded_by(excluded) or not natives.package_available(deps.inflate64):
+        if self.excluded_by(excluded) or deps.inflate64.load() is None:
             raise self._missing("Deflate64 streams", excluded=excluded)
         return Deflate64DecompressorStream(
             source,
             collector=config.collector,
             refuse_input_after_end=config.refuse_input_after_end,
-            natives=natives,
+            natives=config.natives,
         )
 
     @override

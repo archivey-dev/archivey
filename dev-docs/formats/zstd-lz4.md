@@ -221,8 +221,7 @@ The legacy format is what Linux kernel images and initramfs files compressed wit
 **mozlz4** (`archivey_compressors.MOZLZ4`, `mozlz4_codec.py`) is a separate format on
 the same library: Firefox's `mozLz40\0`, a 4-byte little-endian decoded size, then one
 raw LZ4 block to the end of the file, with no checksum and no end mark. The block
-decodes through `call.native()` (`mozlz4_worker.Lz4Block`), so
-`ProcessIsolation.NATIVE_DECODERS` puts it in a decoder child. archivey detects it by
+decodes through `call.native()` (`mozlz4_worker.Lz4Block`). archivey detects it by
 the magic, so a Firefox `addonStartup.json.lz4` reads as mozlz4 (the extension's LZ4
 claim is logged as a format conflict). The size is listed from the header and enforced:
 the block must decode to exactly that many bytes. The block decodes only at the end of

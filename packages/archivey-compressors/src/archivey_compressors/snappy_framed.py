@@ -39,12 +39,6 @@ a block compress-utils refuses is decoded again in Python, which decides
 (:class:`NativeChunks`). So the installed packages change the speed, never which files
 read or what they read to.
 
-**Process isolation.** Under ``ProcessIsolation.NATIVE_DECODERS`` the same packages
-run in a decoder child held for the stream, and the framing and every check stay here.
-archivey-speedups' block decoder also keeps one child for the stream's blocks, which
-goes back when the stream closes. Its CRC runs in the caller's process, as its other
-checksums do.
-
 **CRC-32C.** The standard library has no CRC-32C (``zlib.crc32`` is a different
 polynomial). ``google-crc32c`` (only with its C extension), else ``crc32c``, is used
 when installed, else archivey-speedups (``call.speedup("crc32c")``); otherwise a

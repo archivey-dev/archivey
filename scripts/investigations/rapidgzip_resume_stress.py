@@ -18,7 +18,7 @@ return code. When a test runs past ``--stall`` seconds, the harness captures sta
 the worker and of every process under it before anything is killed: the kernel's view
 (``/proc/<pid>/wchan``, ``/proc/<pid>/task/*/stack``), Python's (``faulthandler`` on
 SIGUSR1, registered by the plugin), ``gdb`` if present, and ``py-spy`` if present. The
-rapidgzip and PPMd children are not dumpable, by design, so for them ``wchan`` (it reads
+rapidgzip children are not dumpable, by design, so for them ``wchan`` (it reads
 ``0``), the task stacks, ``gdb`` and ``py-spy`` all need root or ``CAP_SYS_PTRACE``.
 Without either, only ``/proc/<pid>/status`` is left: its ``State`` line shows that a
 child sleeps, not where.
@@ -251,7 +251,7 @@ def _rss_kib(pids: list[int]) -> int:
 
 # Added under a failed attach to a child: the decoder children are not dumpable.
 _NOT_DUMPABLE = (
-    "    (the rapidgzip and PPMd decoder children turn off dumping at start, so "
+    "    (the rapidgzip decoder children turn off dumping at start, so "
     "attaching to one, or reading its wchan and stacks, needs root or CAP_SYS_PTRACE)"
 )
 
@@ -505,9 +505,7 @@ def scenario_command(
         return [*base, "-n", "auto", "-k", _CUT_FILE_K, _MODULE], 0, args.repeat
     if scenario == "main_step":
         ignores = [f"--ignore={path}" for path in _MAIN_STEP_IGNORES]
-        # addopts is cleared above; keep its marker filter, as the main step has it.
-        marker = ["-m", "not ppmd_native_stress"]
-        return [*base, "-n", "auto", *marker, "tests/", *ignores], 0, 1
+        return [*base, "-n", "auto", "tests/", *ignores], 0, 1
     raise ValueError(f"unknown scenario: {scenario}")
 
 

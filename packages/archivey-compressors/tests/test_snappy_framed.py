@@ -44,12 +44,10 @@ from archivey_compressors.snappy_worker import CRCS, DECODERS, SnappyNative
 from test_lzop import use_compress_utils_without_lzo_or_snappy
 
 from archivey import (
-    ArchiveyConfig,
     Diagnostic,
     open_archive,
     open_stream,
 )
-from archivey.config import ProcessIsolation
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.formats import CodecCall
 from archivey.internal import codec_adapter, native_codec
@@ -57,7 +55,6 @@ from archivey.internal.kernels import CallSpeedups, _select
 from archivey.internal.registry import get_registry
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.decoder_child import POOL
 from archivey.internal.streams.codecs.registry import stream_codec_for_format
 from archivey.types import OptionalLibrary
 from tests.conftest import importorskip
@@ -165,18 +162,16 @@ def selected(backend: str, monkeypatch: pytest.MonkeyPatch) -> str:
 
 
 def _chunks(
-    isolation: str = "NONE",
     excluded: frozenset[str] = frozenset(),
     usage: ResourceUsageRecorder | None = None,
 ) -> tuple[ChunkDecoder, CallSpeedups]:
-    """What ``SnappyHandler`` decodes chunks with, for a caller with ``isolation``
-    and ``excluded`` libraries; release the second item's lease after use."""
+    """What ``SnappyHandler`` decodes chunks with, for a caller with ``excluded``
+    libraries; release the second item's lease after use."""
     state = CallSpeedups(
         excluded,  # type: ignore[arg-type]  # module names, as a policy holds them
-        isolation=isolation,
         native=native_codec.NativeTarget(
             str(SnappyHandler.native),
-            "native_decoders",
+            "none",
             frozenset(),
             SnappyHandler.speedups,
         ),
@@ -537,28 +532,20 @@ def test_damage_is_refused(selected: str, case: str) -> None:
 
 
 @pytest.mark.parametrize("zeros", [4, 5, 512, 70_000])
-@pytest.mark.parametrize("isolated", [False, True])
-def test_zeros_to_the_end_are_padding(
-    selected: str, zeros: int, isolated: bool
-) -> None:
+def test_zeros_to_the_end_are_padding(selected: str, zeros: int) -> None:
     """Zero bytes that run to the end of the file are padding, the zero-tail rule
     of the other codecs (tape, ``dd`` and ``tar`` pad to a block size). A zero
     byte reads as the type of a compressed chunk, and its length 0 was refused.
     Four zeros are needed, since fewer may be a header cut short."""
     data = frame(data_chunk(_GOOD)) + b"\0" * zeros
     diagnostics: list[Diagnostic] = []
-    isolation = ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
-    config = ArchiveyConfig(
-        process_isolation=isolation,
-    )
     with open_stream(
-        io.BytesIO(data), format="sz", config=config, on_diagnostic=diagnostics.append
+        io.BytesIO(data), format="sz", on_diagnostic=diagnostics.append
     ) as stream:
         assert stream.read() == _GOOD
     with open_stream(
         NonSeekableBytesIO(data),
         format="sz",
-        config=config,
         on_diagnostic=diagnostics.append,
     ) as stream:
         assert b"".join(iter(lambda: stream.read(7), b"")) == _GOOD
@@ -688,15 +675,15 @@ def _crc_installed() -> bool:
     return any(native_codec.module_installed(name) for name in CRCS)
 
 
-def test_isolated_runs_the_native_packages_in_a_child(selected: str) -> None:
-    chunks, state = _chunks("NATIVE_DECODERS")
+def test_the_native_packages_decode_chunks(selected: str) -> None:
+    chunks, state = _chunks()
     try:
         if selected == "python" and not _crc_installed():
             assert isinstance(chunks, LocalChunks)
             return
         if selected != "speedups":
             assert isinstance(chunks, NativeChunks)
-            assert isinstance(chunks._native, native_codec.ChildNative)
+            assert isinstance(chunks._native, native_codec.InProcessNative)
         data = _sample(MAX_CHUNK_DATA)
         assert chunks(True, raw_block(data)) == (data, crc32c_python(data))
         assert chunks(False, data) == (data, crc32c_python(data))
@@ -710,9 +697,7 @@ def test_isolated_runs_the_native_packages_in_a_child(selected: str) -> None:
 
 
 @pytest.mark.parametrize("error", ["ImportError", "RuntimeError"])
-@pytest.mark.parametrize("isolation", ["NONE", "NATIVE_DECODERS"])
 def test_a_package_that_cannot_be_imported_is_skipped(
-    isolation: str,
     error: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -725,11 +710,7 @@ def test_a_package_that_cannot_be_imported_is_skipped(
     (tmp_path / "compress_utils.py").write_text(
         f'raise {error}("broken compress_utils")\n'
     )
-    POOL.close_idle()
     try:
-        # Children inherit PYTHONPATH when they start: the idle ones are closed
-        # before and after.
-        monkeypatch.setenv("PYTHONPATH", str(tmp_path))
         monkeypatch.syspath_prepend(str(tmp_path))
         monkeypatch.delitem(sys.modules, "compress_utils", raising=False)
         _use(monkeypatch, "compress_utils")
@@ -750,55 +731,43 @@ def test_a_package_that_cannot_be_imported_is_skipped(
         with caplog.at_level(logging.WARNING, logger="archivey.streams"):
             for _ in range(2):  # the second open is not offered compress_utils
                 usage = ResourceUsageRecorder()
-                chunks, state = _chunks(isolation, usage=usage)
+                chunks, state = _chunks(usage=usage)
                 try:
                     assert isinstance(chunks, LocalChunks)
                     assert usage.backends() == ()
                 finally:
                     state.lease.release()
-        # Warned here, in both places, once.
         assert caplog.text.count("broken compress_utils") == 1
         assert [name for name, _ in native_codec._FAILED] == ["compress_utils"]
         assert offered == [("compress_utils",), ()]
     finally:
         monkeypatch.undo()
-        POOL.close_idle()
 
 
-@pytest.mark.parametrize("isolated", [False, True])
 def test_a_compress_utils_built_without_snappy_is_not_used(
-    isolated: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """compress-utils was picked whenever it imported. A build without Snappy refused
     every block, so each was decoded twice and the usage record named the wrong
     package."""
-    POOL.close_idle()
     try:
         use_compress_utils_without_lzo_or_snappy(tmp_path, monkeypatch)
         _hide(monkeypatch, *CRCS)
         usage = ResourceUsageRecorder()
-        chunks, state = _chunks("NATIVE_DECODERS" if isolated else "NONE", usage=usage)
+        chunks, state = _chunks(usage=usage)
         assert isinstance(chunks, LocalChunks)
         state.lease.release()
         assert usage.backends() == ()
         data = _sample(MAX_CHUNK_DATA + 5)
-        isolation = (
-            ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
-        )
-        config = ArchiveyConfig(process_isolation=isolation)
-        with open_stream(
-            io.BytesIO(written_frame(data)), format="sz", config=config
-        ) as stream:
+        with open_stream(io.BytesIO(written_frame(data)), format="sz") as stream:
             assert stream.read() == data
     finally:
         monkeypatch.undo()
-        POOL.close_idle()
 
 
-@pytest.mark.parametrize("isolation", ["NONE", "NATIVE_DECODERS"])
-def test_the_packages_used_are_noted(isolation: str) -> None:
+def test_the_packages_used_are_noted() -> None:
     usage = ResourceUsageRecorder()
-    _, state = _chunks(isolation, usage=usage)
+    _, state = _chunks(usage=usage)
     state.lease.release()
     used = [
         name for name in SnappyHandler.speedups if native_codec.module_installed(name)
@@ -815,13 +784,6 @@ def test_the_packages_used_are_noted(isolation: str) -> None:
     assert [(u.name, u.used_for) for u in usage.backends()] == [
         (name, "snappy") for name in expected
     ]
-
-
-def test_open_stream_reads_through_the_child(selected: str) -> None:
-    data = _sample(3 * MAX_CHUNK_DATA + 5)
-    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
-    with open_stream(io.BytesIO(written_frame(data)), format="sz", config=config) as s:
-        assert s.read() == data
 
 
 # A one- or two-byte literal at the end of a block, written with a longer length tag than

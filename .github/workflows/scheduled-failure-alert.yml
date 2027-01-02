@@ -24,7 +24,6 @@ on:
       - CI
       - Accelerator fuzz soak
       - Accelerator crash search
-      - PPMd native stress
       - fsspec consumers
       - DMG against hdiutil
       - Real archives

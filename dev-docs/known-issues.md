@@ -233,37 +233,28 @@ pins that the caller's stream is freed. In-process, Python objects measured with
 from an `io.BytesIO`. Native memory measured by RSS over 3 000 opens: 2 to 5 kB per open, noisy,
 for every source.
 
-## `pyppmd` crashes on damaged or crafted PPMd data (fixed upstream; isolation kept)
+## `pyppmd` before 1.3.3 crashes on damaged or crafted PPMd data (fixed upstream)
 
 **Symptom.** pyppmd 1.3.1 and earlier have a known issue that can crash the process on
 damaged or crafted PPMd data. pyppmd 1.3.2 fixes it (GHSA-rhhf-rggw-xcx8,
-GHSA-56q7-p87j-g8vc, GHSA-292h-wr4f-7p88, GHSA-8pqq-65h4-fmhg), 1.3.3 fixes an abort
-when the output buffer grows, and archivey requires 1.3.3 from 2026-12-19.
+GHSA-56q7-p87j-g8vc, GHSA-292h-wr4f-7p88, GHSA-8pqq-65h4-fmhg), and 1.3.3 fixes an abort
+when the output buffer grows.
 
 **What archivey does.** With archivey-speedups installed, its Rust decoder reads PPMd
-and pyppmd is not used. Otherwise every PPMd member decodes in a child process unless
-`process_isolation` is `NONE` (`ppmd_child.py`, ADR 0022), and a crash becomes
-`CorruptionError` for that member. `PpmdDecoder` (`streams/codecs/ppmd_decoder.py`) also
-holds a member up to `DecoderLimits.max_ppmd_held_input` and hands it to pyppmd whole.
-Tests: `tests/test_ppmd_crash_isolation.py` and `tests/test_ppmd_raw_streams.py`; the
-non-blocking PPMd native stress workflow watches for regressions.
+and pyppmd is not used. Otherwise pyppmd decodes in the caller's process, and only from
+1.3.3 (`deps.PYPPMD_MINIMUM`): an older one counts as not installed, and the error names
+the upgrade ([ADR 0023](decisions/0023-pyppmd-in-process-from-1-3-3.md), with the
+measurements). Tests: `tests/test_ppmd_hostile_input.py` and
+`tests/test_ppmd_raw_streams.py`; `scripts/investigations/ppmd_valgrind.py` checks the
+decoder under valgrind by hand.
 
-**What remains.** Required CI keeps `--allow-exit-after-green` for
-`tests/test_ppmd_raw_streams.py`. Measured against 1.3.3 on 2026-12-20 (no crash in
-7,200 generated damaged and edge-case decodes, whose first 1,200 crashed 1.3.1 in 22 of
-their 60 batches; valgrind clean on a freed decoder waiting for input; `MemoryError`,
-not an abort, on a refused allocation), `PpmdDecoder` dropped its workarounds for 1.3.1:
-the NULs fed at teardown and at compressed EOF, the split decode calls, and the drains
-past an early `eof`. The child-process rule and the held member stay; dropping them is
-the maintainer's call. pyppmd sets a PPMd7 decoder's `eof` only at an end mark (from
+**What remains.** pyppmd sets a PPMd7 decoder's `eof` only at an end mark (from
 1.3.2), which a 7z stream does not have, so `PpmdDecoder` holds back the pack's last
 byte to check that a 7z member uses all its input. A 7z PPMd member whose declared size
 stops a few symbols before the end of compressible data reads clean: those symbols need
 no more input, and pyppmd does not expose the range code 7-Zip checks (archivey-speedups
 checks it, so there such a member is refused as 7-Zip refuses it). The 7z CRC
-catches it where the member has one (`dev-docs/formats/7z.md`). With pyppmd 1.3.1 still
-installed (below the `[recommended]` floor, which archivey does not check at run time),
-every 7z PPMd member fails with `TruncatedError`.
+catches it where the member has one (`dev-docs/formats/7z.md`).
 
 ## PyPy: rapidgzip, python-lz4, pyppmd and inflate64 misbehave (open)
 
@@ -329,8 +320,7 @@ Fatal logs list `backports.zstd`, `lz4`, `_brotli`, `pyppmd.c._ppmd`, `rapidgzip
 `_cffi_backend` among the loaded extension modules. `[core-only]` legs and the macOS and
 Windows `[all]` legs are typically clean on the same commits. A local
 `uv run --no-sync pytest tests/ -q` is often green, so there is no one-shot repro. This is
-not the pyppmd defect above: a green PPMd stress run does not clear it, and the fatal
-stacks are not in a PPMd decode.
+not the pyppmd defect above: the fatal stacks are not in a PPMd decode.
 
 **Suspects (unconfirmed).**
 

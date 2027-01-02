@@ -126,7 +126,6 @@ from archivey.config import (
     DecoderLimits,
     ExtractionLimits,
     PartialDataRecovery,
-    ProcessIsolation,
     SalvageLimits,
 )
 from archivey.cost import CostReceipt
@@ -1881,14 +1880,13 @@ class BaseArchiveReader(ArchiveReader):
         seeks do (it reads several places in turn), or one of unknown size, whose bytes
         read so far are the ratio guard's denominator (:meth:`_live_consumed`). A
         pass over an archive inside another one is left alone too, since the outer
-        one's decode is the slow part, and so is one whose decoders run in a child.
+        one's decode is the slow part.
         """
         config = self._config
         source = self._source
         threads = decode_thread_count(config.decode_threads)
         if (
             threads < 2
-            or config.process_isolation is ProcessIsolation.NATIVE_DECODERS
             or source is None
             or not source.seekable()
             or source.seek_is_expensive

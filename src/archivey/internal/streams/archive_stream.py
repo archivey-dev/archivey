@@ -57,7 +57,6 @@ from archivey.internal.streams.callers_source import (
 )
 from archivey.internal.streams.decompressor_stream import (
     DecompressorStream,
-    retire_decoder_children,
 )
 from archivey.internal.streams.kept_errors import KeptError, cause_of_translated
 from archivey.internal.streams.kept_ranges import quiet_seeks, seek_room_ran_out
@@ -1096,8 +1095,6 @@ class ArchiveStreamImpl(ArchiveStream):
         it) must still hear of it. The raise itself stays for the next read."""
         if isinstance(error, ArchiveyError):
             self._stamp(error)
-            if raised_from_corruption(error) and self._inner is not None:
-                retire_decoder_children(self._inner)
 
     def _fail_unless_closed(self, e: Exception) -> NoReturn:
         """``_fail``, unless this stream was closed while the call ran.
@@ -1137,10 +1134,6 @@ class ArchiveStreamImpl(ArchiveStream):
                     self._over_read = KeptError.of(raised)
                 raise
             except ArchiveyError as raised:
-                if raised_from_corruption(raised) and self._inner is not None:
-                    # A digest mismatch found here, above the decoder: a decoder process
-                    # that produced the bad bytes must not serve another member.
-                    retire_decoder_children(self._inner)
                 if not self._repeat_verdict or not raised_from_corruption(raised):
                     raise
                 self._tell_after_verdict = self._delivered

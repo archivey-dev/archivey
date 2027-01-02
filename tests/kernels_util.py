@@ -31,7 +31,7 @@ def use_python_twin(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """Make kernel ``name`` decode with the Python twin, as if archivey-speedups were
     turned off for every call: in the switch ``kernels.<name>`` that core's call sites
     ask, and in the lookup a plugin's ``speedup(name)`` asks
-    (``kernels.decoding_kernels``, through ``kernels.for_plugin``)."""
+    (``kernels.kernels``, through ``kernels.for_plugin``)."""
 
     # ``lzx`` has no switch: only the CAB reader, a plugin's, asks for it.
     if (real := getattr(kernels, name, None)) is not None:
@@ -40,7 +40,7 @@ def use_python_twin(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
             return real(_SpeedupsOffToo(excluded), *args, **kwargs)
 
         monkeypatch.setattr(kernels, name, twin)
-    lookup = kernels.decoding_kernels
+    lookup = kernels.kernels
 
     def no_package(
         kernel: str, excluded: LibrariesOff, *args: Any, **kwargs: Any
@@ -52,4 +52,4 @@ def use_python_twin(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
             **kwargs,
         )
 
-    monkeypatch.setattr(kernels, "decoding_kernels", no_package)
+    monkeypatch.setattr(kernels, "kernels", no_package)

@@ -475,8 +475,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         super().__init__(source)
         self._context = context
         # The LZH decompressor class (every method but 0), looked up at the first
-        # member that needs it: under NATIVE_DECODERS the first lookup may start a
-        # decoder child.
+        # member that needs it.
         self._lzh: LzhFactory | None = None
         main = self._read_header(0)
         if main is None or main.file_type != _TYPE_MAIN:
@@ -1075,7 +1074,7 @@ class _ArjStream(ReadStream):
     @override
     def close(self) -> None:
         if self._closer is not None:
-            # Gives back the decoder child an archivey-speedups decompressor runs in.
+            # The member is done with its decompressor.
             closer, self._closer = self._closer, None
             closer()
         if self._view is not None:

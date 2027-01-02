@@ -4,7 +4,6 @@ how a call chooses the other (``experimental`` in a manifest,
 
 from __future__ import annotations
 
-import dataclasses
 import gzip
 import io
 import lzma
@@ -31,7 +30,7 @@ from archivey import (
     open_stream,
 )
 from archivey.cli.main import main
-from archivey.config import ProcessIsolation, SalvageLimits
+from archivey.config import SalvageLimits
 from archivey.core import list_known_libraries, list_supported_formats
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
@@ -612,10 +611,6 @@ def test_a_package_decodes_archivey_s_own_file_type(site: Path) -> None:
         archive.addfile(info, io.BytesIO(b"mark"))
     assert _read_one(tar.getvalue(), chosen) == b"MARK"
     assert detect_format(io.BytesIO(data), config=chosen).provider == "archivey"
-    isolated = dataclasses.replace(
-        chosen, process_isolation=ProcessIsolation.NATIVE_DECODERS
-    )
-    assert _read_one(data, isolated) == b"a MARK"
     own = _config(replace={StreamFormat.GZIP: "archivey"})
     assert _read_one(data, own) == b"a mark"
 

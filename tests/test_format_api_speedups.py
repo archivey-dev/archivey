@@ -19,7 +19,6 @@ import pytest
 from archivey import (
     ArchiveyConfig,
     ArchiveyError,
-    ArchiveyUsageError,
     CorruptionError,
     FormatPolicy,
     MemberType,
@@ -27,7 +26,6 @@ from archivey import (
     open_archive,
     open_stream,
 )
-from archivey.config import ProcessIsolation
 from archivey.exceptions import PluginError
 from archivey.formats import (
     CodecCall,
@@ -41,7 +39,6 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.internal.kernels._select import MIN_REVISIONS
 from archivey.internal.streams.codecs import deps
 from archivey.speedups import SpeedupName
-from archivey.types import OptionalLibrary
 from tests.conftest import importorskip, requires
 from tests.test_codec_api import TOY, ToyDecompressor, ToyHandler
 from tests.test_format_api import ToyHandler as ToyaHandler, ToyReader, build_toya
@@ -137,7 +134,7 @@ def test_an_unknown_kernel_name_is_a_usage_error() -> None:
 
 
 class _FakeChild:
-    """A kernel object in a decoder child, as archivey's proxies mark it."""
+    """A native object in a decoder child, as ``native_codec.ChildNative`` marks it."""
 
     holds_decoder_child = True
     made: ClassVar[list[_FakeChild]] = []
@@ -150,109 +147,14 @@ class _FakeChild:
         self.closed += 1
 
 
-@pytest.fixture
-def fake_lzw(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _hold_a_child(call: CodecCall) -> None:
+    """Put a child on the lease ``call`` has, as ``CodecCall.native`` does."""
+    kernels.speedups_of(call).lease.add(_FakeChild())
+
+
+@pytest.fixture(autouse=True)
+def _no_children_yet() -> None:
     _FakeChild.made = []
-    monkeypatch.setattr(
-        kernels,
-        "lzw",
-        lambda excluded, *, isolated: _FakeChild,
-    )
-    yield
-
-
-class _LzwToyHandler(ToyHandler):
-    def decompressor(self, call: CodecCall) -> ToyDecompressor:
-        make = call.speedup("lzw")
-        assert make is not None
-        make()
-        return super().decompressor(call)
-
-
-class _LzwReader(ToyReader):
-    def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
-        super().__init__(source, context)
-        make = context.speedup("lzw")
-        assert make is not None
-        make()
-
-
-class _LzwToyaHandler(ToyaHandler):
-    def open(self, source: ReaderSource, context: ReaderContext) -> ToyReader:
-        return _LzwReader(source, context)
-
-
-_ISOLATED = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
-
-
-@pytest.fixture
-def isolation_seen(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    """Each ``isolated`` a plugin's ``speedup("lzw")`` passed on."""
-    seen: list[bool] = []
-
-    def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> object:
-        seen.append(isolated)
-        return _FakeChild
-
-    monkeypatch.setattr(kernels, "lzw", lzw)
-    return seen
-
-
-@pytest.mark.parametrize(
-    ("config", "isolated"),
-    [(None, False), (_ISOLATED, True)],
-    ids=["default", "native"],
-)
-def test_a_readers_kernel_follows_the_callers_isolation(
-    isolation_seen: list[bool],
-    tmp_path: Path,
-    config: ArchiveyConfig | None,
-    isolated: bool,
-) -> None:
-    with registration_scope():
-        register_format(_LzwToyaHandler)
-        with open_archive(_toya(tmp_path), config=config) as archive:
-            archive.members()
-    assert isolation_seen == [isolated]
-
-
-@pytest.mark.parametrize(
-    ("config", "isolated"),
-    [(None, False), (_ISOLATED, True)],
-    ids=["default", "native"],
-)
-def test_a_codecs_kernel_follows_the_callers_isolation(
-    isolation_seen: list[bool], config: ArchiveyConfig | None, isolated: bool
-) -> None:
-    with registration_scope():
-        register_codec(_LzwToyHandler)
-        with open_stream(
-            io.BytesIO(_toy_stream()), format=TOY, config=config
-        ) as stream:
-            assert stream.read() == b"hello"
-    assert isolation_seen == [isolated]
-
-
-def test_closing_a_stream_gives_back_its_codecs_kernel_children(
-    fake_lzw: None,
-) -> None:
-    with registration_scope():
-        register_codec(_LzwToyHandler)
-        with open_stream(io.BytesIO(_toy_stream()), format=TOY) as stream:
-            assert stream.read() == b"hello"
-            assert [c.closed for c in _FakeChild.made] == [0]
-    assert [c.closed for c in _FakeChild.made] == [1]
-
-
-def test_closing_a_reader_gives_back_its_kernel_children(
-    fake_lzw: None, tmp_path: Path
-) -> None:
-    with registration_scope():
-        register_format(_LzwToyaHandler)
-        with open_archive(_toya(tmp_path)) as archive:
-            archive.members()
-            assert [c.closed for c in _FakeChild.made] == [0]
-    assert [c.closed for c in _FakeChild.made] == [1]
 
 
 def test_the_kernel_types_are_public() -> None:
@@ -291,13 +193,11 @@ class _EqualToyHandler(ToyHandler):
     made: ClassVar[type[ToyDecompressor]] = _Equal
 
     def decompressor(self, call: CodecCall) -> ToyDecompressor:
-        make = call.speedup("lzw")
-        assert make is not None
-        make()
+        _hold_a_child(call)
         return type(self).made()
 
 
-def test_two_equal_decoders_give_back_only_their_own_children(fake_lzw: None) -> None:
+def test_two_equal_decoders_give_back_only_their_own_children() -> None:
     with registration_scope():
         register_codec(_EqualToyHandler)
         first = open_stream(io.BytesIO(_toy_stream()), format=TOY)
@@ -310,7 +210,7 @@ def test_two_equal_decoders_give_back_only_their_own_children(fake_lzw: None) ->
 
 
 def test_an_unhashable_decoder_gives_back_its_children(
-    fake_lzw: None, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_EqualToyHandler, "made", _Unhashable)
     with registration_scope():
@@ -326,9 +226,7 @@ class _SetupError(Exception):
 
 class _FailingToyHandler(ToyHandler):
     def decompressor(self, call: CodecCall) -> ToyDecompressor:
-        make = call.speedup("lzw")
-        assert make is not None
-        make()
+        _hold_a_child(call)
         raise _SetupError("bad header")
 
     def translate_exception(self, exc: Exception) -> ArchiveyError | None:
@@ -337,7 +235,7 @@ class _FailingToyHandler(ToyHandler):
         return None
 
 
-def test_a_codec_whose_setup_fails_gives_back_its_children(fake_lzw: None) -> None:
+def test_a_codec_whose_setup_fails_gives_back_its_children() -> None:
     with registration_scope():
         register_codec(_FailingToyHandler)
         with (
@@ -349,60 +247,6 @@ def test_a_codec_whose_setup_fails_gives_back_its_children(fake_lzw: None) -> No
         assert raised.value is not None
         assert _FakeChild.made
         assert all(c.closed == 1 for c in _FakeChild.made)
-
-
-class _FailingReader(ToyReader):
-    def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
-        super().__init__(source, context)
-        make = context.speedup("lzw")
-        assert make is not None
-        make()
-        raise CorruptionError("bad header")
-
-
-class _FailingToyaHandler(ToyaHandler):
-    def open(self, source: ReaderSource, context: ReaderContext) -> ToyReader:
-        return _FailingReader(source, context)
-
-
-def test_a_reader_whose_open_fails_gives_back_its_children(
-    fake_lzw: None, tmp_path: Path
-) -> None:
-    with registration_scope():
-        register_format(_FailingToyaHandler)
-        with pytest.raises(CorruptionError) as raised:
-            open_archive(_toya(tmp_path))
-        assert raised.value is not None
-        assert [c.closed for c in _FakeChild.made] == [1]
-
-
-def test_a_crc_runs_in_process_when_no_decoder_child_can_run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A checksum runs in this process under every isolation setting, so
-    ``"crc16_arc"`` and ``"crc32c"`` are handed out under ``NATIVE_DECODERS`` while the
-    decoders, with no decoder child to run them, are not."""
-
-    def crc(data: bytes, value: int = 0, /) -> int:
-        return value
-
-    monkeypatch.setattr(kernels, "kernels", lambda name, excluded: True)
-    monkeypatch.setattr(kernels, "crc16_arc", lambda excluded: crc)
-    monkeypatch.setattr(kernels, "crc32c", lambda excluded: crc)
-    monkeypatch.setattr(kernels, "decoding_kernels", lambda *a, **k: None)
-    with registration_scope():
-        register_codec(_AskingToyHandler)
-        register_format(_AskingToyaHandler)
-        with open_archive(_toya(tmp_path), config=_ISOLATED) as archive:
-            archive.members()
-        with open_stream(
-            io.BytesIO(_toy_stream()), format=TOY, config=_ISOLATED
-        ) as stream:
-            assert stream.read() == b"hello"
-    for asked in (_AskingReader.asked, _AskingToyHandler.asked):
-        assert asked.pop("crc16_arc") is crc
-        assert asked.pop("crc32c") is crc
-        assert set(asked.values()) == {None}
 
 
 # ``CodecCall``'s documented fields.
@@ -504,44 +348,21 @@ def test_the_guides_lzw_adapter_reads_a_whole_stream() -> None:
             assert stream.read() == b"hello hello hello\n"
 
 
-def test_a_childs_clear_offsets_is_a_fresh_list() -> None:
-    from archivey.internal.kernels.child import ChildLzwDecompressor
-
-    class Child:
-        def __init__(self) -> None:
-            self.report = {"clear_offsets": [(1, 2)]}
-
-        def reported(self, name: str) -> object:
-            return self.report[name]
-
-    proxy = ChildLzwDecompressor(Child())  # type: ignore[arg-type]
-    proxy.clear_offsets.append((3, 4))
-    assert proxy.clear_offsets == [(1, 2)]
-
-
 # --- review round 3 ---
 
 
 class _CopyingToyHandler(ToyHandler):
     def decompressor(self, call: CodecCall) -> ToyDecompressor:
         inner = dataclasses.replace(call, properties=call.properties)
-        make = inner.speedup("lzw")
-        assert make is not None
-        make()
+        _hold_a_child(inner)
         return super().decompressor(call)
 
 
-def test_a_copied_call_keeps_the_callers_isolation_and_lease(
-    isolation_seen: list[bool],
-) -> None:
-    _FakeChild.made = []
+def test_a_copied_call_keeps_the_callers_lease() -> None:
     with registration_scope():
         register_codec(_CopyingToyHandler)
-        with open_stream(
-            io.BytesIO(_toy_stream()), format=TOY, config=_ISOLATED
-        ) as stream:
+        with open_stream(io.BytesIO(_toy_stream()), format=TOY) as stream:
             assert stream.read() == b"hello"
-    assert isolation_seen == [True]
     assert [c.closed for c in _FakeChild.made] == [1]
 
 
@@ -659,21 +480,11 @@ def test_a_real_call_converts_to_json() -> None:
 # --- review round (Fable, cold): real speedup objects, the reader's lease ------------
 
 _HALF = 8  # bytes of _DOT_Z decoded before the stream or reader closes
-_ISOLATION = pytest.mark.parametrize(
-    "config", [None, _ISOLATED], ids=["in-process", "native"]
-)
 
 
-def _after_close(decoder: Any, config: ArchiveyConfig | None) -> None:
-    """A real object closed by archivey: in this process closing does nothing, so it
-    decodes the rest; in a decoder child it refuses, its child given back."""
-    if config is None:
-        assert (
-            decoder.decompress(_DOT_Z[_HALF:]) + decoder.flush() == b"o hello hello\n"
-        )
-    else:
-        with pytest.raises(ArchiveyUsageError, match="closed"):
-            decoder.decompress(_DOT_Z[_HALF:])
+def _after_close(decoder: Any) -> None:
+    """A real object closed by archivey: closing does nothing, so it decodes the rest."""
+    assert decoder.decompress(_DOT_Z[_HALF:]) + decoder.flush() == b"o hello hello\n"
 
 
 class _RealLzwReader(ToyReader):
@@ -705,40 +516,29 @@ class _RealLzwToyHandler(ToyHandler):
         return super().decompressor(call)
 
 
-@_ISOLATION
-def test_a_readers_real_speedup_is_closed_with_the_reader(
-    tmp_path: Path, config: ArchiveyConfig | None
-) -> None:
+def test_a_readers_real_speedup_is_closed_with_the_reader(tmp_path: Path) -> None:
     importorskip("archivey_speedups")
     _RealLzwReader.made = []
     with registration_scope():
         register_format(_RealLzwToyaHandler)
-        with open_archive(_toya(tmp_path), config=config) as archive:
+        with open_archive(_toya(tmp_path)) as archive:
             archive.members()
     (decoder,) = _RealLzwReader.made
-    _after_close(decoder, config)
+    _after_close(decoder)
 
 
-@_ISOLATION
-def test_a_codecs_real_speedup_is_closed_with_the_stream(
-    config: ArchiveyConfig | None,
-) -> None:
+def test_a_codecs_real_speedup_is_closed_with_the_stream() -> None:
     importorskip("archivey_speedups")
     _RealLzwToyHandler.made = []
     with registration_scope():
         register_codec(_RealLzwToyHandler)
-        with open_stream(
-            io.BytesIO(_toy_stream()), format=TOY, config=config
-        ) as stream:
+        with open_stream(io.BytesIO(_toy_stream()), format=TOY) as stream:
             assert stream.read() == b"hello"
     (decoder,) = _RealLzwToyHandler.made
-    _after_close(decoder, config)
+    _after_close(decoder)
 
 
-@_ISOLATION
-def test_the_guides_lzw_adapter_decodes_as_the_twin_does_with_a_real_speedup(
-    config: ArchiveyConfig | None,
-) -> None:
+def test_the_guides_lzw_adapter_decodes_as_the_twin_does_with_a_real_speedup() -> None:
     importorskip("archivey_speedups")
 
     class Handler(_DotZHandler):
@@ -749,75 +549,17 @@ def test_the_guides_lzw_adapter_decodes_as_the_twin_does_with_a_real_speedup(
 
     with registration_scope():
         register_codec(Handler)
-        with open_stream(io.BytesIO(_DOT_Z), format=TOY, config=config) as stream:
+        with open_stream(io.BytesIO(_DOT_Z), format=TOY) as stream:
             assert stream.read() == b"hello hello hello\n"
         with (
-            open_stream(io.BytesIO(_DOT_Z[:-1]), format=TOY, config=config) as stream,
+            open_stream(io.BytesIO(_DOT_Z[:-1]), format=TOY) as stream,
             pytest.raises(TruncatedError),
         ):
             stream.read()
 
 
-def _two_threads_make_a_first_lzw_object(tmp_path: Path) -> None:
-    """Open a toy archive whose reader makes its first lzw objects from two threads at
-    once, then close it."""
-    import threading
-
-    class Reader(ToyReader):
-        def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
-            super().__init__(source, context)
-
-            def ask() -> None:
-                make = context.speedup("lzw")
-                assert make is not None
-                _keep.append(make())
-
-            threads = [threading.Thread(target=ask) for _ in range(2)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join()
-
-    class Handler(ToyaHandler):
-        def open(self, source: ReaderSource, context: ReaderContext) -> ToyReader:
-            return Reader(source, context)
-
-    _keep: list[Any] = []
-    with registration_scope():
-        register_format(Handler)
-        with open_archive(_toya(tmp_path)) as archive:
-            archive.members()
-
-
-def test_a_readers_first_speedup_calls_share_one_lease(
-    monkeypatch: pytest.MonkeyPatch, fake_lzw: None, tmp_path: Path
-) -> None:
-    import threading
-
-    # A lease made on first use would let two threads that ask at once each make one,
-    # and what the lost one tracked would never be given back. The barrier holds each
-    # in a lease's constructor until the other arrives. It waits only off the main
-    # thread: the reader's own lease is made there, before the threads start, so a
-    # passing run never waits on it.
-    barrier = threading.Barrier(2, timeout=1)
-
-    class Racing(kernels.KernelLease):
-        def __init__(self) -> None:
-            super().__init__()
-            if threading.current_thread() is threading.main_thread():
-                return
-            try:
-                barrier.wait()
-            except threading.BrokenBarrierError:
-                pass
-
-    monkeypatch.setattr(kernels, "KernelLease", Racing)
-    _two_threads_make_a_first_lzw_object(tmp_path)
-    assert [c.closed for c in _FakeChild.made] == [1, 1]
-
-
-def test_first_speedup_objects_made_at_once_are_all_given_back(
-    monkeypatch: pytest.MonkeyPatch, fake_lzw: None, tmp_path: Path
+def test_first_native_objects_made_at_once_are_all_given_back(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import threading
     import types
@@ -841,7 +583,14 @@ def test_first_speedup_objects_made_at_once_are_all_given_back(
                 pass
 
     monkeypatch.setattr(kernels, "weakref", types.SimpleNamespace(WeakSet=Racing))
-    _two_threads_make_a_first_lzw_object(tmp_path)
+    lease = kernels.KernelLease()
+    children = [_FakeChild(), _FakeChild()]
+    threads = [threading.Thread(target=lease.add, args=(c,)) for c in children]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    lease.release()
     assert [c.closed for c in _FakeChild.made] == [1, 1]
 
 
@@ -853,19 +602,14 @@ def test_the_stateful_speedups_and_their_twins_have_close() -> None:
 
     assert "close" in LzwDecompressor.__dict__
     assert "close" in LzxDecompressor.__dict__
-    # A plugin's own twin needs no child, so its close does nothing. (LZX's is in
-    # the package that reads CAB, whose tests close it.)
+    # LZX's twin is in the package that reads CAB, whose tests close it.
     twin = lzw_twin.Decompressor()
     twin.close()
     twin.close()
 
 
-@_ISOLATION
-def test_a_reader_closes_its_real_speedup_early(
-    tmp_path: Path, config: ArchiveyConfig | None
-) -> None:
-    """A reader done with a member closes its decoder there, so a child per member is
-    not held until the reader closes; archivey's close at the end is then harmless."""
+def test_a_reader_closes_its_real_speedup_early(tmp_path: Path) -> None:
+    """A reader done with a member may close its decoder there."""
     importorskip("archivey_speedups")
     closed_early: list[Any] = []
 
@@ -887,10 +631,6 @@ def test_a_reader_closes_its_real_speedup_early(
 
     with registration_scope():
         register_format(Handler)
-        with open_archive(_toya(tmp_path), config=config) as archive:
-            (decoder,) = closed_early
-            if config is not None:
-                # Its child is given back now, while the reader is still open.
-                with pytest.raises(ArchiveyUsageError, match="closed"):
-                    decoder.decompress(b"")
+        with open_archive(_toya(tmp_path)) as archive:
             archive.members()
+    assert len(closed_early) == 1

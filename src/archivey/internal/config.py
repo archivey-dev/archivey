@@ -134,8 +134,9 @@ class StreamConfig:
     directly (detection, tests) is still decoding a file someone else wrote."""
 
     process_isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES
-    """The caller's :class:`~archivey.config.ProcessIsolation`: a codec builds its
-    native decoder through :attr:`natives`, which that setting selects."""
+    """The caller's :class:`~archivey.config.ProcessIsolation`: what a
+    codec that may decode in a child process (rapidgzip, a package codec's
+    ``CodecCall.native``) reads."""
 
     collector: DiagnosticCollector | None = field(default=None, compare=False)
     """The reader's (or ``open_stream``'s) diagnostic collector, so a codec stream that
@@ -208,11 +209,6 @@ class StreamConfig:
     a stream that is the whole file. A stream inside an archive never has it: its
     decoder is part of the archive's format."""
 
-    child_stream: object | None = field(default=None, compare=False)
-    """Under ``NATIVE_DECODERS``, an object that stands for the one stream this config
-    decodes (``open_codec_stream`` sets it), so the decoder children of a file of many
-    tiny units count them as one decoder (``decoder_child.MAX_DECODERS_PER_CHILD``)."""
-
     decode_threads: int = 1
     """The caller's ``ArchiveyConfig.decode_threads`` as a number: how many threads a
     codec whose data is a run of independent blocks may decode them on
@@ -220,12 +216,11 @@ class StreamConfig:
 
     @property
     def natives(self) -> Natives:
-        """The native decoders ``process_isolation`` selects: in a child process
-        under ``NATIVE_DECODERS``, else in this one."""
+        """What builds the native decoders."""
         # Imported here: the codecs package imports this module.
-        from archivey.internal.streams.codecs.isolated import natives_for
+        from archivey.internal.streams.codecs.isolated import IN_PROCESS
 
-        return natives_for(self.process_isolation, self.child_stream)
+        return IN_PROCESS
 
     @property
     def records_restart_points(self) -> bool:

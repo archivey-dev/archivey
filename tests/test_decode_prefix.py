@@ -768,11 +768,10 @@ def _flip(blob: bytes, at: int) -> bytes:
     return blob[:at] + bytes([blob[at] ^ 0x55]) + blob[at + 1 :]
 
 
-@pytest.mark.parametrize("isolated", [False, True], ids=["in-process", "child"])
 @pytest.mark.parametrize("check", [lzma.CHECK_NONE, lzma.CHECK_CRC32, lzma.CHECK_CRC64])
 @pytest.mark.parametrize("damaged", ["block header", "index", "footer", "next stream"])
 def test_an_intact_xz_block_before_the_damage_reads_whole(
-    damaged: str, check: int, isolated: bool
+    damaged: str, check: int
 ) -> None:
     """liblzma writes a block's last byte and goes on to the header or index behind it
     in the same call, and that call's output is lost when what follows is damaged. The
@@ -791,12 +790,7 @@ def test_an_intact_xz_block_before_the_damage_reads_whole(
         blob = _flip(blob, len(blob) - 10)
     else:
         blob = blob + _flip(blob, 8)
-    config = replace(
-        _CONFIG,
-        process_isolation=(
-            ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
-        ),
-    )
+    config = replace(_CONFIG, process_isolation=ProcessIsolation.NONE)
     for size in (4096, whole, 1 << 20):
         got, error = _prefix(io.BytesIO(blob), Codec.XZ, size, config)
         assert (got, error) == (whole, "CorruptionError"), size
@@ -888,7 +882,6 @@ def _framed_case(name: str, damaged: str) -> tuple[bytes, Codec, int, bytes]:
     return bytes(blob), codec, 2 * block, data
 
 
-@pytest.mark.parametrize("isolated", [False, True], ids=["in-process", "child"])
 @pytest.mark.parametrize("damaged", ["block header", "content checksum"])
 @pytest.mark.parametrize(
     "name",
@@ -904,18 +897,13 @@ def _framed_case(name: str, damaged: str) -> tuple[bytes, Codec, int, bytes]:
     ],
 )
 def test_an_intact_frame_block_before_the_damage_reads_whole(
-    name: str, damaged: str, isolated: bool
+    name: str, damaged: str
 ) -> None:
     """libzstd and liblz4 go on to the header behind a block in the call that writes
     its last byte, as liblzma does, and the byte was lost with that call. Also behind
     an intact frame and a skippable one, where a new decompressor is built."""
     blob, codec, whole, data = _framed_case(name, damaged)
-    config = replace(
-        _CONFIG,
-        process_isolation=(
-            ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
-        ),
-    )
+    config = replace(_CONFIG, process_isolation=ProcessIsolation.NONE)
     compress = _zstd if codec is Codec.ZSTD else _lz4_frame
     first = compress(b"first" * 1000) + b"\x50\x2a\x4d\x18\x03\0\0\0abc"
     for ahead, before in ((b"", b""), (first, b"first" * 1000)):
