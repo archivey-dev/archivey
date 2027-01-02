@@ -257,6 +257,7 @@ from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
     MemberStreamParts,
     RewindWarning,
+    SmallMemberOpenError,
     _Opened,
     as_closed_source_error,
     compose_translators,
@@ -279,10 +280,6 @@ from archivey.internal.streams.kept_errors import (
     without_frames,
 )
 from archivey.internal.streams.readahead import ReadAheadStream
-from archivey.internal.streams.small_member_stream import (
-    SmallMemberOpenError,
-    SmallMemberStream,
-)
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     OverReadError,
@@ -1946,7 +1943,7 @@ class BaseArchiveReader(ArchiveReader):
         reads a small member in one step when it can, and otherwise becomes the
         member's lazy stream (see :meth:`_iter_with_data`). ``open_member`` as for
         :meth:`_lazy_member_stream`."""
-        return SmallMemberStream(
+        return ArchiveStreamImpl.for_small_member(
             self,
             member,
             functools.partial(
@@ -2194,9 +2191,10 @@ class BaseArchiveReader(ArchiveReader):
         reads, so N links or copies of one member's data count N times: they are N
         times its bytes handed out, and one small header each in the archive.
 
-        ``stream=None`` is a :class:`SmallMemberStream` as a pass hands it out: only
-        what counts whether it is read or not is counted now. The stream counts or
-        holds the rest when it is read, or when it becomes ordinary.
+        ``stream=None`` is a stream that may read its member in one step, as a pass
+        hands it out (:meth:`ArchiveStreamImpl.for_small_member`): only what counts
+        whether it is read or not is counted now. The first read counts the rest, or
+        holds the stream to it.
 
         Extraction's own passes are not held here: its ``BombTracker`` applies the
         limits the ``extract_all`` call was given.
@@ -2250,6 +2248,12 @@ class BaseArchiveReader(ArchiveReader):
         check = self._member_ratio_check(member, counted_as=counted_as)
         assert check is not None
         stream._hold_ratio(check)
+
+    def _hold_member_to_ratio(
+        self, stream: ArchiveStreamImpl, member: ArchiveMember
+    ) -> None:
+        """:meth:`_hold_to_ratio` for a pass's stream of ``member``."""
+        self._hold_to_ratio(stream, _data_owner(member), counted_as=member)
 
     def _member_ratio_check(
         self, member: ArchiveMember, *, counted_as: ArchiveMember
@@ -5791,7 +5795,7 @@ class BaseArchiveReader(ArchiveReader):
         *,
         hold_to_ratio: bool,
         everything: bool = True,
-        stream: SmallMemberStream | None = None,
+        stream: ArchiveStreamImpl | None = None,
     ) -> bytes | None:
         """:meth:`_small_member_data`, counted toward the decode ratio and with the
         member's level raised; ``None`` also when a limit needs the ordinary path. An
@@ -5859,8 +5863,7 @@ class BaseArchiveReader(ArchiveReader):
             # The source failed in a read that the ordinary path makes too, so reading
             # again could hide it.
             if stream is not None:
-                # Through the class: the stream may have turned ordinary in the read.
-                SmallMemberStream._fail_as_ordinary(stream, failed, in_open=in_open)
+                stream.fail_step(failed, in_open=in_open)
             self._raise_translated(failed, member.name)
         if data is None:
             return None
@@ -5975,7 +5978,7 @@ class BaseArchiveReader(ArchiveReader):
         """The end of an :meth:`open` in one step: a stream over ``data``, which takes
         the place of the claim ``token`` holds."""
         state = self._state
-        stream = SmallMemberStream(
+        stream = ArchiveStreamImpl.for_small_member(
             self,
             member,
             partial(self._lazy_member_stream, member, register=False),
@@ -6684,21 +6687,23 @@ class BaseArchiveReader(ArchiveReader):
                 if selector is None or selector(m):
                     if stream is not None and self._reports_member_read(m):
                         stream = self._reporting_stream(m, stream)
-                    if type(stream) is SmallMemberStream and (
+                    unread = None if stream is None else stream._unread
+                    if unread is not None and (
                         not self._reads_small_members_whole
                         or (m.size or 0) > self._SMALL_MEMBER_SIZE
                     ):
                         # The step cannot read this member (one of a compressed TAR,
-                        # say, or a large one): the first read would build the ordinary
-                        # stream anyway, and this skips the switch. Not when the stream
+                        # say, or a large one): the first read would set up the lazy
+                        # handle anyway, and this skips the detour. Not when the stream
                         # is made: a member the selector rejects never needs it. The
-                        # driver closes the light one, which holds nothing.
-                        stream = stream._ordinary()
+                        # driver closes the other stream, which holds nothing.
+                        _, _, lazy_handle = unread
+                        stream, unread = lazy_handle(), None
                         self._apply_recovery_level(stream)
-                    if type(stream) is SmallMemberStream:
-                        # It does the same for itself when it becomes ordinary.
+                    if stream is not None and unread is not None:
+                        # The first read does the rest (``ArchiveStreamImpl._set_up``).
                         stream._checkpoint = checkpoint
-                        stream._hold_to_ratio = hold_to_ratio
+                        stream._counts_ratio = hold_to_ratio
                         if hold_to_ratio:
                             self._hold_to_ratio(None, _data_owner(m), counted_as=m)
                     elif stream is not None:

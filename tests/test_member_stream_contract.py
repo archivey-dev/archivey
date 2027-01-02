@@ -1369,7 +1369,7 @@ def test_stream_members_do_not_nest_archive_streams(tmp_path: Path) -> None:
                 continue
             assert isinstance(stream, ArchiveStreamImpl)
             # In two reads: a first read of the whole small member opens nothing
-            # (``SmallMemberStream``).
+            # (``CheckedBytes``).
             assert stream.read(3) + stream.read() == b"payload"
             inner = stream._inner
             assert inner is not None
@@ -1402,7 +1402,7 @@ def test_each_member_read_builds_at_most_one_archive_stream(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, streams: int
 ) -> None:
     """A member is served by one ``ArchiveStreamImpl``, built once, or by none when
-    the member is small (``SmallMemberStream``).
+    the member is small (``for_small_member``).
 
     The lazy handle a pass hands out takes over what ``_open_member`` opened
     (``MemberStreamParts``), rather than building a second handle around it and

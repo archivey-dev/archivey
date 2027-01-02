@@ -51,8 +51,10 @@ from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.source import ArchiveSource
-from archivey.internal.streams.archive_stream import MemberStreamParts
-from archivey.internal.streams.small_member_stream import SmallMemberOpenError
+from archivey.internal.streams.archive_stream import (
+    MemberStreamParts,
+    SmallMemberOpenError,
+)
 from archivey.internal.timestamps import unix_to_datetime
 from archivey.internal.unix_mode import special_file_type
 from archivey.internal.windows_reparse import (

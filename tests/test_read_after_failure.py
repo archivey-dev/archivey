@@ -73,6 +73,7 @@ from archivey.internal.streams import (
     readahead,
     verify,
 )
+from archivey.internal.streams.archive_stream import CheckedBytes
 from archivey.internal.streams.callers_source import (
     mark_source_callback,
     mark_source_read,
@@ -82,7 +83,6 @@ from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStr
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.xz_decoder import XzDecoder
 from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
-from archivey.internal.streams.small_member_stream import SmallMemberStream
 from archivey.internal.streams.streamtools import (
     binaryio,
     kept,
@@ -1916,6 +1916,53 @@ def test_an_interrupted_whole_read_of_a_small_member_is_done_again(
 
 
 @_in_its_own_thread
+@pytest.mark.parametrize("served", [True, False])
+@pytest.mark.parametrize("take", ["read", "readline"])
+def test_an_interrupted_first_read_of_a_small_file_gives_no_other_bytes(
+    take: str, served: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first read of a pass's stream decides what serves the file: its bytes, in one
+    step, or what the lazy handle opens (not ``served``). Whatever line of that the
+    interrupt lands on, a later read gives the file from its start, or is refused."""
+    if not served:
+        monkeypatch.setattr(
+            BaseArchiveReader, "_whole_small_member", lambda *_a, **_k: None
+        )
+    data = b"one\ntwo\nthree\n"
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("m", data)
+    # No ratio check, which would stop a read of other bytes in its own way.
+    config = ArchiveyConfig(
+        use_rapidgzip="off", decoder_limits=DecoderLimits(max_ratio=None)
+    )
+    rounds = refused = 0
+    for line in range(1, 100_000):
+        with open_archive(io.BytesIO(packed.getvalue()), config=config) as reader:
+            _, stream = next(walk := reader.stream_members())
+            assert stream is not None
+            out = b""
+            with (
+                _interrupt_anywhere(line) as (ran, where),
+                contextlib.suppress(_Interrupt),
+            ):
+                out = getattr(stream, take)()
+            if ran[0] < line:
+                break
+            rounds += 1
+            try:
+                assert out + stream.read() == data, where[0]
+                assert stream.verified is Verification.CHECKSUM, where[0]
+            except ArchiveyUsageError:
+                refused += 1
+            finally:
+                walk.close()
+    assert rounds > 50
+    # Served in one step, only an interrupt between the claim and the call is refused.
+    assert refused <= 2 if served else refused
+
+
+@_in_its_own_thread
 @pytest.mark.parametrize("take", ["read", "readline", "readinto", "seek"])
 def test_an_interrupted_call_on_a_kept_file_leaves_one_position(take: str) -> None:
     """A small file that ``open()`` serves from memory: whatever line the interrupt
@@ -1938,7 +1985,7 @@ def test_an_interrupted_call_on_a_kept_file_leaves_one_position(take: str) -> No
         ) as reader:
             reader.members()
             stream = reader.open("m")
-            assert type(stream) is SmallMemberStream
+            assert type(stream._inner) is CheckedBytes
             assert stream.read(2) == data[:2]
             with (
                 _interrupt_anywhere(line) as (ran, where),
@@ -1959,52 +2006,6 @@ def test_an_interrupted_call_on_a_kept_file_leaves_one_position(take: str) -> No
             assert rest == data[at:], where[0]
     assert rounds > 10
     assert refused <= 2, (refused, rounds)
-
-
-@_in_its_own_thread
-def test_an_interrupted_whole_read_that_turned_ordinary_gives_no_other_bytes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Another thread's call can turn the stream ordinary while the one step reads the
-    member. After an interrupt the ordinary stream reads the kept bytes again, or opens
-    the member, or refuses."""
-    small = BaseArchiveReader._whole_small_member
-
-    def turned_meanwhile(self: Any, *args: Any, **kwargs: Any) -> bytes | None:
-        data = small(self, *args, **kwargs)
-        SmallMemberStream._become_ordinary(kwargs["stream"])
-        return data
-
-    monkeypatch.setattr(BaseArchiveReader, "_whole_small_member", turned_meanwhile)
-    data = b"one\ntwo\nthree\n"
-    packed = io.BytesIO()
-    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("m", data)
-    # No ratio check, which would stop a read of other bytes in its own way.
-    config = ArchiveyConfig(
-        use_rapidgzip="off", decoder_limits=DecoderLimits(max_ratio=None)
-    )
-    refused = 0
-    # Every line on PyPy too: the walk is short, and few of its lines refuse.
-    for line in range(1, 100_000):
-        with open_archive(io.BytesIO(packed.getvalue()), config=config) as reader:
-            _, stream = next(walk := reader.stream_members())
-            assert stream is not None
-            out = b""
-            with (
-                _interrupt_anywhere(line) as (ran, where),
-                contextlib.suppress(_Interrupt),
-            ):
-                out = stream.read()
-            if ran[0] < line:
-                break
-            try:
-                assert out + stream.read() == data, where[0]
-            except ArchiveyUsageError:
-                refused += 1
-            finally:
-                walk.close()
-    assert refused
 
 
 @_in_its_own_thread

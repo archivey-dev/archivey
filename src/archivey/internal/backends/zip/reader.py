@@ -181,6 +181,7 @@ from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     MemberStreamParts,
+    SmallMemberOpenError,
 )
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.rapidgzip_select import (
@@ -193,7 +194,6 @@ from archivey.internal.streams.decode_ahead import (
     DecodeAhead,
     InflateAhead,
 )
-from archivey.internal.streams.small_member_stream import SmallMemberOpenError
 from archivey.internal.streams.streamtools import SharedView, SlicingStream, read_exact
 from archivey.internal.trailing_scan import first_nonzero_offset
 from archivey.terminal import quoted

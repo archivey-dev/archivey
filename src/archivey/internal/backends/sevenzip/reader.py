@@ -209,7 +209,6 @@ from archivey.internal.streams.decompressor_stream import retire_decoder_childre
 from archivey.internal.streams.helper_streams import PrefixedStream
 from archivey.internal.streams.kept_errors import without_frames
 from archivey.internal.streams.resume import ask_seek_resume_offset
-from archivey.internal.streams.small_member_stream import SmallMemberStream
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
     ReadableStream,
@@ -3627,7 +3626,7 @@ class SevenZipReader(BaseArchiveReader):
         *,
         hold_to_ratio: bool,
         everything: bool = True,
-        stream: SmallMemberStream | None = None,
+        stream: ArchiveStreamImpl | None = None,
     ) -> bytes | None:
         """As in the base class, and what a ``read()`` or ``open()`` had a
         :class:`KeptBlock` decode is noted. A pass (``stream``) notes nothing, as for

@@ -47,9 +47,7 @@ Package map:
   engine, so it sits below both).
 - :mod:`.archive_stream` — ``ArchiveStreamImpl``, the member/codec handle behind the
   public ``ArchiveStream``: exception translate+stamp, lazy open, nested collapse,
-  fused digest verify, lease/finalizer.
-- :mod:`.small_member_stream` — ``SmallMemberStream``: a pass's stream,
-  which reads a small member in one step or turns into the ordinary one.
+  fused digest verify, lease/finalizer, and small members served from memory.
 - :mod:`.resume` — re-exports ``ask_resume_offset`` (rewind-cost query; the
   helper lives in ``streamtools.binaryio`` as generic ``getattr`` plumbing,
   named exception in that package's docstring).

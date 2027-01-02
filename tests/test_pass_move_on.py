@@ -25,7 +25,7 @@ from archivey.config import PartialDataRecovery
 from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import register_format
 from archivey.internal.format_adapter import registration_scope
-from archivey.internal.streams.small_member_stream import SmallMemberStream
+from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from tests.test_format_api import _ENTRIES, ToyHandler, build_toya
 
 TIMEOUT = 10.0
@@ -126,8 +126,9 @@ def test_a_read_after_its_own_close_keeps_the_closed_error(
 def _hold_read(stream: object) -> tuple[threading.Event, threading.Event]:
     """Make ``stream``'s next read wait, inside its call, until released."""
     entered, release = threading.Event(), threading.Event()
-    if type(stream) is SmallMemberStream:
-        reader = stream._reader
+    assert isinstance(stream, ArchiveStreamImpl)
+    if stream._unread is not None:
+        reader, _, _ = stream._unread
         load = reader._whole_small_member
 
         def held_load(*args: Any, **kwargs: Any) -> bytes | None:
