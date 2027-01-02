@@ -640,7 +640,7 @@ def test_a_small_solid_folder_is_decoded_once(monkeypatch: pytest.MonkeyPatch) -
         assert len(made) == 1
         # Nothing was decoded again, so nothing says so.
         assert ar.diagnostics.total_count == 0
-        assert made[0]._decoder is None and made[0]._packed == b""
+        assert made[0]._decoder is None
 
 
 @pytest.mark.parametrize(
@@ -757,9 +757,9 @@ def test_a_second_decode_is_reported_after_a_race(
     with open_archive(io.BytesIO(data), concurrent_operations=True) as ar:
         ar.members()
 
-        def read(self: KeptBlock, start: int, size: int) -> bytes | None:
+        def read(self: KeptBlock, *args: Any) -> bytes | None:
             monkeypatch.setattr(KeptBlock, "read", real)
-            got = real(self, start, size)
+            got = real(self, *args)
             other = threading.Thread(target=ar.read, args=("b0",))
             other.start()
             other.join(30)

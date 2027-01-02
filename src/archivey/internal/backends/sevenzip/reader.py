@@ -3725,19 +3725,7 @@ class SevenZipReader(BaseArchiveReader):
             # One decoder at a time, as for the kept one of ``_take_folder``.
             self._close_kept_folder()
             self._replace_kept_block(None)
-            try:
-                with self._view(start, packed_size) as view:
-                    packed = view.read(packed_size)
-            except Exception:
-                if self._source is None or self._source.caller_closed:
-                    raise
-                # It may have failed past what this file needs: the ordinary decoder
-                # reads no further than that. Not tried again for the other files.
-                self._one_step_folders[index] = False
-                return None
-            if len(packed) != packed_size:
-                return None
-            block = KeptBlock.of(folder, packed, config=self._stream_config)
+            block = KeptBlock.of(folder, packed_size, config=self._stream_config)
             if block is None:
                 return None
             kept = _KeptOutput(index, block, self._solid_opens)
@@ -3746,7 +3734,20 @@ class SevenZipReader(BaseArchiveReader):
             return None
         if served is not None:
             served.append(kept)
-        return kept.block.read(raw.folder_prefix, size)
+
+        def fetch(offset: int, length: int) -> bytes:
+            with self._view(start + offset, length) as view:
+                return view.read(length)
+
+        try:
+            return kept.block.read(raw.folder_prefix, size, fetch)
+        except Exception:
+            if self._source is None or self._source.caller_closed:
+                raise
+            if kept.block.decoded < self._restart_before(index, raw.folder_prefix):
+                # The ordinary decoder starts past the bytes that failed.
+                return None
+            raise
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:

@@ -40,7 +40,7 @@ import io
 import lzma
 import threading
 import zlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
 
@@ -111,6 +111,7 @@ from archivey.internal.streams.crypto import (
     open_aes_decrypt_stream,
 )
 from archivey.internal.streams.decompressor_stream import (
+    FEED_SLICE,
     DataAfterEndError,
     retire_decoder_children,
 )
@@ -1289,13 +1290,23 @@ class KeptBlock:
     A read past what is decoded goes on from there, so reads in any order decode the
     folder once, and one near its start does not decode the rest. Reads on several
     threads take turns.
+
+    The packed bytes come from the read's ``fetch(offset, size)``, as far as the decoder
+    needs them and in the slices that the ordinary decoder reads. What it raises goes to
+    the caller, and the block stays as it was: a later read asks for them again.
     """
 
     _STEP = 64 * 1024
 
-    def __init__(self, decoder: Decompressor, packed: bytes, size: int) -> None:
+    def __init__(
+        self,
+        decoder: Decompressor,
+        packed_size: int,
+        size: int,
+    ) -> None:
         self._decoder: Decompressor | None = decoder
-        self._packed = packed
+        self._packed_size = packed_size
+        self._fed = 0
         self._size = size
         self._data = bytearray()
         self._ended_well = False
@@ -1305,39 +1316,61 @@ class KeptBlock:
 
     @classmethod
     def of(
-        cls, folder: SevenZipFolder, packed: bytes, *, config: StreamConfig
+        cls,
+        folder: SevenZipFolder,
+        packed_size: int,
+        *,
+        config: StreamConfig,
     ) -> KeptBlock | None:
         """``None`` where :func:`decode_whole` has a doubt before it decodes."""
         size = folder_unpack_size(folder)
         decoder = _whole_decoder(folder, config=config, beside=size)
-        return None if decoder is None else cls(decoder, packed, size)
+        return None if decoder is None else cls(decoder, packed_size, size)
 
-    def read(self, start: int, size: int) -> bytes | None:
+    @property
+    def decoded(self) -> int:
+        """How many bytes of the folder are decoded."""
+        return len(self._data)
+
+    def read(
+        self, start: int, size: int, fetch: Callable[[int, int], bytes]
+    ) -> bytes | None:
         """``size`` bytes at ``start``, or ``None`` when the folder does not decode that
         far, or ends there otherwise than it should. The caller checks their CRC."""
         end = start + size
         with self._lock:
             while len(self._data) < end or (end == self._size and self._decoder):
-                if not self._decode_more(end):
+                if not self._decode_more(end, fetch):
                     break
             if len(self._data) < end or (end == self._size and not self._ended_well):
                 return None
             # A ``memoryview`` that PyPy has not freed yet would refuse the next step.
             return bytes(self._data[start:end])
 
-    def _decode_more(self, end: int) -> bool:
+    def _decode_more(self, end: int, fetch: Callable[[int, int], bytes]) -> bool:
         """Decode at least a step; whether there can be more. The decoder is dropped at
         the end, and after an error or an interrupt, which loses bytes."""
         try:
-            return self._decode_step(end)
+            return self._decode_step(end, fetch)
         finally:
             self.has_decoder = self._decoder is not None
 
-    def _decode_step(self, end: int) -> bool:
+    def _decode_step(self, end: int, fetch: Callable[[int, int], bytes]) -> bool:
         decoder, self._decoder = self._decoder, None
         if decoder is None:
             return False
-        packed, self._packed = self._packed, b""
+        packed = b""
+        if decoder.needs_input:
+            want = min(FEED_SLICE, self._packed_size - self._fed)
+            try:
+                packed = fetch(self._fed, want) if want else b""
+            except Exception:
+                # The decoder has lost nothing.
+                self._decoder = decoder
+                raise
+            if not packed:
+                return False
+            self._fed += len(packed)
         # One byte past the size, so that a folder that goes on is found out.
         room = self._size + 1 - len(self._data)
         try:
@@ -1348,9 +1381,13 @@ class KeptBlock:
             return False
         self._data += data
         if decoder.eof:
-            self._ended_well = len(self._data) == self._size and not decoder.unused_data
+            self._ended_well = (
+                len(self._data) == self._size
+                and self._fed == self._packed_size
+                and not decoder.unused_data
+            )
             return False
-        if not data or len(self._data) > self._size:
+        if not (packed or data) or len(self._data) > self._size:
             return False
         self._decoder = decoder
         return True
