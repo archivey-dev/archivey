@@ -1297,7 +1297,7 @@ class KeptBlock:
 
     The packed bytes come from the read's ``fetch(offset, size)``, as far as the decoder
     needs them. Without the block, a decoder that starts at a restart reads them,
-    ``FEED_SLICE`` at a time from there, and is kept for the files after (:meth:`_origin`
+    ``_SLICE`` at a time from there, and is kept for the files after (:meth:`_origin`
     follows it). The slices here end where those do, so a source that fails past the
     last byte needed fails both or neither, except after an ``open()`` closed part way,
     which counts here as read to its end. What ``fetch`` raises goes to the caller, and
@@ -1306,6 +1306,9 @@ class KeptBlock:
     """
 
     _STEP = 64 * 1024
+    #: What an ordinary decoder takes from the source at once: a feed, or the buffer
+    #: under it where that is larger (128 KiB from Python 3.15).
+    _SLICE = max(FEED_SLICE, io.DEFAULT_BUFFER_SIZE)
 
     def __init__(
         self,
@@ -1414,7 +1417,7 @@ class KeptBlock:
             fed = self._fed
             # To the next of the slices that count from ``origin``, or to ``origin``.
             want = min(
-                FEED_SLICE - (fed - origin) % FEED_SLICE,
+                self._SLICE - (fed - origin) % self._SLICE,
                 self._packed_size - fed,
             )
             try:
