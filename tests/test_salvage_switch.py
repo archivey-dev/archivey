@@ -39,6 +39,7 @@ from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState, emit_salvage_unavailable
 from tests.conftest import requires, requires_for
 from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
+from tests.streams_util import open_archive_or_pipe
 
 _RAR_FIXTURE = Path(__file__).parent / "fixtures" / "rar" / "basic_nonsolid__.rar"
 
@@ -276,13 +277,13 @@ def test_a_forward_parent_reader_is_refused_under_inherited_salvage(
     opens it and keeps the parent's other settings."""
     with open_archive(_tar(tmp_path / "outer.tar"), config=SALVAGE) as outer:
         with pytest.raises(ArchiveyUsageError, match="parent= reader") as caught:
-            open_archive(_Unread(), parent=outer, **{mode: True})  # type: ignore[call-overload]
+            open_archive_or_pipe(_Unread(), parent=outer, **{mode: True})
         assert "dataclasses.replace(config, salvage=None)" in str(caught.value)
-        with open_archive(
+        with open_archive_or_pipe(
             io.BytesIO(_tar(tmp_path / "inner.tar").read_bytes()),
             parent=outer,
             config=dataclasses.replace(SALVAGE, salvage=None),
-            **{mode: True},  # type: ignore[arg-type]
+            **{mode: True},
         ) as inner:
             assert [m.name for m, _ in inner.stream_members()] == ["a.txt", "b.txt"]
 

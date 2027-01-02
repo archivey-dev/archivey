@@ -13,6 +13,7 @@ import pytest
 
 from archivey.exceptions import PackageNotInstalledError
 from archivey.internal.backends.rar import unrar as rar_unrar
+from archivey.internal.external.cli import Banner
 
 # Taken at import, before the autouse fixture replaces it for each test.
 _REAL_WINRAR_CANDIDATES = rar_unrar.winrar_install_candidates
@@ -20,12 +21,12 @@ _REAL_WINRAR_CANDIDATES = rar_unrar.winrar_install_candidates
 _PROGRAM_FILES_VARS = ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
 
 
-def _accepted(_path: str) -> rar_unrar._UnrarBanner:
-    return rar_unrar._UnrarBanner(is_rarlab=True, version=(7, 0))
+def _accepted(_path: str) -> Banner:
+    return Banner(identified=True, version=(7, 0))
 
 
-def _lookalike(_path: str) -> rar_unrar._UnrarBanner:
-    return rar_unrar._UnrarBanner(is_rarlab=False, version=None)
+def _lookalike(_path: str) -> Banner:
+    return Banner(identified=False, version=None)
 
 
 @pytest.fixture
@@ -37,7 +38,7 @@ def windows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """
     monkeypatch.setattr(rar_unrar, "winrar_install_candidates", _REAL_WINRAR_CANDIDATES)
     monkeypatch.setattr(rar_unrar, "_ON_WINDOWS", True)
-    monkeypatch.setattr(rar_unrar, "_cached_unrar", {})
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_cache", {})
     for var in _PROGRAM_FILES_VARS:
         monkeypatch.delenv(var, raising=False)
     empty = tmp_path / "empty-path"
@@ -85,7 +86,7 @@ def test_finder_falls_back_to_winrar(
 ) -> None:
     pf = _install(tmp_path / "pf", "UnRAR.exe", "Rar.exe")
     monkeypatch.setenv("ProgramFiles", str(pf))
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", _accepted)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", _accepted)
 
     assert rar_unrar.find_rarlab_unrar() == str(pf / "WinRAR" / "UnRAR.exe")
 
@@ -105,11 +106,11 @@ def test_finder_prefers_path_over_winrar(
     )
     probed: list[str] = []
 
-    def probe(path: str) -> rar_unrar._UnrarBanner:
+    def probe(path: str) -> Banner:
         probed.append(path)
         return _accepted(path)
 
-    monkeypatch.setattr(rar_unrar, "_is_rarlab_unrar", probe)
+    monkeypatch.setattr(rar_unrar._unrar_finder, "_probe", probe)
 
     assert rar_unrar.find_rarlab_unrar() == str(on_path)
     assert probed == [str(on_path)]
@@ -130,8 +131,8 @@ def test_lookalike_on_path_does_not_hide_winrar(
         lambda name, path=None: str(lookalike) if name == "unrar" else None,
     )
     monkeypatch.setattr(
-        rar_unrar,
-        "_is_rarlab_unrar",
+        rar_unrar._unrar_finder,
+        "_probe",
         lambda path: _accepted(path) if path == winrar_unrar else _lookalike(path),
     )
 

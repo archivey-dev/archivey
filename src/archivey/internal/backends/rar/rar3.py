@@ -25,7 +25,6 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.rar.crypto import (
-    RarKdfCache,
     _HeaderDecryptStream,
     aes_cbc_decrypt,
 )
@@ -42,6 +41,7 @@ from archivey.internal.backends.rar.headers import (
     RarFound,
     RarMemberInfo,
     RarOwner,
+    RarParseOptions,
     TrailingData,
     _add_damage,
     _add_skipped_uow,
@@ -85,7 +85,6 @@ from archivey.internal.backends.rar.headers import (
     restore_locale_mapped,
 )
 from archivey.internal.backends.rar.unar import walk_solid_start
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
 from archivey.internal.listing_limits import text_bytes
 from archivey.internal.name_encoding import NO_NAME_FALLBACK, NameFallback
 from archivey.internal.password import wrong_password_error
@@ -651,14 +650,10 @@ class _Rar3Block(NamedTuple):
 def _parse_rar3(
     source: BinaryIO,
     *,
+    options: RarParseOptions,
     password: str | bytes | None,
-    kdf_cache: RarKdfCache,
-    excluded: LibrariesOff = NO_EXCLUSIONS,
     sfx_offset: int,
     volume_index: int = 0,
-    max_members: int | None,
-    max_metadata_bytes: int | None,
-    name_fallback: NameFallback = NO_NAME_FALLBACK,
     password_proven: bool = False,
     salvage: _RarSalvage | None = None,
 ) -> RarArchive:
@@ -666,14 +661,10 @@ def _parse_rar3(
     _require_exact(source, len(RAR_ID), "RAR3 signature")
     return _Rar3Walk(
         source,
+        options=options,
         password=password,
-        kdf_cache=kdf_cache,
-        excluded=excluded,
         sfx_offset=sfx_offset,
         volume_index=volume_index,
-        max_members=max_members,
-        max_metadata_bytes=max_metadata_bytes,
-        name_fallback=name_fallback,
         password_proven=password_proven,
         salvage=salvage,
     ).run()
@@ -780,26 +771,22 @@ class _Rar3Walk:
         self,
         source: BinaryIO,
         *,
+        options: RarParseOptions,
         password: str | bytes | None,
-        kdf_cache: RarKdfCache,
-        excluded: LibrariesOff,
         sfx_offset: int,
         volume_index: int,
-        max_members: int | None,
-        max_metadata_bytes: int | None,
-        name_fallback: NameFallback,
         password_proven: bool,
         salvage: _RarSalvage | None = None,
     ) -> None:
         self.source = source
         self.password = password
-        self.kdf_cache = kdf_cache
-        self.excluded = excluded
+        self.kdf_cache = options.kdf_cache
+        self.excluded = options.excluded
         self.sfx_offset = sfx_offset
         self.volume_index = volume_index
-        self.max_members = max_members
-        self.max_metadata_bytes = max_metadata_bytes
-        self.name_fallback = name_fallback
+        self.max_members = options.max_members
+        self.max_metadata_bytes = options.max_metadata_bytes
+        self.name_fallback = options.name_fallback
         # Set once an encrypted header decrypted with a matching CRC16, in this volume
         # or an earlier one of the set (the caller passes that in). The walk treats a
         # mismatch as proof of a wrong password, so a match proves the password the

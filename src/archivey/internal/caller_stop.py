@@ -204,6 +204,21 @@ def lost_bytes_on_interrupt(exc: BaseException) -> bool:
     return is_interrupt(exc) and not from_callers_source(exc)
 
 
+def release_left_held(lock: threading.Condition) -> None:
+    """Let go of ``lock``, on an ``RLock``, if this thread still holds it.
+
+    For the handler around a whole call that never starts under ``lock``. A ``with``
+    does not promise a release after an interrupt: ``Condition`` enters and leaves in
+    Python code, which a signal can stop with the lock taken, and on CPython 3.14 one
+    can land between any lock's ``__enter__`` and its block (python/cpython#148874).
+    The thread itself would not notice, and every other one would wait for good."""
+    try:
+        while True:
+            lock.release()
+    except RuntimeError:  # Not held, or not any more.
+        pass
+
+
 def refusal_after_interrupt(exc: BaseException) -> ArchiveyUsageError | None:
     """What every later read of a forward-only walk raises once ``exc`` stopped a read
     of it, or ``None`` if nothing was lost (:func:`lost_bytes_on_interrupt`)."""

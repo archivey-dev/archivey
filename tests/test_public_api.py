@@ -90,17 +90,6 @@ def check(flag: bool) -> None:
     assert_type(archivey.open_archive("a.zip", streaming=True), ForwardArchiveReader)
     assert_type(archivey.open_archive("a.zip", streaming=flag), ForwardArchiveReader)
     assert_type(archivey.open_pipe("a.zip"), ForwardArchiveReader)
-    # Deprecated in 0.7.0; goes in 0.8.0.
-    assert_type(archivey.open_archive("a.zip", pipe=False), ArchiveReader)
-    assert_type(
-        archivey.open_archive("a.zip", streaming=False, pipe=False), ArchiveReader
-    )
-    assert_type(archivey.open_archive("a.zip", pipe=True), ForwardArchiveReader)
-    assert_type(archivey.open_archive("a.zip", pipe=flag), ForwardArchiveReader)
-    assert_type(
-        archivey.open_archive("a.zip", streaming=False, pipe=True),
-        ForwardArchiveReader,
-    )
     with archivey.open_archive("a.zip") as full:
         assert_type(full, ArchiveReader)
         full.members()
@@ -498,17 +487,6 @@ def test_the_docs_give_the_auto_thresholds_the_code_uses() -> None:
         (use_rapidgzip.split('"""')[1], [bzip2, deflate, deflate]),
     ):
         assert [int(n) for n in re.findall(r"(\d+)\s+MiB\b", docs)] == expected
-
-
-def test_the_old_rar_version_key_warns_at_the_callers_line() -> None:
-    import archivey.types as types_module
-
-    name = "EXTRA_RAR_EXTRACT_VERSION"
-    assert name not in types_module.__all__
-    with pytest.warns(DeprecationWarning, match=r"Use RarExtra\.EXTRACT_VERSION") as w:
-        value = getattr(types_module, name)
-    assert w[0].filename == __file__
-    assert value is types_module.RarExtra.EXTRACT_VERSION
 
 
 @pytest.mark.parametrize(
