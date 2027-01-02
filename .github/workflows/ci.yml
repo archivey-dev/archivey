@@ -739,9 +739,8 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.lowest != 'false' }}
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
-    # On 2026-12-22 installing p7zip took 3 minutes and the tests
-    # ran slowly, so a 20-minute limit cut the main test step off at 93%, with no
-    # failure up to there. The runs before took 14 to 19 minutes. 45 since 2027-01-02:
+    # On 2026-12-22 installing p7zip took 3 minutes and the tests ran slowly, so a
+    # 20-minute limit cut the main test step off at 93%, with no failure up to there. The runs before took 14 to 19 minutes. 45 since 2027-01-02:
     # the three daily runs up to then took 23 to 30 minutes.
     timeout-minutes: 45
     env: *test-env
@@ -768,8 +767,9 @@ jobs:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
-    # 30 as in `test`, plus the unar and 7-Zip builds these legs do without a cache.
-    timeout-minutes: 40
+    # 45 as in `test`, plus the unar and 7-Zip builds these legs do without a cache. The
+    # 3.11 leg took 26 to 29 minutes in the daily runs of 2026-12-30 to 2027-01-02.
+    timeout-minutes: 50
     # The job runs code from releases nobody reviewed yet: read-only token, and no
     # cache saves configured (see "Install uv" in the shared steps). Not closed: code
     # in a malicious release can read the runner's ACTIONS_RUNTIME_TOKEN (passwordless
@@ -1006,7 +1006,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    # 30, as in `test`: the extras leg took 12 to 19 minutes on the runs of 2026-12-30. On a
+    # 30: the extras leg took 12 to 19 minutes on the runs of 2026-12-30. On a
     # slow runner that day a 20-minute limit cut it off after every test had passed.
     timeout-minutes: 30
     strategy:
