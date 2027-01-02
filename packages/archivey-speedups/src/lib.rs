@@ -54,8 +54,9 @@ pyo3::create_exception!(
 );
 
 /// Each kernel's revision (design D4): raised whenever the kernel's output bytes,
-/// error kinds or messages, or reported state change. A change to a signature,
-/// attribute name or error class takes a new key instead.
+/// error kinds or messages, or reported state change, and when it gains a method or an
+/// attribute. A changed or removed signature, attribute name or error class takes a
+/// new key instead.
 const KERNELS: &[(&str, u32)] = &[
     ("adc", 1),
     ("arm64", 1),
@@ -64,7 +65,7 @@ const KERNELS: &[(&str, u32)] = &[
     ("crc16_arc", 1),
     ("crc32c", 1),
     ("lzfse", 1),
-    ("lzh", 2),
+    ("lzh", 3),
     ("lzo1x", 1),
     ("lzvn", 1),
     ("lzw", 1),
@@ -1222,8 +1223,9 @@ fn size_arg(size: &Bound<'_, PyAny>) -> PyResult<Option<u64>> {
 // ── LZH ─────────────────────────────────────────────────────────────────────────────
 
 /// One LHA or ARJ member: LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-`
-/// and `-lz5-`, ARJ's methods 1 to 3 (`"arj"`) or 4 (`"arj4"`), with the interface of
-/// `lzma.LZMADecompressor` plus `flush()`.
+/// and `-lz5-`, ARJ's methods 1 to 3 (`"arj"`) or 4 (`"arj4"`), or Zoo's LZW
+/// (`"zoo_lzw"`), with the interface of `lzma.LZMADecompressor` plus `flush()` and
+/// `ends_clean`.
 #[pyclass(module = "archivey_speedups.lzh", name = "Decompressor")]
 struct LzhDecompressor {
     inner: lzh::LzhDecoder,
@@ -1305,6 +1307,13 @@ impl LzhDecompressor {
     #[getter]
     fn needs_input(&self) -> bool {
         self.failed.is_none() && self.inner.needs_input()
+    }
+
+    /// At `eof`, whether the data ended with the member: its last command did not go
+    /// past the size, and only zero bits are left of the input given.
+    #[getter]
+    fn ends_clean(&self) -> bool {
+        self.inner.ends_clean()
     }
 }
 

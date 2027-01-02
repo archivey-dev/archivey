@@ -879,3 +879,14 @@ def test_a_job_dropped_from_a_gate_s_needs_goes_to_the_maintainer() -> None:
     assert prep.maintainer_decisions([grown]) == []
     single = _diff(wf, added=["    needs: [scope, lint]"], removed=["    needs: scope"])
     assert prep.maintainer_decisions([single]) == []
+
+
+def test_a_diff_with_bytes_that_are_not_utf8_still_parses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(prep, "ROOT", tmp_path)
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "short.dat").write_bytes(b"\x1f\x9d\x90 no NUL byte\n")
+    _git(tmp_path, "add", "-A")
+    files = prep.parse_diff(prep.git("diff", "-U0", "--cached"))
+    assert [f.path for f in files] == ["short.dat"]

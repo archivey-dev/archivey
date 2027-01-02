@@ -310,6 +310,15 @@ def test_members_ctime_is_st_ctime_except_on_windows(simple_dir: Path) -> None:
                 assert abs(member.ctime.timestamp() - st.st_ctime) < 1e-3
 
 
+def test_members_have_an_owner_except_on_windows(simple_dir: Path) -> None:
+    """Python gives 0 for every file there, which is not an owner."""
+    with open_archive(simple_dir) as reader:
+        for member in reader:
+            st = os.stat(simple_dir / member.name)
+            expected = (None, None) if os.name == "nt" else (st.st_uid, st.st_gid)
+            assert (member.uid, member.gid) == expected
+
+
 def test_members_accessed_is_st_atime(tmp_path: Path) -> None:
     # Not a directory: a listing reads those, which may move their access time.
     path = tmp_path / "a.txt"

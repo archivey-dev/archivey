@@ -198,7 +198,7 @@ in the window can still fail the listing; the code comment says so.
 | `created` | `st_birthtime` where `os.stat` has it (macOS, BSD, Windows), else `None`. Never `st_ctime` |
 | `ctime` | `st_ctime`, except on Windows, where `st_ctime` was the creation time before Python 3.12 |
 | `mode` | `S_IMODE(st_mode)`: permission bits only, the type is in `type` |
-| `uid`, `gid`, `uname`, `gname` | `st_uid`, `st_gid`; names from `pwd` / `grp`, cached per reader, `None` when the lookup fails or the module is missing (Windows) |
+| `uid`, `gid`, `uname`, `gname` | `st_uid`, `st_gid`; names from `pwd` / `grp`, cached per reader, `None` when the lookup fails. All `None` on Windows, where Python gives 0 for every file |
 | `extra` | `is_junction` for a junction; `is_reparse_point` for every symlink on Windows, where a symlink is always a reparse point |
 
 A timestamp outside `datetime`'s range, which a network or FUSE filesystem can report,
