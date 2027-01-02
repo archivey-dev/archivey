@@ -969,7 +969,9 @@ def test_an_error_of_the_callers_source_is_handed_over_as_itself() -> None:
             buffer[: len(data)] = data
             return len(data)
 
-    raw = _tar_bytes({"a.txt": b"1" * 50_000, "b.txt": b"2" * 50_000})
+    # Too large to be read whole at ``open()``, which reads a small member again after
+    # a failure: a source that fails once then costs the caller nothing.
+    raw = _tar_bytes({"a.txt": b"1" * 100_000, "b.txt": b"2" * 100_000})
     error = CorruptionError("the caller's object")
 
     source = RaisesOnce(raw)
@@ -983,7 +985,7 @@ def test_an_error_of_the_callers_source_is_handed_over_as_itself() -> None:
         source.error = error
         found = fs.cat(["a.txt", "b.txt"], on_error="return")
         assert found["a.txt"] is error
-        assert found["b.txt"] == b"2" * 50_000
+        assert found["b.txt"] == b"2" * 100_000
 
         source.error = error
         first, second = fs.cat_ranges(["a.txt", "b.txt"], 0, 9)

@@ -2176,7 +2176,8 @@ class ArchiveStreamImpl(ArchiveStream):
             return self._seek_allowed()
         if not self._seekable_hint:
             return False
-        if self._inner is not None:
+        # A closed inner may refuse to say (the ``BytesIO`` of a small file does).
+        if self._inner is not None and not self._inner_closed():
             return is_seekable(self._inner)
         return True
 

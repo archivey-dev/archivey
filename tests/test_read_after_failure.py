@@ -1912,8 +1912,53 @@ def test_an_interrupted_whole_read_of_a_small_member_is_done_again(
                 wrong.append(f"{where[0]}: {out!r}, then {rest!r}")
             right += 1
     assert not wrong, wrong
-    # ``readline`` makes it the ordinary stream, which refuses more often.
-    assert right > (0 if "line" in take else rounds / 2), (right, rounds)
+    assert right > rounds / 2, (right, rounds)
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("take", ["read", "readline", "readinto", "seek"])
+def test_an_interrupted_call_on_a_kept_file_leaves_one_position(take: str) -> None:
+    """A small file that ``open()`` serves from memory: whatever line the interrupt
+    lands on, the next read gives the bytes at ``tell()``. No byte came out of the
+    call, and a seek was done or not."""
+    data = b"one\ntwo\nthree\nfour\n"
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("m", data)
+    calls: dict[str, Callable[[Any], object]] = {
+        "read": lambda stream: stream.read(5),
+        "readline": lambda stream: stream.readline(),
+        "readinto": lambda stream: _fill(stream, 5),
+        "seek": lambda stream: stream.seek(10),
+    }
+    rounds = refused = 0
+    for line in range(1, 100_000):
+        with open_archive(
+            io.BytesIO(packed.getvalue()), seekable_members=True, config=_NO_ACCELERATOR
+        ) as reader:
+            reader.members()
+            stream = reader.open("m")
+            assert type(stream) is SmallMemberStream
+            assert stream.read(2) == data[:2]
+            with (
+                _interrupt_anywhere(line) as (ran, where),
+                contextlib.suppress(_Interrupt),
+            ):
+                calls[take](stream)
+            if ran[0] < line:
+                break
+            rounds += 1
+            try:
+                at = stream.tell()
+                rest = stream.read()
+            except ArchiveyUsageError:
+                # The interrupt landed as the call claimed the stream.
+                refused += 1
+                continue
+            assert at == 2 or (take == "seek" and at == 10), where[0]
+            assert rest == data[at:], where[0]
+    assert rounds > 10
+    assert refused <= 2, (refused, rounds)
 
 
 @_in_its_own_thread
@@ -1921,8 +1966,8 @@ def test_an_interrupted_whole_read_that_turned_ordinary_gives_no_other_bytes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Another thread's call can turn the stream ordinary while the one step reads the
-    member. The bytes are then out, and nothing can read them again: after an interrupt
-    the next read refuses, unless it can still open the member."""
+    member. After an interrupt the ordinary stream reads the kept bytes again, or opens
+    the member, or refuses."""
     small = BaseArchiveReader._whole_small_member
 
     def turned_meanwhile(self: Any, *args: Any, **kwargs: Any) -> bytes | None:
@@ -1935,12 +1980,13 @@ def test_an_interrupted_whole_read_that_turned_ordinary_gives_no_other_bytes(
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("m", data)
-    # No ratio check, which would stop a read of the placeholder in its own way.
+    # No ratio check, which would stop a read of other bytes in its own way.
     config = ArchiveyConfig(
         use_rapidgzip="off", decoder_limits=DecoderLimits(max_ratio=None)
     )
     refused = 0
-    for line in range(1, 100_000, _ANYWHERE_STEP):
+    # Every line on PyPy too: the walk is short, and few of its lines refuse.
+    for line in range(1, 100_000):
         with open_archive(io.BytesIO(packed.getvalue()), config=config) as reader:
             _, stream = next(walk := reader.stream_members())
             assert stream is not None

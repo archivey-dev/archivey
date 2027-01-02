@@ -16,7 +16,7 @@ import pytest
 
 from archivey import open_archive
 from archivey.exceptions import ArchiveyError
-from archivey.internal.backends.rar import reader as rr
+from archivey.internal.backends.rar import passes as rar_passes, reader as rr
 from archivey.internal.backends.rar.reader import RarReader
 from tests.conftest import requires, requires_unrar_cli
 
@@ -162,7 +162,7 @@ def test_a_batch_gives_what_reading_each_member_alone_gives(
     """
     data = change((_RUNS / f"{version}.rar").read_bytes())
     batched = _outcomes(BytesIO(data), password, prefix=prefix)
-    monkeypatch.setattr(RarReader, "_nonsolid_pass_batches", lambda self: [])
+    monkeypatch.setattr(rar_passes, "plan_batches", lambda reader: [])
     alone = _outcomes(BytesIO(data), password, prefix=prefix)
     # The members each password's runs serve. The damage in ``c.txt`` ends the first
     # run, so ``d.txt`` and ``e.txt`` are read alone after it.
@@ -204,7 +204,7 @@ def test_a_provider_is_asked_no_more_than_for_each_member_alone(
     for given in (answers, {}, dict.fromkeys(_NAMES, "wrong")):
         batched = asked(given)
         with monkeypatch.context() as alone:
-            alone.setattr(RarReader, "_nonsolid_pass_batches", lambda self: [])
+            alone.setattr(rar_passes, "plan_batches", lambda reader: [])
             single = asked(given)
         assert batched[1] == single[1]
         assert len(batched[0]) <= len(single[0])

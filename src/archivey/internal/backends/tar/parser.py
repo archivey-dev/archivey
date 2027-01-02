@@ -1617,7 +1617,7 @@ class TarWalker:
         # parsed, to make room for its headers (_Charger, MakeRoom).
         self.make_room: MakeRoom | None = None
         # The PAX global records in force where the last chain read starts: what a
-        # salvage re-walk compares (TarReader._rewalk).
+        # salvage re-walk compares (TarSalvage._rewalk).
         self.chain_records = self.globals
         # The stream as a window (Window, or FileWindow on a plain file), once a
         # look ahead on a forward-only walk or any salvage search needs one.
@@ -1887,7 +1887,7 @@ class TarWalker:
         and the walk goes back to the found header within them. With a header found, the
         walk's next :meth:`next_entry` parses it as it parses any header.
         ``end`` bounds where a header may start: the second salvage pass searches one
-        range the first pass stepped over (``TarReader._second_pass``).
+        range the first pass stepped over (``TarSalvage._second_pass``).
 
         A ``start`` at or past the end (``end``, or the archive's known end) searches
         nothing: the walk can end there, past a member whose size the archive cuts
@@ -2050,7 +2050,7 @@ class TarWalker:
 
     def reread_at(self, offset: int) -> bool:
         """Put the walk at ``offset``, where a chain the walk parsed before starts,
-        to parse it again with other PAX global records (``TarReader._rewalk``).
+        to parse it again with other PAX global records (``TarSalvage._rewalk``).
         Only when that does not go back before what the window keeps, so a codec
         stream decodes nothing again, and a plain file reads as one does; ``False``,
         with the walk where it was, otherwise."""
@@ -2163,7 +2163,7 @@ class TarWalker:
         later segment of a compressed stream whose decoded start is not known, or the
         codec may hand out a wrong count of bytes. The phase of such a segment is that
         of the chain the walk is on, which a search does not take over
-        (``TarReader._forget_phase``)."""
+        (``TarSalvage._forget_phase``)."""
         return not self._counts_exactly or self._start_unknown(start)
 
     def _start_unknown(self, start: int) -> bool:
