@@ -70,10 +70,10 @@ SpeedupName = Literal[
 - ``"crc16_arc"``: :class:`Crc16`, CRC-16/ARC (LHA).
 - ``"crc32c"``: :class:`Crc32c`, CRC-32C (Snappy's ``.sz`` chunks).
 - ``"lzfse"``, ``"lzvn"``: :class:`BlockDecompress`, Apple's LZFSE and raw LZVN (DMG).
-- ``"lzh"``: :class:`LzhFactory`, every compressed LHA and ARJ method archivey reads
-  (LHA's ``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``, ``-lk7-``, ``-lzs-``, ``-lz5-``;
-  ARJ's methods 1 to 4); stored members (``-lh0-``, ``-lz4-``, ``-pm0-``, ARJ method 0)
-  need no decoder.
+- ``"lzh"``: :class:`LzhFactory`, every compressed LHA, ARJ and Zoo method archivey
+  reads (LHA's ``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``, ``-lk7-``, ``-lzs-``,
+  ``-lz5-``; ARJ's methods 1 to 4; Zoo's LZW, and its LZH, which is ``-lh5-``); stored
+  members (``-lh0-``, ``-lz4-``, ``-pm0-``, ARJ method 0) need no decoder.
 - ``"lzo1x"``: :class:`BlockDecompress`, one LZO1X block (lzop, SquashFS).
 - ``"lzw"``: :class:`LzwFactory`, Unix ``compress`` (``.Z``).
 - ``"lzx"``: :class:`LzxFactory`, Microsoft LZX (CAB).
@@ -165,7 +165,7 @@ class BrotliFactory(Protocol):
 
 
 class LzhDecompressor(Protocol):
-    """One LHA or ARJ member, with the interface of ``lzma.LZMADecompressor`` plus
+    """One LHA, ARJ or Zoo member, with the interface of ``lzma.LZMADecompressor`` plus
     ``flush()``, which marks the end of the input and returns the rest of the output.
 
     Before ``flush()``, a call decodes only as far as the input given surely goes: a
@@ -173,9 +173,15 @@ class LzhDecompressor(Protocol):
     (9 bytes for the static-Huffman methods, 42 for ``-lh1-``), and a static-Huffman
     block header with 2 KiB. After it, the stream reads as zero bytes past its end, and
     a decode that used them raises ``TruncatedError``. Decoding stops at the member's
-    size, and input after it is ignored. ``max_length`` bounds what each call returns,
-    ``flush()`` included, and how far it decodes. A decode error raises from the call
-    that finds it and from every later call.
+    size, and input after it is ignored (:attr:`ends_clean` tells whether there was
+    any). ``max_length`` bounds what each call returns, ``flush()`` included, and how
+    far it decodes. A decode error raises from the call that finds it and from every
+    later call.
+
+    ``"zoo_lzw"`` differs, because its data has an end code. Decoding stops there, and
+    output past the member's size raises ``CorruptionError``. A code starts only with
+    all its bits at hand, and data that ends before the end code raises
+    ``TruncatedError``. An error raises once the output decoded before it is returned.
     """
 
     def decompress(
@@ -200,12 +206,21 @@ class LzhDecompressor(Protocol):
     @property
     def needs_input(self) -> bool: ...
 
+    @property
+    def ends_clean(self) -> bool:
+        """At :attr:`eof`, whether the data ended with the member: nothing decoded past
+        its size, and only zero bits are left of the input given. A format that allows
+        nothing else after a member checks this, and then the input it has not given.
+        ``False`` before :attr:`eof`."""
+        ...
+
 
 class LzhFactory(Protocol):
-    """``Decompressor(method, size)``: ``method`` is the LHA method name
-    (``"-lh1-"``, ``"-lh4-"`` to ``"-lh7-"``, ``"-lhx-"``, ``"-lk7-"``, ``"-lzs-"``,
-    ``"-lz5-"``), ``"arj"`` for ARJ's methods 1 to 3 or ``"arj4"`` for its method 4,
-    and ``size`` the member's decoded size. Another name raises ``ValueError``."""
+    """``Decompressor(method, size)``: ``method`` is the LHA method name (``"-lh1-"``,
+    ``"-lh4-"`` to ``"-lh7-"``, ``"-lhx-"``, ``"-lk7-"``, ``"-lzs-"``, ``"-lz5-"``),
+    ``"arj"`` for ARJ's methods 1 to 3, ``"arj4"`` for its method 4 or ``"zoo_lzw"`` for
+    Zoo's LZW, and ``size`` the member's decoded size. Another name raises
+    ``ValueError``."""
 
     def __call__(self, method: str, size: int, /) -> LzhDecompressor: ...
 

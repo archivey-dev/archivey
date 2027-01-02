@@ -986,7 +986,6 @@ class ExtractionCoordinator:
         # Set by a dry run, from its scratch tree; see ExtractionReport.
         self.dry_run_top_level: tuple[tuple[str, bool], ...] | None = None
         self.dry_run_links: tuple[tuple[str, str], ...] | None = None
-        self.dry_run_entries: tuple[tuple[str, bool], ...] | None = None
 
     # --- entry point ---------------------------------------------------------------
 
@@ -1077,7 +1076,6 @@ class ExtractionCoordinator:
                 )
             )
             self.dry_run_top_level = record.top_level
-            self.dry_run_entries = record.entries
             self.dry_run_links = record.links
             return [dry.rebase_result(result) for result in results]
 

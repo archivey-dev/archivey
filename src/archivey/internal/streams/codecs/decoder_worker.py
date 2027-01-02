@@ -263,6 +263,7 @@ class _Codecs:
         "nine_bit_widens",
         "clear_offsets",
         "output_size",
+        "ends_clean",
         "total_in",
         "total_out",
     )
