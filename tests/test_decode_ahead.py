@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import warnings
+import weakref
 import zipfile
 import zlib
 from collections import deque
@@ -24,14 +25,14 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 
 import pytest
 
 from archivey import ArchiveMember, ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode, DecoderLimits, ProcessIsolation
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionError
-from archivey.internal import cpus as cpus_module
+from archivey.internal import base_reader, cpus as cpus_module
 from archivey.internal.backends.sevenzip import reader as sevenzip_reader
 from archivey.internal.backends.zip import reader as zip_reader
 from archivey.internal.caller_stop import CallerStop
@@ -51,8 +52,14 @@ from archivey.internal.streams.decode_ahead import (
 )
 from tests import sevenzip_salvage_util
 from tests.conftest import requires
+from tests.memory_util import wait_for_finalizer
 from tests.sevenzip_salvage_util import _DICT, write_7z
-from tests.test_read_after_failure import _in_its_own_thread, _Interrupt, _interrupt_in
+from tests.test_read_after_failure import (
+    _in_its_own_thread,
+    _Interrupt,
+    _interrupt_in,
+    _landed_on,
+)
 from tests.test_windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
     _sevenzip_with_members,
@@ -173,6 +180,283 @@ def _pass(
                 error = f"{type(exc).__name__}: {exc}"
             result.append((member.name, got, error))
     return result
+
+
+@pytest.mark.parametrize("after", ["enter", "exit"])
+@pytest.mark.parametrize("build", [_zip, _folders_7z])
+def test_an_interrupt_beside_the_lock_leaves_no_thread_waiting(
+    monkeypatch: pytest.MonkeyPatch, build: Callable[[], bytes], after: str
+) -> None:
+    """A signal can stop ``Condition`` with its lock taken: before ``with`` knows of it,
+    or before the release. The pass's own thread takes the lock again without a wait,
+    so only the threads show it: they never end (``_no_thread_left``)."""
+    reader_thread = threading.current_thread()
+    data = build()
+    uses = 0
+    stop_at = 0
+
+    class Interrupted(threading.Condition):
+        def _use(self) -> None:
+            nonlocal uses
+            if threading.current_thread() is reader_thread:
+                uses += 1
+                if uses == stop_at:
+                    raise KeyboardInterrupt
+
+        def __enter__(self) -> bool:
+            taken = super().__enter__()
+            if after == "enter":
+                self._use()
+            return taken
+
+        def __exit__(self, *args: object) -> None:
+            if after == "exit":
+                self._use()
+            super().__exit__(*args)
+
+    make = DecodeAhead.__init__
+
+    def init(self: DecodeAhead, *args: Any, **kwargs: Any) -> None:
+        make(self, *args, **kwargs)
+        self._ready = Interrupted()
+
+    close = DecodeAhead.close
+
+    def closed(self: DecodeAhead) -> None:
+        nonlocal stop_at
+        if stop_at == -1:
+            stop_at = uses + 1
+        close(self)
+
+    monkeypatch.setattr(DecodeAhead, "__init__", init)
+    monkeypatch.setattr(DecodeAhead, "close", closed)
+    interrupted = 0
+    # -1 is the first use in the close.
+    for stop_at in [1, 2, 3, 5, 8, 13, 21, 34, 55, -1]:
+        uses = 0
+        try:
+            with open_archive(io.BytesIO(data), config=_THREADED) as reader:
+                for member, stream in reader.stream_members():
+                    if stream is None:
+                        continue
+                    got = b""
+                    while len(got) < _SIZES[int(member.name[1:])]:
+                        try:
+                            got += stream.read(300_000)
+                        except KeyboardInterrupt:
+                            interrupted += 1
+                        except ArchiveyUsageError:  # Its bytes cannot be read again.
+                            break
+                    assert _FILES[member.name].startswith(got), stop_at
+        except KeyboardInterrupt:
+            interrupted += 1  # Between two members, or in the close.
+        _wait_until(lambda: not _threads())
+    assert interrupted > 5
+    assert uses >= stop_at > 0  # The one in the close came.
+
+
+@pytest.mark.parametrize("build", [_zip, _folders_7z])
+def test_an_interrupted_pass_leaves_the_next_ones_threads_alone(
+    build: Callable[[], bytes],
+) -> None:
+    """The cleanup of a pass whose stream kept its call claim runs once that stream is
+    collected, which can be during the next pass."""
+    with open_archive(io.BytesIO(build()), config=_THREADED) as reader:
+        for _ in range(2):  # The second pass is interrupted the same way.
+            members = reader.stream_members()
+            _, stream = next(members)
+            assert stream is not None
+            assert stream.read(1000)
+            assert cast("Any", stream)._call_lock.acquire(False)
+            cast("Any", members).close()
+            _wait_until(lambda: not _threads())
+            following = reader.stream_members()
+            _, next_stream = next(following)
+            own = cast("Any", reader)._ahead
+            assert own is not None
+            closed = weakref.ref(stream)
+            del stream, members
+            gc.collect()
+            wait_for_finalizer(lambda closed=closed: closed() is None)
+            assert closed() is None
+            assert cast("Any", reader)._ahead is own
+            del next_stream
+            cast("Any", following).close()
+            assert cast("Any", reader)._ahead is None
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("build", [_zip, _folders_7z])
+def test_an_open_after_an_interrupted_close_of_a_pass_starts_at_the_first_byte(
+    build: Callable[[], bytes],
+) -> None:
+    """The caller keeps the exception, whose traceback keeps the pass's own iterator
+    alive. So nothing has cleaned up what the pass decoded ahead."""
+    data = build()
+    opens = 0
+    for line in itertools.count(1):
+        with open_archive(io.BytesIO(data), config=_THREADED) as reader:
+            members = cast("Any", reader.stream_members())
+            member, stream = next(members)
+            assert stream is not None
+            assert stream.read(1000)
+            own, kept = cast("Any", reader)._ahead, None
+            with _interrupt_in(base_reader, line) as ran:
+                try:
+                    members.close()
+                except _Interrupt as e:
+                    kept = e
+            if ran[0] < line:
+                break
+            # Refused when the interrupt came before the pass gave its token back.
+            with (
+                contextlib.suppress(ArchiveyUsageError),
+                reader.open(member.name) as opened,
+            ):
+                assert opened.read(1000) == _FILES[member.name][:1000], line
+                opens += 1
+            del kept
+            own.stop()
+    assert opens > 10
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("module", ["base", "format", "threads"])
+@pytest.mark.parametrize("build", [_zip, _folders_7z])
+def test_an_interrupt_on_any_line_as_a_pass_closes_leaves_no_thread(
+    build: Callable[[], bytes], module: str
+) -> None:
+    """One interrupt, anywhere in the close of a pass whose threads run. They are gone
+    once the next pass begins, or once the reader is closed."""
+    data = build()
+    backend = zip_reader if build is _zip else sevenzip_reader
+    where = {"base": base_reader, "format": backend, "threads": decode_ahead}[module]
+    for line in itertools.count(1):
+        with open_archive(io.BytesIO(data), config=_THREADED) as reader:
+            members = cast("Any", reader.stream_members())
+            _, stream = next(members)
+            assert stream is not None
+            assert stream.read(1000)
+            assert _threads()
+            own, landed = cast("Any", reader)._ahead, ""
+            with _interrupt_in(where, line) as ran:
+                try:
+                    members.close()
+                except _Interrupt as e:
+                    landed = _landed_on(e, where)
+            if ran[0] < line:
+                break
+            if landed == "try:":  # Nothing runs there that could raise.
+                own.stop()
+            elif line % 2:
+                # Starts no thread: nothing is read. An interrupt as the pass gives its
+                # token back leaves the next one refused.
+                following = reader.stream_members()
+                with contextlib.suppress(ArchiveyUsageError):
+                    next(following)
+                _wait_until(lambda: not _threads())
+        _wait_until(lambda: not _threads())
+    assert line > 3
+
+
+@pytest.mark.parametrize("build", [_zip, _solid_7z, _folders_7z])
+def test_a_call_claim_that_an_interrupt_kept_leaves_no_thread(
+    build: Callable[[], bytes],
+) -> None:
+    """An interrupt can end a read without giving back the stream's call claim, so the
+    pass's cleanup waits for a call that is over. The threads end all the same, and the
+    reader can then be collected."""
+    reader = open_archive(io.BytesIO(build()), config=_THREADED)
+    members = reader.stream_members()
+    _, stream = next(members)
+    assert stream is not None
+    assert stream.read(1000)
+    assert _threads()
+    assert cast("Any", stream)._call_lock.acquire(False)
+    cast("Any", members).close()
+    reader.close()
+    _wait_until(lambda: not _threads())
+    ref = weakref.ref(reader)
+    del reader, members, stream
+
+    def collected() -> bool:
+        # PyPy lets go of one object with a finalizer at each collection, and the reader
+        # is at the end of a chain of them.
+        gc.collect()
+        return ref() is None
+
+    wait_for_finalizer(collected)
+    assert ref() is None
+
+
+@pytest.mark.parametrize("at", ["taken", "held"])
+@pytest.mark.parametrize("build", [_zip, _folders_7z])
+def test_a_second_interrupt_as_the_threads_are_stopped_ends_them_too(
+    monkeypatch: pytest.MonkeyPatch, build: Callable[[], bytes], at: str
+) -> None:
+    reader_thread = threading.current_thread()
+    armed = False
+
+    class Interrupted(threading.Condition):
+        def _use(self, where: str) -> None:
+            nonlocal armed
+            here = threading.current_thread() is reader_thread
+            if here and armed and where == at:
+                armed = False
+                raise KeyboardInterrupt
+
+        def __enter__(self) -> bool:
+            taken = super().__enter__()
+            self._use("taken")
+            return taken
+
+        def __exit__(self, *args: object) -> None:
+            self._use("held")
+            super().__exit__(*args)
+
+    make, stop = DecodeAhead.__init__, DecodeAhead.stop
+
+    def init(self: DecodeAhead, *args: Any, **kwargs: Any) -> None:
+        make(self, *args, **kwargs)
+        self._ready = Interrupted()
+
+    def stopped(self: DecodeAhead) -> None:
+        nonlocal armed
+        armed = True
+        stop(self)
+
+    monkeypatch.setattr(DecodeAhead, "__init__", init)
+    monkeypatch.setattr(DecodeAhead, "stop", stopped)
+    with open_archive(io.BytesIO(build()), config=_THREADED) as reader:
+        members = reader.stream_members()
+        _, stream = next(members)
+        assert stream is not None
+        assert stream.read(1000)
+        assert cast("Any", stream)._call_lock.acquire(False)
+        with pytest.raises(KeyboardInterrupt):
+            cast("Any", members).close()
+        _wait_until(lambda: not _threads())
+        assert not _threads()
+
+
+def test_an_open_after_an_interrupted_pass_reads_by_itself() -> None:
+    """The pass's cleanup waits for its stream, and until then no ``open()`` may take a
+    member from what the pass decoded ahead: only the pass's thread may."""
+    with open_archive(io.BytesIO(_zip()), config=_THREADED) as reader:
+        members = reader.stream_members()
+        _, stream = next(members)
+        assert stream is not None
+        assert stream.read(1000)
+        own = cast("Any", reader)._ahead
+        assert cast("Any", stream)._call_lock.acquire(False)
+        cast("Any", members).close()
+        reached: list[object] = []
+        own._reach = lambda key: reached.append(key)
+        for name, data in _FILES.items():
+            assert reader.read(name) == data
+            with reader.open(name) as opened:
+                assert opened.read() == data
+        assert not reached
 
 
 @pytest.mark.parametrize("streaming", [False, True])
