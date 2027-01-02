@@ -86,7 +86,7 @@ design weight.
 | --- | --- | --- |
 | `base_reader.py` | `ReadBackend` (the per-format factory and its declarations) and `BaseArchiveReader`, which implements the whole public reader on top of four methods a backend supplies. [Page 4](04-readers-and-members.md) | ~7,200 lines |
 | `extraction.py` | `ExtractionCoordinator`: drives a pass and writes members to disk safely, handling links, collisions, partial failures and staging. [Page 8](08-security.md) | ~6,400 |
-| `format_adapter.py` | Turns a format written against `archivey.formats` into a `BaseArchiveReader`. [Page 5](05-formats-and-plugins.md) | ~5,500 |
+| `format_adapter.py` | Turns a format written against `archivey.formats` into a `BaseArchiveReader`. [Page 5](05-formats-and-plugins.md) | ~4,900 |
 | `detection.py` | `detect_format()`: magic bytes, the self-extractor scan, far and trailer magic, probes, the extension. [Topic page](../topics/detection.md) | ~2,800 |
 
 Grouped by job, the rest:
@@ -100,9 +100,10 @@ Grouped by job, the rest:
   whether its optional package is installed), `format_table.py` (each format as data, so
   its reader is imported only when a file needs it), `discovery.py`, `manifest.py` and
   `providers.py` (finding installed plugin packages, [topic
-  page](../topics/plugin-packages.md)), `format_args.py`, `enum_args.py`,
-  `arg_checks.py` (turning loose public arguments into the right types), `config.py`,
-  `config_copy.py`, `excluded_libraries.py`.
+  page](../topics/plugin-packages.md)), `plugin_registration.py` (makes the backend
+  class of a format written against `archivey.formats`), `format_args.py`,
+  `enum_args.py`, `arg_checks.py` (turning loose public arguments into the right types),
+  `config.py`, `config_copy.py`, `excluded_libraries.py`.
 - **The reader's bookkeeping:** `reader_state.py` (which calls may run now, and who closes
   the archive), `member_pass.py`, `walk_handoff.py`, `selection.py` (member selectors),
   `listing_limits.py`, `resource_usage.py`.

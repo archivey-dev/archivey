@@ -42,7 +42,7 @@ from archivey.formats import (
     register_codec,
     register_format,
 )
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.streams.codecs.decoder_child import POOL
 from archivey.types import (
     ArchiveFormat,

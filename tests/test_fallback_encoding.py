@@ -707,7 +707,7 @@ def test_a_plugin_sees_the_named_fallback_encoding_and_no_name_for_a_guess(
         SequentialReader,
         register_format,
     )
-    from archivey.internal.format_adapter import registration_scope
+    from archivey.internal.plugin_registration import registration_scope
 
     seen: list[str | None] = []
 
@@ -748,7 +748,7 @@ def test_an_inner_archive_s_names_use_the_fallback_encoding() -> None:
         SequentialReader,
         register_format,
     )
-    from archivey.internal.format_adapter import registration_scope
+    from archivey.internal.plugin_registration import registration_scope
 
     name = "привет"
     inner = io.BytesIO()

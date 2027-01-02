@@ -40,8 +40,8 @@ from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.formats import CodecCall, register_format
 from archivey.internal import native_codec
 from archivey.internal.codec_adapter import _native_target
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.kernels import CallSpeedups
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import POOL

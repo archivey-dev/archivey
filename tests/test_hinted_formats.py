@@ -45,8 +45,8 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal import autoload, discovery, format_table
-from archivey.internal.format_adapter import register_hint, registration_scope
 from archivey.internal.format_table import HandlerEntry
+from archivey.internal.plugin_registration import register_hint, registration_scope
 from archivey.internal.registry import get_registry
 from archivey.types import FormatSupport, TrailerSignature
 from tests.moved_formats import OUR_PROVIDERS

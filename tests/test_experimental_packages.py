@@ -42,7 +42,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import ProviderStatus, list_providers, load_provider
 from archivey.internal import autoload, discovery
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.registry import get_registry
 from archivey.types import ContainerFormat, FormatSupport, StreamFormat
 from tests.plugin_packages import ACE_MAGIC, ACE_MANIFEST, ace_package, install

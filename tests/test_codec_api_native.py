@@ -33,7 +33,7 @@ from archivey.formats import (
     register_codec,
 )
 from archivey.internal import native_codec
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.types import ArchiveFormat, ContainerFormat, StreamFormat
 from tests.memory_util import wait_for_finalizer

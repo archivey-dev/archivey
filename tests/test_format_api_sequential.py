@@ -68,9 +68,9 @@ from archivey.internal.diagnostic_contexts import (
     MemberTimestampContext,
     SymlinkTargetContext,
 )
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.measurement import enable_measurement
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.types import ContainerFormat, ExtractionStatus
 from tests.streams_util import (

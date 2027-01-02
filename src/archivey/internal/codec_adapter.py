@@ -44,15 +44,6 @@ from archivey.internal.excluded_libraries import (
     is_excluded_module,
 )
 from archivey.internal.filters import is_extractable_file_name
-from archivey.internal.format_adapter import (
-    check_requires,
-    load_probe,
-    prefix_probe,
-    source_errors_out,
-    source_read,
-    takes_keyword,
-    unreached_signatures,
-)
 from archivey.internal.format_args import (
     add_plugin_spellings,
     pair_takes_spelling,
@@ -62,6 +53,15 @@ from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.native_codec import NativeTarget, module_installed
 from archivey.internal.overrides import override
 from archivey.internal.plugin_errors import codec_plugin_error, name_plugin_error
+from archivey.internal.plugin_registration import (
+    check_requires,
+    load_probe,
+    prefix_probe,
+    source_errors_out,
+    source_read,
+    takes_keyword,
+    unreached_signatures,
+)
 from archivey.internal.providers import CORE_PROVIDER, check_new_provider
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
@@ -147,7 +147,8 @@ class PluginCodec(StreamCodec):
     _handler: CodecHandler
     plugin_block_states = True
 
-    # Per registration, as ``format_adapter.prefix_probe``'s flag: nothing outlives it.
+    # Per registration, as ``plugin_registration.prefix_probe``'s flag: nothing
+    # outlives it.
     _detection_error_logged = False
 
     @property
@@ -1187,8 +1188,8 @@ def handler_content_probe(
 ) -> Callable[..., DetectionConfidence]:
     """A handler's ``probe`` as :meth:`StreamCodec.content_probe`.
 
-    A format plugin's probe wrapper (``format_adapter.prefix_probe``) does the work:
-    one that raises or answers no verdict is no match, logged. A probe without a
+    A format plugin's probe wrapper (``plugin_registration.prefix_probe``) does the
+    work: one that raises or answers no verdict is no match, logged. A probe without a
     ``context`` parameter gets the peeked prefix only; one with it gets a
     :class:`~archivey.formats.ProbeContext` too (:func:`probe_context`), whose decodes
     use none of the packages in ``excluded``.
@@ -1750,7 +1751,7 @@ def _check_loaded_codec(
     entry: HandlerCodecEntry, package: str, handler: object
 ) -> None:
     """Refuse an installed package's handler that is not what its manifest says, as
-    ``format_adapter._check_loaded`` does for a format's."""
+    ``plugin_registration._check_loaded`` does for a format's."""
     from archivey.formats import CodecHandler
 
     if not (isinstance(handler, type) and issubclass(handler, CodecHandler)):
@@ -1822,9 +1823,9 @@ def register_codec_hint(
     magic: tuple[tuple[int, bytes], ...] = (),
 ) -> None:
     """Keep the place of a codec that a package of its own decodes
-    (``format_table.CodecEntry.package``), as ``format_adapter.register_hint`` does for
-    a format: a file compressed with it is recognised, and a member whose method it is
-    lists, on every install."""
+    (``format_table.CodecEntry.package``), as ``plugin_registration.register_hint`` does
+    for a format: a file compressed with it is recognised, and a member whose method it
+    is lists, on every install."""
     from archivey.internal.format_table import CORE_CODECS
     from archivey.internal.streams.codecs.codec_hints import CODEC_HINTS
 
@@ -1856,8 +1857,8 @@ def register_alternative_codec(
     package: PluginPackage,
 ) -> str | None:
     """Keep a codec of the installed package ``provider`` for a compressed file type
-    that another codec decodes, as ``format_adapter.register_alternative`` does for a
-    format. ``None``, with nothing kept, for any other codec and for a method."""
+    that another codec decodes, as ``plugin_registration.register_alternative`` does for
+    a format. ``None``, with nothing kept, for any other codec and for a method."""
     stream = entry.name
     if not isinstance(stream, StreamFormat) or single_file_codec(stream) is None:
         return None
@@ -1909,7 +1910,7 @@ def register_found_codec(
     package: PluginPackage,
 ) -> list[str]:
     """Register a codec or method of the installed package ``provider``; return what was
-    left out of it (``format_adapter.register_found`` for a ``CodecHandler``)."""
+    left out of it (``plugin_registration.register_found`` for a ``CodecHandler``)."""
     name = entry.name
     if isinstance(name, StreamFormat):
         who = f"the codec {name.value!r} of {provider}"

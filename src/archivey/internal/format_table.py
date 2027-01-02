@@ -55,8 +55,8 @@ class HandlerEntry:
     """A format whose reader is written against ``archivey.formats``.
 
     ``handler`` is ``"module:Class"``, or the class itself in the entry a program's
-    ``register_format()`` makes (``format_adapter.entry_of``), whose ``probe`` is then
-    the function too. The entry repeats, as data, what the handler
+    ``register_format()`` makes (``plugin_registration.entry_of``), whose ``probe`` is
+    then the function too. The entry repeats, as data, what the handler
     declares as class attributes (design.md §1): ``format``, ``extensions``,
     ``magic`` as ``(offset, bytes)`` pairs, ``probe`` as the dotted path of the
     handler's content probe, ``supports_password``, ``requires`` and
@@ -410,10 +410,11 @@ Core keeps the format's name, its signatures, its extensions and the packages it
 with, so the file is recognised on every install. Where the package is missing,
 turned off or cannot be used, the open says so, and the file is never read as another
 format. The names, signatures and extensions are the package's: no other distribution
-gets them (``format_adapter.register_hint``). A program that registers a format of its
-own gets the name of none, and one with a hinted signature is accepted but asked last,
-as with a signature of a core format. ``FormatPolicy(replace=)`` takes the ones that are
-``replaceable``. Each line needs a test that holds the package's manifest to it."""
+gets them (``plugin_registration.register_hint``). A program that registers a format of
+its own gets the name of none, and one with a hinted signature is accepted but asked
+last, as with a signature of a core format. ``FormatPolicy(replace=)`` takes the ones
+that are ``replaceable``. Each line needs a test that holds the package's manifest to
+it."""
 
 
 @dataclass(frozen=True)
@@ -691,7 +692,7 @@ def register_core_backends(registry: BackendRegistry) -> None:
     )
     from archivey.internal.base_reader import ReadBackend
     from archivey.internal.codec_adapter import register_codec_hint
-    from archivey.internal.format_adapter import register_hint
+    from archivey.internal.plugin_registration import register_hint
 
     for entry in CORE_FORMATS:
         backend = load(entry.backend)

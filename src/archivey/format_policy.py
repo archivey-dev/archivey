@@ -213,7 +213,7 @@ def _check_named_plugins(
     if listed:
         # Imported here: the plugin adapter imports the config, which builds a default
         # policy as it loads.
-        from archivey.internal.format_adapter import registered_needs
+        from archivey.internal.plugin_registration import registered_needs
 
         named.extend(
             (f"only= lists {_entry_name(container)}, read by", handler, requires)
@@ -273,7 +273,7 @@ def _coerce_replacements(values: object) -> _Replacements:
     if values:
         # Imported here, and only when there is something to check: the plugin adapter
         # imports the config, which builds a default policy as it loads.
-        from archivey.internal.format_adapter import check_replacement
+        from archivey.internal.plugin_registration import check_replacement
 
         for half, plugin in values.items():
             # Typed names only, as in ``only=`` and ``exclude=``.
@@ -677,7 +677,7 @@ class FormatPolicy:
             from archivey.internal.registry import get_registry
 
             return get_registry().alternative(fmt, plugin)
-        from archivey.internal.format_adapter import replacement_backend
+        from archivey.internal.plugin_registration import replacement_backend
 
         return replacement_backend(plugin) if plugin.format == fmt else None
 

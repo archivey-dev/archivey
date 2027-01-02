@@ -37,8 +37,8 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal import kernels
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.kernels._select import MIN_REVISIONS
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.streams.codecs import deps
 from archivey.speedups import SpeedupName
 from archivey.types import OptionalLibrary

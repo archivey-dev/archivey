@@ -33,8 +33,8 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal.callback_scope import is_own_refusal
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.nesting import NestAccount, NestDraws
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.types import ArchiveMember, CompressionAlgorithm, MemberType
 from tests.conftest import requires

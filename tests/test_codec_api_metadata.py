@@ -26,7 +26,7 @@ from archivey import (
 )
 from archivey.exceptions import PluginError
 from archivey.formats import CodecCall, StoredMetadata, register_codec
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import StreamFormat
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_codec_api import ToyDecompressor, ToyError, ToyHandler, toy_compress

@@ -26,7 +26,7 @@ from archivey.exceptions import DiagnosticRaisedError, PluginError
 from archivey.formats import BlockStart, CodecCall, register_codec
 from archivey.internal.codec_adapter import handler_seek_points
 from archivey.internal.diagnostics_collector import DiagnosticCollector
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.streams import decompressor_stream
 from archivey.internal.streams.decompressor_stream import BlockState, SeekPoint
 from tests.memory_util import traced_peak

@@ -26,7 +26,7 @@ from archivey.formats import (
     ReaderSource,
     register_format,
 )
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from tests.memory_util import wait_for_finalizer
 from tests.test_format_api import _ENTRIES, TOYA, ToyHandler, ToyReader, build_toya
 

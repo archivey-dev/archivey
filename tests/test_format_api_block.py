@@ -22,7 +22,7 @@ from archivey import (
 from archivey.config import DecoderLimits
 from archivey.exceptions import PluginError
 from archivey.formats import MemberData, register_format
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,

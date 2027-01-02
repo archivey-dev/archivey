@@ -31,8 +31,8 @@ from archivey import (
 )
 from archivey.formats import register_codec, register_format
 from archivey.internal import autoload, discovery
-from archivey.internal.format_adapter import register_hint, registration_scope
 from archivey.internal.format_table import HandlerEntry
+from archivey.internal.plugin_registration import register_hint, registration_scope
 from archivey.internal.registry import get_registry
 from archivey.types import FormatSupport
 from tests.plugin_packages import ACE_MAGIC, ACE_MANIFEST, ace_package, install

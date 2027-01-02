@@ -61,10 +61,10 @@ from archivey.internal.format_adapter import (
     MAX_NESTED_DEPTH,
     _NestedData,
     _outer_copy,
-    registration_scope,
 )
 from archivey.internal.listing_limits import ListingLimitTracker
 from archivey.internal.nesting import NestAccount, NestDraws
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import CompressionAlgorithm, SourceProgress
 from tests.streams_util import (
     NonSeekableBytesIO,

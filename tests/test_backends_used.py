@@ -27,7 +27,7 @@ from archivey.formats import register_codec, register_format
 from archivey.internal.backends.rar import unrar as rar_unrar
 from archivey.internal.config import StreamConfig
 from archivey.internal.external import unar
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.resource_usage import ResourceUsageRecorder, handler_name
 from archivey.internal.streams.codecs import Codec, open_codec_stream
 from archivey.types import BackendUse

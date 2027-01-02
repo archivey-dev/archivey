@@ -58,9 +58,9 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal.detection import probe_config
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.format_table import replaceable_containers
 from archivey.internal.open_names import core_names
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import OptionalLibrary
 from tests import moved_formats
 from tests.conftest import requires

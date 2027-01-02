@@ -16,8 +16,8 @@ import pytest
 
 from archivey import ArchiveyConfig, ArchiveyUsageError, ContainerFormat, FormatPolicy
 from archivey.config import AcceleratorMode
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.open_names import core_names
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import OptionalLibrary
 from tests.test_format_api import _plugin_with
 from tests.test_format_policy import StdlibZipPlugin

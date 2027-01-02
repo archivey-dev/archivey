@@ -54,7 +54,7 @@ from archivey.formats import (
 from archivey.internal import autoload, discovery
 from archivey.internal.codec_adapter import PackagedCodec, register_codec_hint
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.registry import get_registry
 from archivey.internal.streams.codecs import decoder_worker, registry as codec_registry
 from archivey.internal.streams.codecs.base import Codec

@@ -1021,7 +1021,7 @@ def _decode_inner_head(
         raise_recarried(exc)  # defensive: no known input reaches it with a stop
         # A plugin decoder that raises what its translate_exception does not map is no
         # inner container, as a plugin probe that raises is no match
-        # (``format_adapter.prefix_probe``): one plugin must not change how input
+        # (``plugin_registration.prefix_probe``): one plugin must not change how input
         # fails to be detected. A built-in codec's unknown error is archivey's bug
         # and propagates. A read of the stream still raises it.
         from archivey.internal.codec_adapter import PluginCodec

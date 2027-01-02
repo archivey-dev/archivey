@@ -23,7 +23,7 @@ from archivey import open_archive
 from archivey.diagnostics import DiagnosticSummary
 from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import register_format
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.reader import ArchiveStream
 from archivey.types import Verification

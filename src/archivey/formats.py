@@ -3022,7 +3022,7 @@ def register_format(
     # Imported here: the registry imports the backends, and they import this module's
     # neighbours, so a module-level import would be circular for a caller that imports
     # archivey.formats first.
-    from archivey.internal.format_adapter import register_plugin
+    from archivey.internal.plugin_registration import register_plugin
     from archivey.internal.registry import registration_lock
 
     with registration_lock():

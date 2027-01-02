@@ -57,8 +57,8 @@ from archivey.formats import (
     SequentialReader,
     register_format,
 )
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.password import is_unverified_data_error
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import ContainerFormat, HashAlgorithm, Verification
 
 CONFIRMED = PasswordConfirmVerdict.CONFIRMED

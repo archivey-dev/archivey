@@ -39,8 +39,8 @@ the ``ArchiveFormat`` pairs that contain it, because the caller who reached ther
 an understandable mistake and one message should end it.
 
 The module also holds the tables that registration extends. A plugin format or codec
-(``format_adapter.register_plugin``, ``codec_adapter.register_plugin_codec``) adds its
-spellings with :func:`add_plugin_spellings`, after checking them with
+(``plugin_registration.register_plugin``, ``codec_adapter.register_plugin_codec``) adds
+its spellings with :func:`add_plugin_spellings`, after checking them with
 :func:`plugin_spelling_clash`.
 """
 

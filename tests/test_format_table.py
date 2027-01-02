@@ -58,7 +58,7 @@ def test_a_named_check_is_importable() -> None:
 
 
 def test_a_lazy_check_names_the_function_it_stands_for() -> None:
-    from archivey.internal.format_adapter import _lazy
+    from archivey.internal.plugin_registration import _lazy
 
     path = "archivey.internal.hint_checks:binary_cpio"
     wrapper = _lazy(path)

@@ -23,7 +23,7 @@ from archivey.formats import (
     Magic,
     register_codec,
 )
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from archivey.types import StreamFormat, Verification
 
 _FRAME = b"FRM"

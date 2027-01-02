@@ -134,7 +134,7 @@ def test_a_plugin_codec_never_goes_ahead_of_a_built_in_signature_it_extends() ->
     """A plugin cannot refine a built-in format on its own word: a plugin codec whose
     magic starts with ZIP's stays after ZIP's in the list detection tries."""
     from archivey.formats import Magic, register_codec
-    from archivey.internal.format_adapter import registration_scope
+    from archivey.internal.plugin_registration import registration_scope
     from archivey.internal.registry import get_registry
     from tests.test_codec_api import ToyHandler
 

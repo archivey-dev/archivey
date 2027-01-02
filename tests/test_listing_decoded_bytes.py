@@ -251,7 +251,7 @@ class _Unseekable(io.RawIOBase):
 
 def test_a_decompress_layer_counts() -> None:
     """A format adapter ``decompress()`` layer counts what listing decodes."""
-    from archivey.internal.format_adapter import registration_scope
+    from archivey.internal.plugin_registration import registration_scope
     from tests.test_format_api_sequential import (
         _RpmishReader,
         _variant,

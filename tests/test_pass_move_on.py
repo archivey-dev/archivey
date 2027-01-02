@@ -22,7 +22,7 @@ import pytest
 from archivey import open_archive
 from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import register_format
-from archivey.internal.format_adapter import registration_scope
+from archivey.internal.plugin_registration import registration_scope
 from tests.test_format_api import _ENTRIES, ToyHandler, build_toya
 
 TIMEOUT = 10.0

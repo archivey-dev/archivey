@@ -41,8 +41,8 @@ from archivey.core import list_supported_formats
 from archivey.detection import DetectionConfidence
 from archivey.formats import ReaderContext, ReaderSource
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
-from archivey.internal.format_adapter import registration_scope
 from archivey.internal.open_names import core_names
+from archivey.internal.plugin_registration import registration_scope
 from archivey.internal.streams.codecs import deps, stream_codec_for_format
 from archivey.types import FormatSupport, OptionalLibrary
 from tests import moved_formats
