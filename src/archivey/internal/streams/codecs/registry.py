@@ -471,8 +471,8 @@ def _decoder_config(
     changes: dict[str, Any] = {}
     if collector is not None and config.collector is not collector:
         changes["collector"] = collector
-    # ``ZipReader._member_config`` fills ``source_seekable`` and clears ``seekable`` by
-    # these two rules before it gets here, so a ZIP member's config is copied once:
+    # ``ZipReaderBase._member_config`` fills ``source_seekable`` and clears ``seekable``
+    # by these two rules before it gets here, so a ZIP member's config is copied once:
     # a change to either rule belongs there too. ``restart_points`` needs no rule here:
     # only a random-access reader's outer codec stream sets it, and random access
     # refuses a source that cannot seek before any codec opens.
