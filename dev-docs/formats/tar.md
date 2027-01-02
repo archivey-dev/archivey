@@ -1285,7 +1285,8 @@ python -c "import archivey; archivey.open_archive('sparse.tar').extract_all('out
   [ADR 0015](../decisions/0015-zero-filled-files-are-valid-empty-tars.md)
 - Code: `internal/backends/tar/parser.py` (header parser and walker) ·
   `internal/backends/tar/reader.py` (members, member streams, the end-of-archive checks)
-  · `internal/backends/tar/salvage.py` (salvage's walk past damage) · `internal/streams/streamtools/sparse.py` (`SparseStream`) · `internal/detection.py`
+  · `internal/backends/tar/salvage.py` (salvage's walk past damage)
+  · `internal/streams/streamtools/sparse.py` (`SparseStream`) · `internal/detection.py`
   (`_probe_inner_container`) · `internal/streams/codecs/` (the decompressors the walker
   reads) · `internal/extraction.py` (hardlinks) · `internal/bomb_tracker.py` (the
   ratio guard) · `internal/naming.py`

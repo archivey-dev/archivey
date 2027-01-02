@@ -1909,7 +1909,7 @@ def test_forward_only_data_stream() -> None:
 
 def test_numeric_field_split_matches_the_field_table() -> None:
     # parse_header_block cuts the numeric fields with one struct unpack; it must cut
-    # the same bytes as the _FIELDS table the error message reads.
+    # the same bytes as the NUMBER_FIELDS table the error message reads.
     from archivey.internal.backends.tar import fields as tar_fields
 
     block = bytes(i % 251 for i in range(BLOCKSIZE))
