@@ -13,6 +13,20 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Breaking changes
+
+Names that 0.8 deprecated:
+
+| Gone | Use |
+|---|---|
+| `open_archive(pipe=True)` | `open_pipe()` |
+| `open_archive(pipe=False)` | `open_archive()` |
+| the 40 context classes in `archivey.diagnostics`, such as `ScanRaceContext` | the fields of `diagnostic.context`, without the class |
+| the same in a plugin: the 14 classes it may create, and `raw_name_to_base64` | the same names in `archivey.formats` |
+| `archivey.diagnostics.format_path_name` | `None if path is None else str(path)` |
+| `archivey.diagnostics.validate_code_context` | nothing |
+| `archivey.types.EXTRA_RAR_EXTRACT_VERSION` | `RarExtra.EXTRACT_VERSION` |
+
 ### Security
 
 - `archivey[bzip3]` needs `bzip3` 0.1.11 or later. With 0.1.10, a crafted `.bz3` file
@@ -48,13 +62,24 @@ line. How to write the entry: see
 
 ### Changed
 
+- A compressed file whose method archivey doesn't support, such as a zstd file that
+  needs a dictionary, opens and can be listed. The `UnsupportedFeatureError` comes when
+  you read it, as for a member of a ZIP. Before, `open_archive()` raised it.
 - In a `.tar.gz`, `.tar.zst` or `.tar.lz4` made of several parts with a checksum each
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
   damage stay confirmed.
+- **Breaking:** `archivey extract` without `-d` no longer merges an archive's single top
+  folder into a folder of the same name. A folder or file at the top whose name is
+  taken, `data` from `extract -` included, gets a free name, such as `proj (1)/`,
+  whatever `--overwrite` says. Pass `-d .` to merge.
 - `archivey extract --salvage` warns about each file that may have wrong contents, such
   as those past the damage in a `.tar.gz`, where nothing else shows it
   ([Reading a damaged archive](docs/cli.md#reading-a-damaged-archive)).
+- `archivey convert --salvage` writes every file of a damaged archive that can be read
+  whole into a new archive, and names the ones it leaves out. Before, most damage
+  stopped it ([Making a new archive from a damaged
+  one](docs/cli.md#making-a-new-archive-from-a-damaged-one)).
 
 ### Performance
 
@@ -69,14 +94,28 @@ line. How to write the entry: see
   index is read once instead of twice.
 - Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
   a ZIP went from 0.22 s to 0.16 s on one machine.
+- Zoo archives decode in Rust with archivey-speedups 0.3.0 or later: reading a 1.5 MB
+  LZW file went from 0.39 s to 0.014 s on one machine, and a 0.6 MB LZH file from
+  0.064 s to 0.005 s. LHA and ARJ need that version too: with an older one they decode
+  in Python.
 
 ### Plugins
 
 - Two installed packages can read the same format. A package whose manifest says
   `experimental = true` never becomes the default over another one, and a call chooses
   it with `FormatPolicy(replace={ContainerFormat("dwarfs"): "package-name"})` or
-  `--reader dwarfs=package-name`. A package can also read archivey's own archive formats
-  this way. The plugin interface version is 1.3.
+  `--reader dwarfs=package-name`. A package can also read archivey's own formats this
+  way. For a compressed file type, the key is a `StreamFormat`:
+  `replace={StreamFormat.GZIP: "package-name"}`. The plugin interface version is 1.3.
+- `CodecHandler.member_name()` lets a compression format name the file inside, for
+  formats that don't add an extension: `SETUP.EX_` holds `SETUP.EXE`.
+- `ReaderContext.set_filetime()` sets a time from a Windows FILETIME, and `TimeField`
+  includes `"ctime"`.
+- `register_format()` and `register_codec()` raise `ArchiveyUsageError` for a signature
+  that another format has. Before, the format registered first was the one found,
+  without a word. Installed packages were refused already.
+- `archivey.testing.FormatSample(cut_noticed=False)` is for a format that can't tell
+  that a file was cut.
 
 ## [0.8.1] - 2027-01-01
 

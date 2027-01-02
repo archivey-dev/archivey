@@ -43,6 +43,7 @@ from archivey.internal.excluded_libraries import (
     bars_provider,
     is_excluded_module,
 )
+from archivey.internal.filters import is_extractable_file_name
 from archivey.internal.format_adapter import (
     check_requires,
     load_probe,
@@ -90,8 +91,12 @@ from archivey.internal.streams.codecs.framed_decoder import (
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
 from archivey.internal.streams.codecs.registry import (
+    add_alternative_codec,
     add_stream_codec,
+    alternative_codecs,
     replace_stream_codec,
+    single_file_codec,
+    stream_codec_for_format,
     stream_codecs,
 )
 from archivey.internal.streams.codecs.skippable_frames import (
@@ -256,6 +261,37 @@ class PluginCodec(StreamCodec):
     @override
     def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:
         apply_stored_metadata(self.handler, ctx, member)
+
+    @override
+    def member_name(self, ctx: MetadataContext, source_name: str | None) -> str | None:
+        return handler_member_name(self.handler, ctx, source_name)
+
+    def _replaced_handler(self) -> CodecHandler | None:
+        """The handler when a call chose another codec for the file, or ``None`` when it
+        does not load. A caller may have chosen the other codec because this one is
+        broken, so neither that nor a bug in its hooks refuses the file. Loading reads
+        no source, so no error of the source is lost here."""
+        try:
+            return self.handler
+        except Exception:  # noqa: BLE001 - whatever the package's code raises
+            return None
+
+    @override
+    def extract_replaced_metadata(
+        self, ctx: MetadataContext, member: ArchiveMember
+    ) -> None:
+        handler = self._replaced_handler()
+        if handler is not None:
+            apply_stored_metadata(handler, ctx, member, replaced=True)
+
+    @override
+    def replaced_member_name(
+        self, ctx: MetadataContext, source_name: str | None
+    ) -> str | None:
+        handler = self._replaced_handler()
+        if handler is None:
+            return None
+        return handler_member_name(handler, ctx, source_name, replaced=True)
 
     @override
     def stream_index(
@@ -553,15 +589,67 @@ def _index_block_problem(block: object, last: tuple[int, int] | None) -> str | N
     return None
 
 
+def handler_member_name(
+    handler: CodecHandler,
+    ctx: MetadataContext,
+    source_name: str | None,
+    *,
+    replaced: bool = False,
+) -> str | None:
+    """The name ``handler.member_name`` gives the member of a file called
+    ``source_name``, or ``None`` for archivey's own rule.
+
+    The hook may take part of the name from the file's header, which a crafted file
+    sets. So a name that an extraction could refuse, and an error that means a damaged
+    header (as in :func:`apply_stored_metadata`), give ``None`` and not an error.
+    With ``replaced`` (another codec decodes the file) so does a bug in the hook."""
+    from archivey.formats import CodecHandler
+
+    if type(handler).member_name is CodecHandler.member_name:
+        return None
+    # Read outside the ``try``, as in ``apply_stored_metadata``.
+    head = ctx.peek_header(handler.metadata_head) if handler.metadata_head > 0 else b""
+    try:
+        name = handler.member_name(source_name, head)
+    except PluginError as exc:
+        if replaced:
+            return None
+        _name_codec_error(exc, handler)
+        raise
+    except Exception as exc:
+        if (
+            replaced
+            or isinstance(exc, ArchiveyError)
+            or handler.translate_exception(exc)
+        ):
+            return None
+        raise
+    if name is None:
+        return None
+    if not isinstance(name, str):
+        if replaced:
+            return None
+        error = codec_plugin_error(
+            f"member_name() must return a str or None, not {type(name).__name__}"
+        )
+        _name_codec_error(error, handler)
+        raise error
+    return name if is_extractable_file_name(name) else None
+
+
 def apply_stored_metadata(
-    handler: CodecHandler, ctx: MetadataContext, member: ArchiveMember
+    handler: CodecHandler,
+    ctx: MetadataContext,
+    member: ArchiveMember,
+    *,
+    replaced: bool = False,
 ) -> None:
     """Put what ``handler.stored_metadata`` reads from the file's first bytes on
     ``member``. A damaged header adds nothing: an ``ArchiveyError`` from the hook, or
     an error the handler's ``translate_exception`` maps, which the read then raises
     for; or a stored name its encoding cannot decode, which drops the whole record.
     Any other error from the hook is a bug in it and propagates, as from a
-    decoder."""
+    decoder; with ``replaced`` (another codec decodes the file) it adds nothing."""
     if handler.metadata_head <= 0:
         return
     # Read outside the ``try``: an error reading the source is the source's, not a
@@ -570,15 +658,23 @@ def apply_stored_metadata(
     try:
         record = handler.stored_metadata(head)
     except PluginError as exc:
+        if replaced:
+            return
         _name_codec_error(exc, handler)
         raise
     except Exception as exc:
-        if isinstance(exc, ArchiveyError) or handler.translate_exception(exc):
+        if (
+            replaced
+            or isinstance(exc, ArchiveyError)
+            or handler.translate_exception(exc)
+        ):
             return
         raise
     if record is None:
         return
     if not isinstance(record, StoredMetadata):
+        if replaced:
+            return
         error = codec_plugin_error(
             "stored_metadata() must return a StoredMetadata or None, not "
             + type(record).__name__
@@ -785,7 +881,18 @@ def _name_codec_error(error: PluginError, handler: CodecHandler) -> None:
     """Name ``handler`` on ``error``. A method's handler has no stream format to look
     its package up by: the codec that loaded it knows the package."""
     stream: StreamFormat | None = getattr(handler, "stream_format", None)
-    if stream is not None:
+    chosen = next(
+        (
+            package
+            for (_, package), c in alternative_codecs().items()
+            if isinstance(c, PackagedCodec) and c._loaded is handler
+        ),
+        None,
+    )
+    provider: str | None
+    if chosen is not None:
+        provider = chosen
+    elif stream is not None:
         provider = get_registry().provider_of(stream)
     else:
         provider = next(
@@ -1173,6 +1280,9 @@ def _check_handler(handler: type[CodecHandler]) -> StreamFormat:
             f"{name}: extension {taken!r} is already claimed by {owner.display_name}"
         )
     _check_declaration(handler)
+    get_registry().check_new_signatures(
+        name, tuple((m.offset, m.data) for m in handler.magic)
+    )
     return stream
 
 
@@ -1738,6 +1848,59 @@ def register_codec_hint(
         _add_spellings(registry, stream)
 
 
+def register_alternative_codec(
+    registry: BackendRegistry,
+    entry: HandlerCodecEntry,
+    *,
+    provider: str,
+    package: PluginPackage,
+) -> str | None:
+    """Keep a codec of the installed package ``provider`` for a compressed file type
+    that another codec decodes, as ``format_adapter.register_alternative`` does for a
+    format. ``None``, with nothing kept, for any other codec and for a method."""
+    stream = entry.name
+    if not isinstance(stream, StreamFormat) or single_file_codec(stream) is None:
+        return None
+    owner = registry.provider_of(stream)
+    if owner == provider:
+        return None
+    add_alternative_codec(
+        provider, _alternative_codec(stream, provider, entry=entry, files=package)
+    )
+    owner = owner or "another plugin"
+    return (
+        f"the codec {stream.value!r} of {provider} is not the default, because {owner} "
+        f"has that format: FormatPolicy(replace={{{stream!r}: {provider!r}}}) reads "
+        "with it"
+    )
+
+
+def missing_alternative_codec(stream: StreamFormat, provider: str) -> StreamCodec:
+    """The stand-in for a package that ``FormatPolicy.replace`` names and that has no
+    codec for ``stream`` here. It reads as not installed, and says why."""
+    return _alternative_codec(stream, provider)
+
+
+def _alternative_codec(
+    stream: StreamFormat,
+    provider: str,
+    *,
+    entry: HandlerCodecEntry | None = None,
+    files: PluginPackage | None = None,
+) -> PackagedCodec:
+    # The file is found by what the registered codec declares.
+    default = stream_codec_for_format(stream)
+    return packaged_codec(
+        stream,
+        provider,
+        codec=default.codec,
+        entry=entry,
+        files=files,
+        extensions=default.extension_aliases,
+        magic=tuple((sig.offset, sig.magic) for sig in default.magic),
+    )
+
+
 def register_found_codec(
     registry: BackendRegistry,
     entry: HandlerCodecEntry,
@@ -1766,14 +1929,7 @@ def register_found_codec(
         raise ArchiveyUsageError(
             f"{who}: extension {taken!r} is already claimed by {owner.display_name}"
         )
-    signatures = {(s.offset, s.magic): s.format for s in registry.magic_entries()}
-    for offset, data in entry.magic:
-        owner = signatures.get((offset, data))
-        if owner is not None:
-            raise ArchiveyUsageError(
-                f"{who}: its signature 0x{data.hex()} at offset {offset} is "
-                f"{owner.display_name}'s"
-            )
+    registry.check_new_signatures(who, entry.magic)
     left_out = {
         ext: next(iter(taken.values()))
         for ext in entry.extensions

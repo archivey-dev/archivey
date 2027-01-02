@@ -24,7 +24,7 @@ The ZIP page alone already exceeds 27,000 words.
 
 Consider [member finality](brief.md#3-separate-listing-completeness-current-entries-and-verified-bytes).
 On 10 October 2026 davi defined the flag in the
-[ZIP design, section D](../../openspec/changes/archive/2026-10-30-native-zip-reader/design.md)
+[ZIP design, section D][native-zip-reader/design.md]
 as saying the member's state “will not change again”. See also
 [DR-8](../../dev-docs/design-rules.md). Closing the reader prevented further
 updates. Commit 71e8f09f and [tests/test_late_member_fields.py](../../tests/test_late_member_fields.py) (then `test_member_state_final.py`)
@@ -82,3 +82,5 @@ Retire validation and archive jobs only after the last live dependency and
 active change are accounted for. Preserve archived designs, decision records,
 fixtures and historical links. Check contributor scripts, CI and agent skills
 before removing the CLI dependency.
+
+[native-zip-reader/design.md]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive/2026-10-30-native-zip-reader/design.md

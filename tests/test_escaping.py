@@ -647,15 +647,13 @@ _CLI_PRINT_ALLOWED = {
     "common.py: stats.remote_requests": "int counter",
     "common.py: stats.remote_bytes_fetched": "int counter",
     "common.py: stats.remote_size": "int size",
+    "create_cmd.py: plan.summary(chosen.members)": "fixed words around int counts",
     "extract_cmd.py: ', '.join(parts)": "counts, built two lines above",
     "extract_cmd.py: len(left_out)": "a count",
     "extract_report.py: '; '.join(parts)": (
         "_usage_line: int counts, and the declaring text through escape_member_name"
     ),
     "extract_report.py: result.kept_mode": "int mode, printed as octal",
-    "hoist.py: stat.S_IMODE(os.stat(dest).st_mode)": (
-        "int mode of the operator's directory, printed as octal"
-    ),
     "extract_report.py: dest_label": (
         "the hoist's label, built with escape_path in maybe_hoist_single_root"
     ),

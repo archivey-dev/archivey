@@ -12,10 +12,10 @@ each change of width.
 from __future__ import annotations
 
 import typing
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING
 
-from archivey.exceptions import ArchiveyUsageError, CorruptionError, TruncatedError
-from archivey.formats import ReadStream
+from archivey.exceptions import CorruptionError, TruncatedError
+from archivey_legacy_formats.lzh_decoder import LhaPushDecoder
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -30,39 +30,26 @@ _FIRST_ENTRY = 258
 _MIN_BITS = 9
 _MAX_BITS = 13
 _MAX_CODES = 1 << _MAX_BITS
-_READ = 1 << 16
-_DECODE = 1 << 16
-# How many input bytes join the bit buffer at once: a longer integer makes each shift
-# slower, and a shorter one makes more of them.
-_REFILL = 32
 
 
-class _Damage(Exception):
-    """The LZW data itself is damaged: apart from the errors of the stream it is read
-    from, which are raised as they are."""
+class ZooLzwDecoder(LhaPushDecoder):
+    """Decodes one member of ``size`` bytes, with the push interface of
+    :class:`LhaPushDecoder`, and is the Python twin of
+    ``archivey_speedups.lzh.Decompressor("zoo_lzw", size)``. It differs from the LHA
+    and ARJ decoders in four ways:
 
-    def __init__(self, error: type[CorruptionError], message: str) -> None:
-        super().__init__(message)
-        self.error = error
-        self.message = message
+    - the end code ends the stream, not ``size``: data that decodes to more than
+      ``size`` bytes is damaged, and what ends before them ends there;
+    - a code starts only with all its bits at hand, before and after :meth:`flush`, so
+      no zero bytes are read past the input;
+    - input bits are read least significant first, and ``_bits`` holds the unread bits
+      alone;
+    - damage raises once the output decoded before it is handed over.
+    """
 
-
-class ZooLzwStream(ReadStream):
-    """The decoded bytes of one member of ``size`` bytes, whose stored bytes are
-    ``view``. A member that decodes to more than ``size`` is damaged, and so is one
-    with anything but zero bits after its end code."""
-
-    # close() reads it, even after a failed __init__.
-    _view: BinaryIO | None = None
-
-    def __init__(self, view: BinaryIO, size: int) -> None:
-        self._view = view
-        self._left = size
-        self._input = b""
-        self._input_at = 0
-        self._bits = 0
-        self._bit_count = 0
-        self._ended = False
+    def __init__(self, size: int) -> None:
+        super().__init__("Zoo LZW", size)
+        self._finished = False  # the end code was read
         self._width = _MIN_BITS
         self._next = _FIRST_ENTRY
         self._previous = -1  # the code before, or -1 after a clear
@@ -70,159 +57,133 @@ class ZooLzwStream(ReadStream):
         # An entry is its prefix's code and one byte.
         self._prefix = [0] * _MAX_CODES
         self._suffix = bytearray(_MAX_CODES)
-        self._out = b""
-        self._out_at = 0
-        # The damage met after what is left in ``_out``, as its type and text: an
-        # exception that was raised would keep the frames it passed.
+        # The damage met after output that is not handed over yet, as its type and
+        # text: an exception that was raised would keep the frames it passed.
         self._damage: tuple[type[CorruptionError], str] | None = None
-        # An interrupt or a MemoryError left the table part-way through a code.
-        self._broken = False
 
-    def _refill(self) -> None:
-        """Add some input to the bit buffer."""
-        if self._input_at >= len(self._input):
-            assert self._view is not None
-            self._input = self._view.read(_READ)
-            self._input_at = 0
-            if not self._input:
-                raise _Damage(
-                    TruncatedError, "the Zoo LZW data ends before its end code"
-                )
-        data = self._input[self._input_at : self._input_at + _REFILL]
-        self._input_at += len(data)
-        self._bits |= int.from_bytes(data, "little") << self._bit_count
-        self._bit_count += 8 * len(data)
+    @property
+    @override
+    def needs_input(self) -> bool:
+        """Never while damage waits: the next call raises it."""
+        return self._damage is None and super().needs_input
 
-    def _decode(self, want: int) -> bytes:
-        """At least ``want`` bytes, or fewer when the member ends, or before damage,
-        which the next read then raises."""
-        out = bytearray()
-        try:
-            self._decode_into(out, want)
-        except _Damage as damage:
-            self._damage = damage.error, damage.message
-        except BaseException as exc:
-            if isinstance(exc, MemoryError) or not isinstance(exc, Exception):
-                # It can land between two steps of one code, and decoding on would
-                # return wrong bytes.
-                self._broken = True
-            else:
-                # A read of the stored bytes that failed took nothing from the decoder.
-                if out and isinstance(exc, CorruptionError):
-                    # Those are damaged: their stream raises that again on the next
-                    # read, after the bytes before it.
-                    return bytes(out)
-                self._out, self._out_at = bytes(out), 0
-            raise
-        return bytes(out)
+    @override
+    def _done(self) -> bool:
+        return self._finished
 
-    def _decode_into(self, out: bytearray, want: int) -> None:
+    @override
+    def _need(self) -> int:
+        return self._width
+
+    @override
+    def _refill(self, need: int = 24) -> None:
+        """Make ``need`` bits available, or as many as the input given has. The bits
+        read first are the lowest."""
+        while self._nbits < need:
+            if self._pos >= len(self._buf):
+                if not self._queue:
+                    return
+                self._buf, self._pos = self._queue.popleft(), 0
+                continue
+            # A longer integer makes each shift slower, and a shorter one makes more
+            # refills.
+            run = self._buf[self._pos : self._pos + 32]
+            self._bits |= int.from_bytes(run, "little") << self._nbits
+            self._pos += len(run)
+            self._nbits += 8 * len(run)
+            self._loaded += 8 * len(run)
+
+    @override
+    def _decode(self, want: int) -> None:
+        if self._damage is None:
+            self._damage = self._decode_codes(self._start + want)
+        if self._damage is not None and len(self._out) == self._start:
+            error, message = self._damage
+            raise error(message)
+
+    def _decode_codes(self, stop: int) -> tuple[type[CorruptionError], str] | None:
+        """Decode until the output reaches ``stop``, the end code, or the end of the
+        input given. Returns the damage met, if any."""
+        out = self._out
         prefix, suffix = self._prefix, self._suffix
-        while len(out) < want:
-            width = self._width
-            while self._bit_count < width:
-                self._refill()
-            code = self._bits & ((1 << width) - 1)
-            self._bits >>= width
-            self._bit_count -= width
+        bits, nbits = self._bits, self._nbits
+        width = self._width
+        new = self._next
+        previous, first = self._previous, self._first
+        left = self._left
+        damage: tuple[type[CorruptionError], str] | None = None
+        while len(out) < stop:
+            if nbits < width:
+                self._bits, self._nbits = bits, nbits
+                self._refill(width)
+                bits, nbits = self._bits, self._nbits
+                if nbits < width:
+                    if self._ended:
+                        damage = (
+                            TruncatedError,
+                            "the Zoo LZW data ends before its end code",
+                        )
+                    break
+            code = bits & ((1 << width) - 1)
+            bits >>= width
+            nbits -= width
 
             if code == _END:
-                self._ended = True
+                self._finished = True
                 break
             if code == _CLEAR:
-                self._width = _MIN_BITS
-                self._next = _FIRST_ENTRY
-                self._previous = -1
+                width = _MIN_BITS
+                new = _FIRST_ENTRY
+                previous = -1
                 continue
-            new = self._next
-            if self._previous < 0:
+            if previous < 0:
                 if code > 0xFF:
-                    raise _Damage(
+                    damage = (
                         CorruptionError,
                         f"the Zoo LZW data has code {code} where a byte must be",
                     )
+                    break
                 entry = bytearray((code,))
+                at = code
             else:
-                if code > new or code >= _MAX_CODES:
-                    raise _Damage(
+                if code > new:
+                    damage = (
                         CorruptionError,
-                        f"the Zoo LZW data has code {code}, and the table ends at "
-                        f"{new - 1}",
+                        f"the Zoo LZW data has code {code}, and the table ends at {new - 1}",
                     )
+                    break
                 entry = bytearray()
                 at = code
                 if at == new:
                     # The entry this code is about to make: the one before it, then
                     # that one's first byte.
-                    entry.append(self._first)
-                    at = self._previous
+                    entry.append(first)
+                    at = previous
                 # A prefix is always an older code, so the walk ends.
                 while at > 0xFF:
                     entry.append(suffix[at])
                     at = prefix[at]
                 entry.append(at)
                 entry.reverse()
-                if new < _MAX_CODES:
-                    prefix[new] = self._previous
-                    suffix[new] = at
-                    self._next = new + 1
-                    if new + 1 == 1 << width and width < _MAX_BITS:
-                        self._width = width + 1
-            if len(entry) > self._left:
-                raise _Damage(
+            if len(entry) > left:
+                damage = (
                     CorruptionError,
                     "the Zoo LZW data decodes to more than the member's size",
                 )
-            self._left -= len(entry)
+                break
+            if previous >= 0 and new < _MAX_CODES:
+                prefix[new] = previous
+                suffix[new] = at
+                new += 1
+                if new == 1 << width and width < _MAX_BITS:
+                    width += 1
+            left -= len(entry)
             out += entry
-            self._previous = code
-            self._first = entry[0]
-
-    def _check_rest(self) -> None:
-        """Refuse a set bit after the end code. What it finds stays in the buffer, so
-        a second read past the end raises again."""
-        assert self._view is not None
-        rest = self._input[self._input_at :]
-        while not self._bits and rest.count(0) == len(rest):
-            self._input, self._input_at = self._view.read(_READ), 0
-            rest = self._input
-            if not rest:
-                return
-        raise CorruptionError("the Zoo LZW data goes on after its end code")
-
-    @override
-    def read(self, n: int = -1, /) -> bytes:
-        if self._broken:
-            raise ArchiveyUsageError(
-                "an interrupt or a MemoryError stopped an earlier read part-way: open "
-                "the member again"
-            )
-        try:
-            return self._read(n)
-        except Exception:
-            raise
-        except BaseException:
-            # An interrupt can land after bytes left ``_out`` or the decoder and
-            # before the line that keeps them: reading on would skip them.
-            self._broken = True
-            raise
-
-    def _read(self, n: int) -> bytes:
-        while self._out_at >= len(self._out):
-            if self._damage is not None:
-                error, message = self._damage
-                raise error(message)
-            if self._ended:
-                self._check_rest()
-                return b""
-            self._out = self._decode(min(n, _DECODE))
-            self._out_at = 0
-        data = self._out[self._out_at : self._out_at + n]
-        self._out_at += len(data)
-        return data
-
-    @override
-    def close(self) -> None:
-        if self._view is not None:
-            self._view.close()
-        super().close()
+            previous = code
+            first = at
+        self._bits, self._nbits = bits, nbits
+        self._width = width
+        self._next = new
+        self._previous, self._first = previous, first
+        self._left = left
+        return damage

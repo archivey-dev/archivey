@@ -227,7 +227,8 @@ def test_a_matching_pattern_wins_over_the_dash_d_hint(
     assert main(["x", str(archive), "out"]) == EXIT_OK
     err = capsys.readouterr().err
     assert "did you mean -d" not in err
-    assert (work / "out" / "a.txt").read_bytes() == b"a"
+    assert (work / "out (1)" / "a.txt").read_bytes() == b"a"
+    assert list((work / "out").iterdir()) == []
     assert not (work / "top.txt").exists()
 
 

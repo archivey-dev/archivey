@@ -221,7 +221,7 @@ Everything about that boundary is a consequence:
   Major.minor is parsed from that same text (`UNRAR 6.02` / `UNRAR 7.00` /
   `RAR 7.00`) and cached with the probe — not re-read per member. A `RAR` token
   does not match inside `UNRAR`. Below 6.0, or a RARLAB banner whose version cannot be
-  parsed, is still cached as RARLAB (`is_rarlab=True`) and still refused
+  parsed, is still cached as RARLAB (`identified=True`) and still refused
   (`PackageNotInstalledError` names the floor and the version found). A lookalike
   or too-old `unrar` does not hide a usable `rar`. The `PATH` search
   (`archivey.internal.external.which`) keeps a miss for at most 5 seconds, and only
@@ -257,7 +257,7 @@ walking every header, or reading `QO` and skipping the FILE headers it already h
 every length is a variable-length integer whose byte count the input chooses, so bounds
 have to be on **bytes consumed**, not on the decoded value — the one place that was
 violated was a quadratic pre-read loop in front of the capped decoder
-([`hostile-input.md`](../../review/archive/2026-07-16-rar-reader/hostile-input.md) F2, fixed);
+([`hostile-input.md`][rar-reader/hostile-input.md] F2, fixed);
 a member split across a volume boundary is rejoined from continuation *flags*, which needs
 an identity check or a crafted flag folds an unrelated member into the previous one (F6,
 fixed); and a volume set is *discovered* by naming convention rather than by a recorded
@@ -900,7 +900,7 @@ it looks for `q.part03.rar`. It took the first match in directory listing order 
 read the stray as volume 2. A set renamed to mixed widths (`q.part1`, `q.part02`, `q.part03`)
 still joins, where unrar stops at "Cannot find volume q.part2.rar". A discovered volume that is
 a symlink is refused (`OpenError`), and `ArchiveyConfig.discover_volumes=False` reads only the
-named file, in `resolve_source` and in the reader's own `RarSpool.open_shared` walk;
+named file, in `resolve_source` and in the reader's own `RarVolumeSet.open` walk;
 `unrar`, run on volume 1's path, can still open later volumes by name (threat model
 "Volume discovery trusts the folder"). Headers are then read across the volumes
 in order with split members stitched into one logical member.
@@ -1558,7 +1558,7 @@ rule is a promise. §7 has the measurements behind the counts.
   and exits 0, and the caller asking for one member receives another's bytes; and a member
   named `@atfile` is parsed as a **list-file**, making `unrar` open an attacker-chosen local
   path. Both were confirmed end to end against committed fixtures
-  ([`unrar-boundary.md`](../../review/archive/2026-07-16-rar-reader/unrar-boundary.md) F3).
+  ([`unrar-boundary.md`][rar-reader/unrar-boundary.md] F3).
   A `--` end-of-switches guard fixes the first and **not** the second — `@` expansion still
   happened after `--` — which is why the include mask is the fix: inside `-n`, a leading `-`
   is not a switch, and a value starting with `.` is not a list-file. `./` also anchors the
@@ -2465,7 +2465,7 @@ downloads a checksum-pinned RAR 6.23 into the user cache for the RAR4 variants. 
 archives under `tests/fixtures/corpus/rar/` are committed and manifest-pinned instead
 (ADR 0016), so the corpus RAR column runs everywhere `unrar` exists. The two RAR 1.5 / 2.0
 comment archives are borrowed from `rarfile` and cannot be regenerated. The hostile-argv
-fixtures were built by `make_hostile_fixtures.py` in the review folder and pushed by the
+fixtures were built by `scripts/fixtures/make_hostile_rar_fixtures.py` and pushed by the
 maintainer, since the review container had no writer. Live `rar a` tests skip without
 the writer — three SFX tests, a multi-volume roundtrip, and the QO listing pins that
 need `-qo+` or live AUTO; the gap and what would close it are in
@@ -2499,10 +2499,9 @@ need `-qo+` or live AUTO; the gap and what would close it are in
   (committed corpus fixtures) · ADR [0003](../decisions/0003-member-streams-opt-in.md)
   (member streams opt-in) · ADR [0010](../decisions/0010-no-silent-buffer-nonseekable.md)
   (no silent buffering)
-- Review: [`2026-07-16-rar-reader`](../../review/archive/2026-07-16-rar-reader/SUMMARY.md)
-  — F1–F6 with
-  [`unrar-boundary.md`](../../review/archive/2026-07-16-rar-reader/unrar-boundary.md) and
-  [`hostile-input.md`](../../review/archive/2026-07-16-rar-reader/hostile-input.md)
+- Review: [`2026-07-16-rar-reader`][rar-reader/SUMMARY.md] — F1–F6 with
+  [`unrar-boundary.md`][rar-reader/unrar-boundary.md] and
+  [`hostile-input.md`][rar-reader/hostile-input.md]
 - Investigations:
   [`alternative-rar-decompressors.md`](../investigations/alternative-rar-decompressors.md)
   (the decompressor matrix, macOS install) ·
@@ -2520,3 +2519,7 @@ need `-qo+` or live AUTO; the gap and what would close it are in
 - User-facing: [`docs/formats.md`](../../docs/formats.md#rar) ·
   [`docs/install.md`](../../docs/install.md#getting-rarlab-unrar-or-rar) ·
   [`docs/formats.md`](../../docs/formats.md)
+
+[rar-reader/hostile-input.md]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/review/archive/2026-07-16-rar-reader/hostile-input.md
+[rar-reader/unrar-boundary.md]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/review/archive/2026-07-16-rar-reader/unrar-boundary.md
+[rar-reader/SUMMARY.md]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/review/archive/2026-07-16-rar-reader/SUMMARY.md

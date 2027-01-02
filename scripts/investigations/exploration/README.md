@@ -15,23 +15,6 @@ python3 scripts/investigations/exploration/rar_decompressor_matrix.py
 python3 scripts/investigations/exploration/rar_decompressor_matrix.py --json /tmp/matrix.json
 ```
 
-## Synthetic RAR archives for `unrar`
-
-`rar_synthetic_probe.py` checks that RARLAB `unrar` reads a small RAR built from one
-member's own FILE header and packed bytes (signature, made-up MAIN and ENDARC), for
-RAR4 and RAR5, plain, `-p` and `-hp`, solid chains and split members, and times it
-against today's `-n` masked read of the original. Evidence for
-`openspec/changes/archive/2026-11-27-rar-synthetic-archives/design.md`.
-
-Needs `rar` and `unrar` on PATH and the repo venv (it reuses archivey's KDF helpers).
-RAR4 rows need a `rar` that still writes `-ma4`; `scripts/fixtures/gen_rar_fixtures.py` fetches
-the pinned 6.23 one into the user cache.
-
-```bash
-uv run python scripts/investigations/exploration/rar_synthetic_probe.py
-uv run python scripts/investigations/exploration/rar_synthetic_probe.py --files 5000 --json /tmp/s.json
-```
-
 ## Brotli content probe — field survey
 
 `brotli_probe_field_survey.py` collects the evidence
@@ -53,27 +36,6 @@ python3 scripts/investigations/exploration/brotli_probe_field_survey.py ~/Downlo
 Windows and macOS runs are the valuable ones — the results doc was measured entirely on
 one Linux container.
 
-## Brotli meta-block chains — consecutive uncompressed blocks
-
-`brotli_block_chain_survey.py` supports
-`dev-docs/investigations/brotli-uncompressed-block-runs.md`, which asked whether the
-completeness gate's chain walk could collapse to a single fixed test ("the meta-block after
-the first must be compressed"). It cannot: consecutive uncompressed meta-blocks are the
-normal shape for incompressible input, and the shortest counterexample is a 13-byte stream.
-
-The script rebuilds both halves of that trade — false negatives on valid streams, false
-positives on random blobs — importing the real gate rather than a copy. It needs the
-`Brotli` binding and archivey importable; the two comparison columns only appear on a
-checkout that has the chain walk.
-
-```bash
-python3 scripts/investigations/exploration/brotli_block_chain_survey.py
-python3 scripts/investigations/exploration/brotli_block_chain_survey.py --scan ~/fonts /usr/share
-```
-
-Pointing `--scan` at a machine with a different font or `.br` population is the useful
-variation — the results doc's real-world corpus was 1717 WOFF2 streams from npm.
-
 ## Content-probe residual — census on a real tree
 
 `probe_residual_census.py` measures what the framing, completeness and chain-walk gates
@@ -83,7 +45,7 @@ a later decode failure would carry a `format_unconfirmed` signal. It is the sour
 residual numbers in `dev-docs/investigations/brotli-content-probe-results.md` and the
 `0 of N carry no signal` line in `dev-docs/threat-model.md`.
 
-Like the chain-walk survey, it **imports the real predicate rather than a copy** — the
+It **imports the real predicate rather than a copy** — the
 stamp column comes from `archivey.core._format_provenance(...).probe_only`, not a local
 restatement of the rule. That is the point of the script: the previous confidence-keyed
 rule left 53% of fabrications unsignalled, and this census is what found it. It also
@@ -100,26 +62,6 @@ uv run python scripts/investigations/exploration/probe_residual_census.py ~/Down
 `uv run` matters — the probes and the verification step both need the optional `brotli`
 decoder importable. A tree with real `.br` assets (web caches, font directories) is the
 useful variation; `/usr` has almost no genuine Brotli.
-
-## ZipCrypto disambiguation — exploration notes
-
-Scripts supporting
-`openspec/changes/zip-multipassword-disambiguation` tasks 1.1 and 1.3.
-
-| Script | Purpose |
-|--------|---------|
-| `zipcrypto_codec_rejection.py` | How quickly stdlib DEFLATE / BZIP2 / LZMA reject random and wrong-key ZipCrypto plaintext |
-| `zipcrypto_compressibility_probe.py` | Historical calibration of a STORED compressibility probe (investigated, then **dropped** — see `design.md`) |
-
-```bash
-uv run --no-sync python scripts/investigations/exploration/zipcrypto_codec_rejection.py
-uv run --no-sync python scripts/investigations/exploration/zipcrypto_compressibility_probe.py
-```
-
-Findings are recorded in
-`openspec/changes/zip-multipassword-disambiguation/design.md`
-(section **Investigation findings**). Runtime STORED confirmation uses a shared CRC
-pass only; the compressibility script is kept as a record, not as a live dependency.
 
 ## Capability declaration vs behaviour
 

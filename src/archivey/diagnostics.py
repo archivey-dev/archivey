@@ -19,7 +19,6 @@ Layout of this module:
 2. **Code tables** — the group, context kind and log level of each code, and
    ``_validate_code_context``, which checks a pair on emit.
 3. **Records** — :class:`Diagnostic`, :class:`DiagnosticSummary`, policy, reports.
-4. **Names that left in 0.8.0** — served with a warning until 0.9.0.
 
 The details of a diagnostic are a :class:`DiagnosticContext`. Its classes, one per
 ``kind``, are in ``archivey.internal.diagnostic_contexts``.
@@ -28,15 +27,12 @@ The details of a diagnostic are a :class:`DiagnosticContext`. Its classes, one p
 from __future__ import annotations
 
 import dataclasses
-import warnings
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import Path
 from types import MappingProxyType
 from typing import (
-    TYPE_CHECKING,
     Any,
     ClassVar,
     Literal,
@@ -122,8 +118,7 @@ class DiagnosticContext:
 def _restore_context(kind: str, fields: dict[str, object]) -> DiagnosticContext:
     """Rebuild a pickled or copied context: the class of ``kind`` with ``fields``.
 
-    Every pickle holds this function's module, name and arguments, so they never change,
-    not when 0.9.0 drops the old names either."""
+    Every pickle holds this function's module, name and arguments, so they never change."""
     from archivey.internal.diagnostic_contexts import CLASS_OF_KIND
 
     return CLASS_OF_KIND[kind](**fields)
@@ -1336,13 +1331,6 @@ class ExtractionReport:
     _dry_run_links: tuple[tuple[str, str], ...] | None = field(
         default=None, repr=False, compare=False
     )
-    # Every entry of the same scratch tree, as (path under ``dest`` with ``/``
-    # separators, is a directory and not a symlink), recorded with ``_dry_run_links``
-    # and ``None`` when it is. Private, for the same prediction: the CLI checks the
-    # hoist's merge against them as its hoist checks a real tree.
-    _dry_run_entries: tuple[tuple[str, bool], ...] | None = field(
-        default=None, repr=False, compare=False
-    )
     # How close the reader came to each reader-lifetime limit, taken when the call
     # ended. Private, for the backup-scan script and ``archivey extract --dry-run``:
     # ``extract_all()`` (the function) closes its reader, so the report is where a
@@ -1601,136 +1589,3 @@ __all__ = [
     "OnDiagnostic",
     "VerifyReport",
 ]
-
-
-_IN_FORMATS = (
-    "To read a diagnostic, use diagnostic.context without the class. A format plugin "
-    "imports it from archivey.formats."
-)
-_HIDDEN = "Read the fields of diagnostic.context without the class."
-#: The names that left this module in 0.8.0, and what to use instead of each. They work
-#: for the 0.8 series, with a ``DeprecationWarning`` (DR-12a). 0.9.0 deletes this table,
-#: ``__getattr__``, the ``TYPE_CHECKING`` imports and ``_format_path_name``.
-_LEFT_IN_0_8: dict[str, str] = {
-    "raw_name_to_base64": "A format plugin imports it from archivey.formats.",
-    "format_path_name": "Use str(path).",
-    "validate_code_context": "archivey checks each pair when a diagnostic is reported.",
-    "ArchiveEofContext": _IN_FORMATS,
-    "ArchiveStructureContext": _IN_FORMATS,
-    "DigestContext": _IN_FORMATS,
-    "HeaderAmbiguityContext": _IN_FORMATS,
-    "MemberHeaderDamageContext": _IN_FORMATS,
-    "MemberHeaderRecordContext": _IN_FORMATS,
-    "MemberTimestampContext": _IN_FORMATS,
-    "NameEncodingContext": _IN_FORMATS,
-    "ReaderDisagreementContext": _IN_FORMATS,
-    "SpecialFileDataContext": _IN_FORMATS,
-    "UnexpectedNameDuplicateContext": _IN_FORMATS,
-    "UnknownMemberTypeContext": _IN_FORMATS,
-    "UnlistedDataContext": _IN_FORMATS,
-    "UnreadSessionContext": _IN_FORMATS,
-    "DetectionDecoderLimitContext": _HIDDEN,
-    "DirectoryDataContext": _HIDDEN,
-    "EmptyArchiveContext": _HIDDEN,
-    "EncryptedVerificationContext": _HIDDEN,
-    "FormatConflictContext": _HIDDEN,
-    "LinkDataContext": _HIDDEN,
-    "LocalHeaderContext": _HIDDEN,
-    "MemberNameControlsContext": _HIDDEN,
-    "NameDuplicateContext": _HIDDEN,
-    "NameNormalizationContext": _HIDDEN,
-    "OffsetWrapContext": _HIDDEN,
-    "PathRefusedContext": _HIDDEN,
-    "RegionSkippedContext": _HIDDEN,
-    "SalvageScanContext": _HIDDEN,
-    "SalvageUnavailableContext": _HIDDEN,
-    "ScanRaceContext": _HIDDEN,
-    "SeekIndexContext": _HIDDEN,
-    "SeekTableThinnedContext": _HIDDEN,
-    "SelectorUnmatchedContext": _HIDDEN,
-    "SizeWrapContext": _HIDDEN,
-    "SolidReopenContext": _HIDDEN,
-    "SourceChangeContext": _HIDDEN,
-    "StreamRewindContext": _HIDDEN,
-    "SymlinkTargetContext": _HIDDEN,
-    "UnconfirmedFormatContext": _HIDDEN,
-    "UnusedArgumentContext": _HIDDEN,
-}
-
-if TYPE_CHECKING:
-    # A type checker does not run ``__getattr__``. These keep a typed caller of the old
-    # names type-checking; the deprecation shows only at run time.
-    from archivey.internal.diagnostic_contexts import (  # noqa: F401
-        ArchiveEofContext,
-        ArchiveStructureContext,
-        DetectionDecoderLimitContext,
-        DigestContext,
-        DirectoryDataContext,
-        EmptyArchiveContext,
-        EncryptedVerificationContext,
-        FormatConflictContext,
-        HeaderAmbiguityContext,
-        LinkDataContext,
-        LocalHeaderContext,
-        MemberHeaderDamageContext,
-        MemberHeaderRecordContext,
-        MemberNameControlsContext,
-        MemberTimestampContext,
-        NameDuplicateContext,
-        NameEncodingContext,
-        NameNormalizationContext,
-        OffsetWrapContext,
-        PathRefusedContext,
-        ReaderDisagreementContext,
-        RegionSkippedContext,
-        SalvageScanContext,
-        SalvageUnavailableContext,
-        ScanRaceContext,
-        SeekIndexContext,
-        SeekTableThinnedContext,
-        SelectorUnmatchedContext,
-        SizeWrapContext,
-        SolidReopenContext,
-        SourceChangeContext,
-        SpecialFileDataContext,
-        StreamRewindContext,
-        SymlinkTargetContext,
-        UnconfirmedFormatContext,
-        UnexpectedNameDuplicateContext,
-        UnknownMemberTypeContext,
-        UnlistedDataContext,
-        UnreadSessionContext,
-        UnusedArgumentContext,
-        raw_name_to_base64,
-    )
-
-
-def _format_path_name(path: str | Path | None) -> str | None:
-    """The deprecated ``format_path_name``."""
-    return None if path is None else str(path)
-
-
-if TYPE_CHECKING:
-    # The two functions among the old names, with their signatures.
-    format_path_name = _format_path_name
-    validate_code_context = _validate_code_context
-
-
-def __getattr__(name: str) -> object:
-    """Serve the names in ``_LEFT_IN_0_8``, with a warning at the caller's line
-    (PEP 562)."""
-    instead = _LEFT_IN_0_8.get(name)
-    if instead is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    warnings.warn(
-        f"archivey.diagnostics.{name} is deprecated and goes in 0.9.0. {instead}",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    if name == "format_path_name":
-        return _format_path_name
-    if name == "validate_code_context":
-        return _validate_code_context
-    from archivey.internal import diagnostic_contexts
-
-    return getattr(diagnostic_contexts, name)
