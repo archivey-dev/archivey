@@ -2157,6 +2157,7 @@ class DecompressorStream(ReadOnlyIOStream):
         spent = self._spent
         if spent is not None:
             if not interrupted or spent.callers_source:
+                self._let_go_ahead()
                 return
             # The error may wait behind buffered bytes, and the interrupt may have
             # stopped a read between taking some and moving the position: decode to
@@ -2174,6 +2175,7 @@ class DecompressorStream(ReadOnlyIOStream):
             self._restart_due = True
             if self._seek_target is None:
                 self._seek_target = self._pos
+            self._let_go_ahead()
             return
         self._buffer.clear()
         what = "was interrupted" if interrupted else "failed part-way"
@@ -2184,6 +2186,14 @@ class DecompressorStream(ReadOnlyIOStream):
         )
         refusal.__cause__ = exc
         self._spent = KeptError.of(refusal)
+
+    def _let_go_ahead(self) -> None:
+        """Drop what was read and decoded ahead: nothing needs it before a seek, and the
+        caller may keep a stream that failed."""
+        ahead = self._ahead
+        if ahead is not None and ahead.active:
+            self._source_due = self._compressed_read
+            ahead.reset()
 
     def _read_feed_slice(self) -> bytes:
         """The compressed bytes up to the next ``FEED_SLICE`` boundary from the
@@ -2645,8 +2655,12 @@ class DecompressorStream(ReadOnlyIOStream):
         trailing = self._decoder.trailing_bytes or 0
         end = self._compressed_read
         ahead = self._ahead
-        # Reading ahead moves the source past what was fed.
-        if self._inner.seekable() and not (ahead is not None and ahead.active):
+        # Reading ahead moves the source past what was fed, and a seek can be due.
+        if (
+            self._inner.seekable()
+            and self._source_due is None
+            and not (ahead is not None and ahead.active)
+        ):
             # A resuming decoder (xz's block hand-off) moves the source itself.
             end = self._inner.tell()
         return max(end - trailing, 0)

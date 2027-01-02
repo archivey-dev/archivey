@@ -148,7 +148,7 @@ class XzCodec(_SizedLzmaCodec):
         filters_off = xz_filters_off(config.excluded_methods)
         # A thread does not look at a block's filters, so none decodes for a policy
         # that refuses one.
-        jobs = None if filters_off else block_jobs(config)
+        jobs = None if filters_off else block_jobs(config, dictionaries=True)
         return XzDecompressorStream(
             source,
             collector=config.collector,
@@ -194,7 +194,7 @@ class LzipCodec(_SizedLzmaCodec):
             natives=config.natives,
             usage=config.usage,
             source_origin=config.source_origin,
-            jobs=block_jobs(config),
+            jobs=block_jobs(config, dictionaries=True),
         )
 
     @override

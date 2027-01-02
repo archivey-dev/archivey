@@ -22,6 +22,7 @@ from typing import Any, cast
 import pytest
 
 from archivey.config import DecoderLimits, FormatPolicy
+from archivey.exceptions import CorruptionError
 from archivey.internal.streams.block_ahead import BlockJobs, InputAhead
 from archivey.internal.streams.codecs import (
     lzip_ahead,
@@ -32,9 +33,12 @@ from archivey.internal.streams.codecs import (
 from archivey.types import CompressionAlgorithm
 from tests.streams_util import make_lzip_member, make_multi_member_lzip
 from tests.test_block_ahead import (
+    _decoding,
+    _engine,
     _Fails,
     _open,
     _outcome,
+    _wait_until,
     check_a_forked_child,
     check_interrupts_beside_the_lock,
     check_interrupts_on_any_line,
@@ -519,6 +523,54 @@ def test_the_threads_are_of_use_again_once_the_large_dictionary_is_gone() -> Non
     assert out(0) is None
     jobs.decoder_takes(0)
     assert out(1) == b"x"
+
+
+def test_a_large_dictionary_leaves_no_block_beside_it() -> None:
+    """Of 200 bytes, 100 are for the blocks. The ordinary decoder takes 101."""
+    jobs: BlockJobs[bytes] = BlockJobs(2, max_bytes=100, max_memory=200)
+    jobs.add(0, 0, 10, lambda reserve: b"x", size=1)
+    _wait_until(lambda: jobs._jobs[0].done)
+    jobs.decoder_takes(100)
+    assert jobs._held == 1 and not jobs.full
+    jobs.decoder_takes(101)
+    assert jobs._held == 0 and jobs.full
+    jobs.add(1, 10, 20, lambda reserve: b"x", size=1)
+    assert not jobs._jobs
+    jobs.decoder_takes(0)
+    assert not jobs.full
+
+
+@pytest.mark.parametrize("cap", [1 << 30, None])
+def test_a_block_whose_dictionary_is_not_known_gets_no_job(
+    cap: int | None, taken: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As with an ARM64 filter, which liblzma 5.4 decodes and archivey does not read.
+    Without a limit nothing counts it."""
+    monkeypatch.setattr(xz_ahead, "_block_dictionary", lambda header: None)
+    limits = DecoderLimits(max_decoder_memory=cap)
+    assert _outcome(_blob("xz"), 4, decoder_limits=limits)[:2] == (DATA, None)
+    assert (True in taken) is (cap is None)
+    # Also before the ordinary decoder says that it does not know it either.
+    jobs: BlockJobs[bytearray] = BlockJobs(2, max_memory=cap)
+    _ahead("xz", jobs).add(_blob("xz"))
+    assert bool(jobs._jobs) is (cap is None)
+    jobs.clear()
+
+
+@pytest.mark.parametrize("kind", ["lzip", "xz"])
+def test_a_stream_that_failed_holds_nothing(kind: str, taken: list[bool]) -> None:
+    blob = bytearray(_blob(kind))
+    blob[len(blob) // 3] ^= 0x55
+    with _open(bytes(blob), 3) as stream:
+        ahead = _engine(stream)._ahead
+        assert ahead is not None
+        with pytest.raises(CorruptionError):
+            while stream.read(1000):
+                pass
+        assert True in taken
+        assert not ahead._pieces
+        assert ahead.finder.jobs._held == 0 or ahead.finder.jobs._leaving
+    _wait_until(lambda: not _decoding())
 
 
 def _with_large_dictionaries(kind: str, which: tuple[int, ...]) -> bytes:

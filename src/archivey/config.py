@@ -1338,7 +1338,7 @@ class ArchiveyConfig:
     :func:`~archivey.open_stream`. It starts after the first 1 MiB of a read, so a short
     read or a seek starts no thread. Where ``use_rapidgzip`` picks rapidgzip for the
     stream, that decodes it instead, and with a
-    :attr:`DecoderLimits.max_decoder_memory` under 64 MiB no thread does.
+    :attr:`DecoderLimits.max_decoder_memory` under 96 MiB no thread does.
 
     It holds up to about 128 MiB of decoded data for the members decoded ahead, and as
     much again for the blocks of a bzip2, xz or lzip stream, with their input. Each
