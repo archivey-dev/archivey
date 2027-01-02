@@ -17,7 +17,7 @@ from archivey.internal.overrides import override
 from archivey.types import ArchiveFormat, MagicSignature
 
 if TYPE_CHECKING:
-    from archivey.internal.backends.zip.reader import ZipReader
+    from archivey.internal.backends.zip.shared_reader import ZipReaderBase
 
 
 class ZipReadBackend(ReadBackend):
@@ -64,14 +64,12 @@ class ZipReadBackend(ReadBackend):
     USES_ENCODING = True  # decodes unflagged names that are not valid UTF-8
 
     @override
-    def open_read(self, request: OpenRequest) -> ZipReader:
+    def open_read(self, request: OpenRequest) -> ZipReaderBase:
         if request.source.seekable():
             from archivey.internal.backends.zip.reader import ZipReader
 
-            reader_cls = ZipReader
-        else:
-            # Only open_pipe() gets here with such a source.
-            from archivey.internal.backends.zip.pipe_reader import ZipPipeReader
+            return ZipReader(request)
+        # Only open_pipe() gets here with such a source.
+        from archivey.internal.backends.zip.pipe_reader import ZipPipeReader
 
-            reader_cls = ZipPipeReader
-        return reader_cls(request)
+        return ZipPipeReader(request)
