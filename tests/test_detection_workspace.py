@@ -35,7 +35,12 @@ from typing import Any, BinaryIO
 import pytest
 
 from archivey import detect_format, open_archive
-from archivey.config import ArchiveyConfig
+from archivey.config import (
+    ArchiveyConfig,
+    DecoderLimits,
+    FormatPolicy,
+    ProcessIsolation,
+)
 from archivey.detection import FormatInfo
 from archivey.detection_cost import (
     BALANCED_BUDGET,
@@ -45,8 +50,16 @@ from archivey.detection_cost import (
     TierSkipReason,
 )
 from archivey.internal import detection_workspace
-from archivey.internal.detection import TAIL_PROBE_ALLOWANCE, validator_allowance
+from archivey.internal.detection import (
+    TAIL_PROBE_ALLOWANCE,
+    _DetectionPass,
+    _probe_inner_container,
+    _ProbeNotes,
+    validator_allowance,
+)
 from archivey.internal.detection_workspace import PrefixWorkspace
+from archivey.internal.diagnostics_collector import DiagnosticCollector
+from archivey.internal.registry import get_registry
 from archivey.internal.sfx import (
     VALIDATOR_PEEK_MAX,
     ScanNeedle,
@@ -1148,16 +1161,38 @@ def _trickled_tar_bz2(step: int) -> tuple[bytes, list[bytes]]:
     return payload, [payload[i : i + step] for i in range(0, len(payload), step)]
 
 
-def test_inner_tar_probe_over_small_reads_passes_each_byte_through_the_view_once() -> (
-    None
-):
+def _detection_pass(workspace: PrefixWorkspace) -> _DetectionPass:
+    """A pass over ``workspace`` for a default call, as if its near window were read."""
+    return _DetectionPass(
+        workspace=workspace,
+        collector=DiagnosticCollector(),
+        registry=get_registry(),
+        budget=workspace.budget,
+        name=None,
+        ext_match=None,
+        trailers=(),
+        always_probe=False,
+        formats=FormatPolicy(),
+        excluded_methods=frozenset(),
+        isolation=ProcessIsolation.KNOWN_CRASHES,
+        decoder_limits=DecoderLimits(),
+        salvage=False,
+        notes=_ProbeNotes(),
+        data=b"",
+        peek_more=workspace.candidate_view(0),
+        length=None,
+    )
+
+
+def test_inner_tar_probe_over_small_reads_passes_each_byte_through_the_view_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The probe's view gives the reader only the new bytes, not the prefix again.
 
     A view that returned the whole prefix on every read would pass about
     ``reads × prefix / 2`` bytes here (over 15 MB), and the probe time would grow
     with the square of the read count.
     """
-    from archivey.internal.detection import _probe_inner_container
     from archivey.types import StreamFormat
 
     payload, chunks = _trickled_tar_bz2(step=256)
@@ -1172,9 +1207,16 @@ def test_inner_tar_probe_over_small_reads_passes_each_byte_through_the_view_once
             passed += len(data)
             return data
 
-        assert _probe_inner_container(
-            StreamFormat.BZIP2, counting_view, ws, view_arrived=True
-        ) == (ArchiveFormat.TAR, "content_probe")
+        def patched_view(offset: int, *, arrived: bool = False) -> object:
+            assert (offset, arrived) == (0, True)
+            return counting_view
+
+        detection = _detection_pass(ws)
+        monkeypatch.setattr(ws, "candidate_view", patched_view)
+        assert _probe_inner_container(detection, StreamFormat.BZIP2) == (
+            ArchiveFormat.TAR,
+            "content_probe",
+        )
     assert 0 < passed <= len(payload)
 
 
@@ -1188,7 +1230,6 @@ def test_inner_tar_probe_over_small_reads_takes_each_byte_from_the_source_once(
     every read would hand over about ``reads × prefix / 2`` bytes here (over 20 MB).
     The count is what the source's read and peek calls return.
     """
-    from archivey.internal.detection import _probe_inner_container
     from archivey.types import StreamFormat
 
     payload, chunks = _trickled_tar_bz2(step=256)
@@ -1207,8 +1248,8 @@ def test_inner_tar_probe_over_small_reads_takes_each_byte_from_the_source_once(
         setattr(source, name, counting)
     with PrefixWorkspace(source, BALANCED_BUDGET) as ws:
         assert ws.forward_only
-        view = ws.candidate_view(0, arrived=True)
-        assert _probe_inner_container(
-            StreamFormat.BZIP2, view, ws, view_arrived=True
-        ) == (ArchiveFormat.TAR, "content_probe")
+        assert _probe_inner_container(_detection_pass(ws), StreamFormat.BZIP2) == (
+            ArchiveFormat.TAR,
+            "content_probe",
+        )
     assert 0 < taken <= len(payload)
