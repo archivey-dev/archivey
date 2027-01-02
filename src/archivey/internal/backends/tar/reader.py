@@ -86,9 +86,8 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
+from archivey.internal.backends.tar.fields import BLOCKSIZE, MAX_OFFSET
 from archivey.internal.backends.tar.parser import (
-    BLOCKSIZE,
-    MAX_OFFSET,
     SPARSE_ENTRY_BYTES,
     Ambiguity,
     Budget,
@@ -103,10 +102,10 @@ from archivey.internal.backends.tar.parser import (
     TarSpan,
     TarWalker,
     shown_value,
-    tar_header_search,
     validate_sparse_map,
 )
 from archivey.internal.backends.tar.plain import STORED_COMPRESSION, plain_member
+from archivey.internal.backends.tar.search import tar_header_search
 from archivey.internal.base_reader import (
     STREAMS_WITH_CHECKSUM,
     BaseArchiveReader,
@@ -648,7 +647,7 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
 
     def jumps(self, target: int) -> bool:
         """Whether a seek to ``target`` would jump a restart point past where the
-        stream stands (``tar.parser.RestartPoints``)."""
+        stream stands (``tar.window.RestartPoints``)."""
         return target > self._inner.tell() and self._resume_ahead(target) is not None
 
     def _resume_ahead(self, target: int) -> int | None:
@@ -696,7 +695,7 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
 
     def remembers(self, target: int) -> bool:
         """Whether a salvage walk's segment search read the bytes at ``target`` ahead
-        (``tar.parser.RestartPoints``)."""
+        (``tar.window.RestartPoints``)."""
         inner = self._inner
         return isinstance(inner, SegmentedStream) and inner.remembers(target)
 

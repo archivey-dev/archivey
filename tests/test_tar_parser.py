@@ -28,8 +28,12 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.tar.parser import (
+from archivey.internal.backends.tar.fields import (
     BLOCKSIZE,
+    checksum_matches,
+    parse_number,
+)
+from archivey.internal.backends.tar.parser import (
     PAX_KEYWORD_BYTES,
     Ambiguity,
     HeaderBlock,
@@ -44,9 +48,7 @@ from archivey.internal.backends.tar.parser import (
     TarEntry,
     TarWalker,
     ZeroBlock,
-    _checksum_matches,
     parse_header_block,
-    parse_number,
     parse_pax_records,
     read_sparse_map_1_0,
     shown_value,
@@ -304,13 +306,13 @@ def test_checksum_sum_is_exact_for_any_byte_values(fill: int) -> None:
     block[148:156] = b" " * 8
     unsigned = sum(block)
     signed = sum(b - 256 if b >= 0x80 else b for b in block)
-    assert _checksum_matches(bytes(block), unsigned) == "unsigned"
-    assert _checksum_matches(bytes(block), unsigned + 1) is None
-    assert _checksum_matches(bytes(block), unsigned - 1) is None
+    assert checksum_matches(bytes(block), unsigned) == "unsigned"
+    assert checksum_matches(bytes(block), unsigned + 1) is None
+    assert checksum_matches(bytes(block), unsigned - 1) is None
     # Only a block with bytes over 0x7F has a signed sum of its own.
     if signed != unsigned:
-        assert _checksum_matches(bytes(block), signed) == "signed"
-        assert _checksum_matches(bytes(block), signed - 1) is None
+        assert checksum_matches(bytes(block), signed) == "signed"
+        assert checksum_matches(bytes(block), signed - 1) is None
 
 
 def test_header_layouts() -> None:
@@ -1908,11 +1910,11 @@ def test_forward_only_data_stream() -> None:
 def test_numeric_field_split_matches_the_field_table() -> None:
     # parse_header_block cuts the numeric fields with one struct unpack; it must cut
     # the same bytes as the _FIELDS table the error message reads.
-    from archivey.internal.backends.tar import parser as tar_parser
+    from archivey.internal.backends.tar import fields as tar_fields
 
     block = bytes(i % 251 for i in range(BLOCKSIZE))
-    assert tar_parser.split_numbers(block) == tuple(
-        block[start:end] for _, start, end in tar_parser._FIELDS
+    assert tar_fields.split_numbers(block) == tuple(
+        block[start:end] for _, start, end in tar_fields.NUMBER_FIELDS
     )
 
 
@@ -1963,9 +1965,9 @@ def test_a_mtime_field_with_no_digit_is_none(
 
 
 def test_number_cache_is_bounded_and_agrees_with_the_parse() -> None:
-    from archivey.internal.backends.tar import parser as tar_parser
+    from archivey.internal.backends.tar import fields as tar_fields
 
-    cache = tar_parser.cached_number
+    cache = tar_fields.cached_number
     cache.cache_clear()
     maxsize = cache.cache_info().maxsize
     assert maxsize is not None

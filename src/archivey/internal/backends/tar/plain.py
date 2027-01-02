@@ -12,17 +12,17 @@ from __future__ import annotations
 
 import zlib
 
-from archivey.internal.backends.tar.parser import (
+from archivey.internal.backends.tar.fields import (
     BLOCKSIZE,
     GNU_MAGIC,
     MAX_OFFSET,
     POSIX_MAGIC,
     BadNumber,
-    TarSpan,
     cached_number,
     records_no_time,
     split_numbers,
 )
+from archivey.internal.backends.tar.parser import TarSpan
 from archivey.internal.naming import may_need_normalizing
 from archivey.internal.timestamps import unix_to_datetime
 from archivey.types import (

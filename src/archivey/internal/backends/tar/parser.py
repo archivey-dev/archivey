@@ -51,14 +51,11 @@ import bisect
 import errno
 import os
 import re
-import struct
-import zlib
 from array import array
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from functools import lru_cache
-from typing import TYPE_CHECKING, BinaryIO, Literal, Protocol, Self, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, cast
 
 from archivey.exceptions import (
     ArchiveyError,
@@ -68,13 +65,39 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.backends.tar.fields import (
+    BLOCKSIZE,
+    GNU_MAGIC,
+    MAX_OFFSET,
+    NO_DIGIT,
+    NUMBER_FIELDS,
+    POSIX_MAGIC,
+    BadNumber,
+    cached_number,
+    checksum_matches,
+    parse_number,
+    records_no_time,
+    split_numbers,
+)
+from archivey.internal.backends.tar.search import (
+    passes_header_search,
+    tar_header_search,
+    tar_shifted_header_search,
+    tar_unaligned_header_search,
+)
+from archivey.internal.backends.tar.window import (
+    SCAN_STEP,
+    FileWindow,
+    ReplayStream,
+    RestartPoints,
+    Window,
+)
 from archivey.internal.callback_scope import own_refusal
 from archivey.internal.caller_stop import is_interrupt, lost_bytes_on_interrupt
 from archivey.internal.listing_limits import TEXT_ENTRY_BYTES
 from archivey.internal.overrides import override
 from archivey.internal.salvage import (
     WINDOW_SIZE,
-    HeaderSearch,
     PaidRange,
     SalvageState,
     SearchResult,
@@ -91,11 +114,6 @@ if TYPE_CHECKING:
     from archivey.internal.streams.streamtools.slice import FileRegion
     from archivey.types import ArchiveMember
 
-BLOCKSIZE = 512
-
-# A size or offset past this is no file's size: seeking there fails (OverflowError,
-# EINVAL) on every stream archivey reads from.
-MAX_OFFSET = 2**63 - 1
 
 # What a sparse map entry is charged against ``max_metadata_bytes``, which counts
 # header text, not allocator bytes: 24 is the width of an entry in its fixed-width
@@ -144,7 +162,6 @@ READ_STEP = 64 * 1024
 # split.
 DATA_READ_STEP = _LARGE_READ_STEP
 
-POSIX_MAGIC = b"ustar\x00"
 # star writes "tar\0" at 508 and keeps only 131 bytes of the 155-byte prefix field,
 # with atime and ctime after them.
 _STAR_MARK = b"tar\x00"
@@ -152,7 +169,6 @@ _STAR_PREFIX_LENGTH = 131
 # Those two times, each eleven octal digits and a blank or a NUL, or left out. npm's own
 # tar library (node-tar, ``lib/header.js``) stores them there too, without star's mark.
 _STAR_TIMES = re.compile(rb"(?:[0-7]{11}[ \x00]|\x00{12}){2}")
-GNU_MAGIC = b"ustar  \x00"
 # The name of GNU's long-name headers. rattler, which builds conda packages, puts it in
 # every header's name field and writes the real name and a NUL over its start
 # (``prepare_header`` in rattler_package_streaming), so a name of up to 11 bytes leaves
@@ -260,7 +276,7 @@ class HeaderBlock:
     sparse_extended: bool = False
     sparse_realsize: int = 0
     device_number_fault: str | None = None
-    # The checksum matches only the signed sum (_checksum_matches).
+    # The checksum matches only the signed sum (checksum_matches).
     signed_checksum: bool = False
     # ``"star_prefix"`` or ``"gnu_prefix_bytes"`` when the bytes at 345.. read as
     # another name to another reader (_prefix_shape); ``None`` otherwise.
@@ -282,135 +298,18 @@ class RejectedBlock:
     reason: str
 
 
-class BadNumber(ValueError):
-    pass
-
-
 def _cut_nul(field: bytes) -> bytes:
     end = field.find(b"\x00")
     return field if end < 0 else field[:end]
 
 
-# C ``isspace`` in the C locale, which is what GNU tar skips and stops at.
-_BLANKS = b" \t\n\v\f\r"
-# An octal header field after its optional leading NUL: blanks, digits, then a NUL, a
-# blank or the end of the field. The bytes after that terminator are not read. The run
-# of blanks is possessive (``*+``): in " 5x" the blank before the digit must not be
-# taken for the terminator of a number with no digits.
-_OCTAL_FIELD = re.compile(
-    rb"[" + _BLANKS + rb"]*+([0-7]*)(?:[\x00" + _BLANKS + rb"]|\Z)"
-)
-_HIGH_BYTES = bytes(range(0x80, 0x100))
 _ZERO_BLOCK = bytes(BLOCKSIZE)
-
-
-def parse_number(field: bytes) -> int:
-    """A numeric header field: octal or GNU base-256.
-
-    Octal is read the way GNU tar 1.35 reads it (``from_header``): one leading NUL is
-    skipped (an old writer of unknown vintage put one there when the previous field
-    overflowed), then leading blanks, then octal digits up to the first byte that is
-    not one. That byte must be a NUL or a blank, or the end of the field; whatever
-    follows it is ignored, as GNU tar ignores it (``tarfile`` too, after a NUL). A
-    field with no digits is 0, as ``tarfile`` reads it (GNU tar reports a field of
-    only blanks and reads it as -1). Base-256 is flagged by the first byte: ``0x80`` positive,
-    ``0xFF`` negative (two's complement over the field).
-
-    Every field, the checksum included, is read this way: GNU tar reads the checksum
-    with the same function, and the checksum itself is what guards the header.
-
-    The base-256 form is ``tarfile``'s: a field starting with any other byte that has
-    the high bit set, ``0x81`` for one, is :class:`BadNumber` here. GNU tar 1.35 flags
-    base-256 by ``0x80`` and ``0xFF`` alone too, so any other high-bit byte is not a
-    number to it either: it reports "where numeric ... value expected" and skips the
-    header for a ``size``, or lists -1 for an id or a time (measured 2026-10-30).
-    Refusing the header here keeps one answer for every field. No real archive loses
-    anything by it: such a field would hold a value of at least 2**56 in magnitude.
-    """
-    if not field:
-        return 0
-    first = field[0]
-    if first == 0x80 or first == 0xFF:
-        value = int.from_bytes(field[1:], "big")
-        if first == 0xFF:
-            value -= 1 << (8 * (len(field) - 1))
-        return value
-    # The leading NUL is skipped whenever it is there (``where += !*where``), never
-    # matched as the terminator of an empty number: "\0junk" is not a number.
-    match = _OCTAL_FIELD.match(field, 1 if first == 0 else 0)
-    if match is None:
-        raise BadNumber(field)
-    digits = match.group(1)
-    return int(digits, 8) if digits else 0
-
-
-def records_no_time(block: bytes) -> bool:
-    """Whether the ``mtime`` field of ``block``, which :func:`parse_number` reads as 0,
-    is 0 only because no digit was read. Then there is no time, not the epoch, whatever
-    follows the byte that ended the number."""
-    field = block[_MTIME_FIELD]
-    if field[0] == 0x80:
-        return False
-    return not field[1 if field[0] == 0 else 0 :].lstrip(_BLANKS)[:1].isdigit()
-
-
-# Adler-32's low 16 bits are 1 plus the byte sum modulo 65521. A piece of 256 bytes
-# sums to at most 255 * 256 = 65280, below the modulus, so each piece's value is the
-# exact sum. It saves about 1 µs per header over ``sum()`` on CPython 3.11 and 3.12;
-# re-check with benchmarks/tar_listing_baseline.py before keeping or dropping it.
-_SUM_PIECE = 256
-
-
-def _byte_sum(data: bytes) -> int:
-    """``sum(data)``, computed in C."""
-    total = 0
-    for start in range(0, len(data), _SUM_PIECE):
-        total += (zlib.adler32(data[start : start + _SUM_PIECE]) & 0xFFFF) - 1
-    return total
-
-
-def _checksum_matches(
-    block: bytes, stored: int
-) -> Literal["unsigned", "signed"] | None:
-    """Which sum of ``block``, with its checksum field as spaces, ``stored`` is:
-    ``"unsigned"``, ``"signed"``, or ``None`` when it is neither.
-
-    Old SunOS and Ultrix tars summed signed bytes; GNU tar and ``tarfile`` accept
-    either sum. The signed one is SIGNED_CHECKSUM: no current writer produces it.
-    """
-    unsigned = _byte_sum(block) - sum(block[148:156]) + 8 * 0x20
-    if stored == unsigned:
-        return "unsigned"
-    rest = block[:148] + block[156:]
-    high = len(rest) - len(rest.translate(None, _HIGH_BYTES))
-    return "signed" if stored == unsigned - 256 * high else None
-
-
-_FIELDS = (
-    ("mode", 100, 108),
-    ("uid", 108, 116),
-    ("gid", 116, 124),
-    ("size", 124, 136),
-    ("mtime", 136, 148),
-)
-# Read again by :func:`records_no_time` when it reads as 0.
-_MTIME_FIELD = slice(*_FIELDS[-1][1:])
-_NO_DIGIT = b"\x00" + _BLANKS
-# The five numeric fields in _FIELDS order, as raw bytes, in one C call. A test checks
-# that it cuts the same bytes as _FIELDS. The device numbers are not among them: they
-# are read only for a device (``_DEVICE_NUMBER_TYPES``).
-split_numbers = struct.Struct("100x8s8s8s12s12s364x").unpack
-# Most numeric fields repeat across an archive (mode, ids, the device numbers, often
-# the times), so a cache hit replaces the strip/translate/int. Bounded, so a hostile
-# archive of distinct values costs a cache miss per field and no more memory. Measured
-# per header against a plain dict lookup: the same within noise.
-cached_number = lru_cache(maxsize=4096)(parse_number)
 
 
 def _field_named(block: bytes) -> str:
     """The name of the first numeric field of ``block`` that is not a number, for the
     rejection message; only called once the parse has failed."""
-    for field, start, end in _FIELDS:
+    for field, start, end in NUMBER_FIELDS:
         try:
             parse_number(block[start:end])
         except BadNumber:
@@ -458,7 +357,7 @@ def parse_header_block(
         stored_sum = parse_number(block[148:156])
     except BadNumber:
         return RejectedBlock(offset, CHECKSUM_NOT_A_NUMBER)
-    checksum = _checksum_matches(block, stored_sum)
+    checksum = checksum_matches(block, stored_sum)
     if checksum is None:
         return RejectedBlock(offset, BAD_CHECKSUM)
     try:
@@ -1364,7 +1263,7 @@ def _size_has_tail(block: bytes) -> bool:
     The size parsed, so stripped of the NULs and blanks around it, it is all digits
     unless a tail follows them, or it is base-256 (first byte 0x80 or 0xFF).
     """
-    digits = block[124:136].strip(_NO_DIGIT)
+    digits = block[124:136].strip(NO_DIGIT)
     return bool(digits) and block[124] < 0x80 and not digits.isdigit()
 
 
@@ -1698,7 +1597,7 @@ class TarWalker:
         # link's zero span the walk had already read past. Served by stream_after_end
         # in place of a seek back, which on a compressed source decodes the stream
         # again from its start.
-        self._replay: _ReplayStream | None = None
+        self._replay: ReplayStream | None = None
         # The first error next_entry raised: the walk is over, and later calls
         # raise it again.
         self._failed: ArchiveyError | None = None
@@ -1720,9 +1619,9 @@ class TarWalker:
         # The PAX global records in force where the last chain read starts: what a
         # salvage re-walk compares (TarReader._rewalk).
         self.chain_records = self.globals
-        # The stream as a window (_Window, or _FileWindow on a plain file), once a
+        # The stream as a window (Window, or FileWindow on a plain file), once a
         # look ahead on a forward-only walk or any salvage search needs one.
-        self._win: _Window | None = None
+        self._win: Window | None = None
         # Where the stream ends, once a read short of a limit has shown it.
         self._eof_at: int | None = None
         # What the clean-end checks know of the zeros before the stream's end, as
@@ -1982,8 +1881,8 @@ class TarWalker:
         The reader calls this where the walk ended on damage, or after a found
         member that nothing confirms (from the block after its header). Only a
         random-access walk salvages. It reads through its window from the first search
-        on: a codec stream by reading (:class:`_Window`), a plain file by
-        :class:`_FileWindow`, which reads only what it is asked for. The window keeps
+        on: a codec stream by reading (:class:`Window`), a plain file by
+        :class:`FileWindow`, which reads only what it is asked for. The window keeps
         the last :data:`_FORWARD_HOLD` bytes the walk read: the search reads them again,
         and the walk goes back to the found header within them. With a header found, the
         walk's next :meth:`next_entry` parses it as it parses any header.
@@ -2050,7 +1949,7 @@ class TarWalker:
             paid=paid,
             # A walk through its window reads each search with one full window
             # from the start: the confirmation after a found member skips the
-            # window forward and keeps only what that skip reads (_Window.skip_to),
+            # window forward and keeps only what that skip reads (Window.skip_to),
             # so the search floor depends on how far the search read ahead. The
             # small first window lost members on a codec stream that the same
             # plain tar lists.
@@ -2106,8 +2005,8 @@ class TarWalker:
         damage, self._search_damage = self._search_damage, None
         return damage
 
-    def _window(self) -> _Window:
-        """The stream as a :class:`_Window`, wrapped the first time it is needed,
+    def _window(self) -> Window:
+        """The stream as a :class:`Window`, wrapped the first time it is needed,
         with the held block given back to it: the next read reads that block
         again."""
         window = self._win
@@ -2117,9 +2016,9 @@ class TarWalker:
             offset, head = held if held is not None else (self._stream_pos, b"")
             if self._seekable and self._end is not None:
                 # A plain file: the window reads only what it is asked for.
-                window = _FileWindow(self._stream, offset, head=head, size=self._end)
+                window = FileWindow(self._stream, offset, head=head, size=self._end)
             else:
-                window = _Window(
+                window = Window(
                     self._stream,
                     offset,
                     head=head,
@@ -2220,7 +2119,7 @@ class TarWalker:
         if self._far_look(pos) and (far_to is None or pos < far_to):
             # Decode forward to the block through the window, which keeps the hold
             # before it for a search, or stops at the stream's end and keeps the
-            # hold before that; a restart point ahead is seeked to (_Window.skip_to).
+            # hold before that; a restart point ahead is seeked to (Window.skip_to).
             self.looked_far = True
             window = self._window()
             # The second pass: the bytes the look passes are searched as it passes
@@ -2273,7 +2172,7 @@ class TarWalker:
 
     def _scan_toward(
         self,
-        window: _Window,
+        window: Window,
         start: int,
         pos: int,
         stops: Sequence[int] | None = None,
@@ -2314,7 +2213,7 @@ class TarWalker:
         hit = False
         first = at
         while at < pos:
-            stop = min(pos, at + _SCAN_STEP)
+            stop = min(pos, at + SCAN_STEP)
             if stops is not None:
                 if target < stop:
                     window.peek(at, target + BLOCKSIZE - at)
@@ -2802,7 +2701,7 @@ class TarWalker:
 
         A seekable walk with no window seeks; the next read seeks back anyway. A
         forward-only walk, and a random-access salvage walk once it has a window, read
-        through their window (:class:`_Window`), which keeps the bytes for the walk's
+        through their window (:class:`Window`), which keeps the bytes for the walk's
         later reads, so the member's data stays readable through :meth:`open_data`, and
         copies out only the ``count`` bytes asked for. Such a walk looks no further than
         :data:`_FORWARD_HOLD` bytes past where it stands, the maintainer's ruling for
@@ -3042,7 +2941,7 @@ class TarWalker:
         # FIELD_TAIL (_field_tails), its common no-tail case inline: this runs for
         # every member.
         if (
-            not block[124:136].strip(_NO_DIGIT).isdigit()
+            not block[124:136].strip(NO_DIGIT).isdigit()
             or b"\x00" in block[0:100].rstrip(b"\x00")
             or b"\x00" in block[345:500].rstrip(b"\x00")
             or entry.linkname_source is not None
@@ -3167,12 +3066,12 @@ class TarWalker:
         )
         return self.end
 
-    def _replay_from(self, zeros: int, head: bytes, resume: int) -> _ReplayStream:
+    def _replay_from(self, zeros: int, head: bytes, resume: int) -> ReplayStream:
         """``zeros`` zero bytes and ``head``, the bytes the walk read up to
         ``resume``, then the stream from ``resume``. The stream is moved there only
         when the replay reaches it, with a forward seek: a seekable stream may have
         been moved since."""
-        return _ReplayStream(zeros, head, self._stream, lambda: self._seek(resume))
+        return ReplayStream(zeros, head, self._stream, lambda: self._seek(resume))
 
     def _reject(self, offset: int, reason: str) -> TarEnd:
         self.end = TarEnd(TarEndKind.REJECTED, offset, reason=reason)
@@ -3515,437 +3414,6 @@ class TarWalker:
 _SEEK_RANGE_ERRNOS = frozenset((errno.EINVAL, errno.EOVERFLOW))
 
 
-class _ReplayStream:
-    """``zeros`` zero bytes, then ``head``, then the rest of ``stream``: a walk's
-    view of bytes it had read past, as stream_after_end serves them. The zeros are
-    made as they are read, so a long span costs no memory."""
-
-    def __init__(
-        self,
-        zeros: int,
-        head: bytes,
-        stream: BinaryIO,
-        position: Callable[[], None],
-    ) -> None:
-        self._zeros = zeros
-        self._head = head
-        # Where the unread part of ``head`` starts: slicing it on every read would
-        # copy a held span of megabytes once per block.
-        self._at = 0
-        self._stream = stream
-        # Puts the stream where the replayed bytes end, once, before its first read.
-        self._position: Callable[[], None] | None = position
-
-    def read(self, size: int = -1, /) -> bytes:
-        if size < 0:
-            raise ValueError("a replayed TAR tail is read in sized steps")
-        # Filled across the parts, so a short read means the end, as on the stream.
-        n = min(size, self._zeros)
-        self._zeros -= n
-        out = bytes(n)
-        if len(out) < size and self._at < len(self._head):
-            end = self._at + size - len(out)
-            out += self._head[self._at : end]
-            self._at = min(end, len(self._head))
-        if len(out) < size:
-            if self._position is not None:
-                self._position()
-                self._position = None
-            out += self._stream.read(size - len(out))
-        return out
-
-
-class RestartPoints(Protocol):
-    """A codec stream's restart points, as a codec walk's window asks about them
-    (``TarReader``'s ``_DecodeThroughSkips``)."""
-
-    def jumps(self, target: int) -> bool:
-        """Whether a seek forward to ``target`` would jump a restart point past
-        where the stream stands, and so skip decoding the bytes in between."""
-        ...
-
-    def remembers(self, target: int) -> bool:
-        """Whether the bytes at ``target`` were read ahead of the walk and kept, so
-        that everything before them has been decoded once already
-        (``SegmentedStream.remember``)."""
-        ...
-
-
-class _Window:
-    """A walk's stream that keeps bytes around where it reads: those a look ahead
-    fetched before the walk reads them, and up to ``keep_behind`` of those it has
-    read (:meth:`TarWalker._window`).
-
-    The bytes it holds run from :attr:`start` to :attr:`end`, where the inner stream
-    stands. A seek inside them moves only the read position, and :meth:`peek`
-    copies out only what it returns, so a look ahead or a search that reads the
-    same bytes again reads none of the inner stream again.
-
-    A forward-only inner is only read forward. A seekable inner (a codec stream)
-    is seeked back to an offset before the held bytes. Past them, it is seeked only
-    when a restart point lies between the held bytes and the offset
-    (:class:`RestartPoints`: bgzip, Seekable Zstandard): the seek then skips decoding
-    the bytes in between, and keeps none of them. Otherwise the codec would decode those
-    bytes on a seek anyway, so the window reads through to the offset and keeps the hold
-    it is asked for. Every move stops at the stream's end, where a seek past it would
-    count bytes no decoder produced (a size that lies past the end, which the ratio
-    guard then refuses); a read through also learns where the stream ends.
-    """
-
-    def __init__(
-        self,
-        inner: BinaryIO,
-        offset: int,
-        *,
-        head: bytes,
-        seekable: bool,
-        restarts: RestartPoints | None = None,
-    ) -> None:
-        self._inner = inner
-        self._seekable = seekable
-        self._restarts = restarts if seekable else None
-        self._buf: bytearray | _FileSpan = bytearray(head)
-        self._start = offset
-        self._pos = offset
-        # Bytes before the read position kept for a seek back: enough to give back
-        # a held block, until salvage asks for more.
-        self._keep = BLOCKSIZE
-        # Where the inner stream ended, once a read of it came back empty.
-        self.eof_at: int | None = None
-        # The stream ends at or before this offset: a read right after a seek past
-        # its end came back empty (_note_end).
-        self.ended_by: int | None = None
-        self._blind = False
-        # The furthest end the held bytes had before a seek moved them.
-        self._max_end = offset
-
-    def _jumps(self, offset: int) -> bool:
-        """Whether a seek of the inner to ``offset`` skips decoding to it."""
-        return self._restarts is not None and self._restarts.jumps(offset)
-
-    def remembers(self, offset: int) -> bool:
-        """Whether a seek of the inner to ``offset`` finds bytes read ahead there
-        (:meth:`RestartPoints.remembers`)."""
-        return self._restarts is not None and self._restarts.remembers(offset)
-
-    @property
-    def furthest(self) -> int:
-        """The furthest offset of the inner stream this window has read to."""
-        return max(self._max_end, self.end)
-
-    @property
-    def start(self) -> int:
-        return self._start
-
-    @property
-    def end(self) -> int:
-        return self._start + len(self._buf)
-
-    def keep_behind(self, count: int) -> None:
-        self._keep = max(self._keep, count)
-
-    def tell(self) -> int:
-        return self._pos
-
-    def seek(self, offset: int, whence: int = 0, /) -> int:
-        if whence != 0:
-            raise ValueError("a TAR walk's window seeks to offsets only")
-        if self._start <= offset <= self.end:
-            self._pos = offset
-            return offset
-        if offset > self.end and not self._jumps(offset):
-            # Forward: the next read reads the inner on to it (_reach).
-            self._pos = offset
-            return offset
-        assert self._seekable, "a forward-only window never goes back"
-        self._inner.seek(offset)
-        self._restart(offset)
-        return offset
-
-    def _restart(self, offset: int) -> None:
-        self._max_end = max(self._max_end, self.end)
-        self._buf = bytearray()
-        self._start = self._pos = offset
-        self.eof_at = None
-        # A seek put the held bytes here, and nothing is read yet: when the stream
-        # gives none, it ends at or before ``offset``, not exactly there.
-        self._blind = True
-        self.ended_by = None
-
-    def _reach(self, offset: int) -> None:
-        """Make the held bytes reach ``offset``, keeping none of what is passed."""
-        self.skip_to(offset)
-        self._pos = offset
-
-    def skip_to(self, offset: int, keep: int = 0) -> None:
-        """Move the held bytes forward to end at ``offset``, or at the stream's end
-        if that comes first, keeping the last ``keep`` bytes before it, held ones
-        included, and put the read position at their start. A codec with a restart
-        point ahead is seeked there, keeping nothing; any other inner is read
-        through (see the class docstring). On an error, the read position stays
-        where it was, or moves up to the first held byte if that is later."""
-        if offset <= self.end:
-            return
-        if self._jumps(offset):
-            self._inner.seek(offset)
-            self._restart(offset)
-            return
-        self._max_end = max(self._max_end, self.end)
-        # Nothing is kept past what ``keep`` asks for, held bytes included: those
-        # it covers stay, so a skip just past them, or past the stream's end, gives
-        # none back that the window already had.
-        self._drop_before(keep)
-        try:
-            while self.end < offset:
-                data = self._inner.read(min(offset - self.end, 1 << 20))
-                if not data:
-                    self.eof_at = self.end
-                    break
-                self._buf += data
-                self._drop_before(keep)
-        except BaseException:
-            # Codec damage, or any other error of the inner's read: the read position
-            # may be before the held bytes now, where a read would take the bytes held
-            # for the ones asked for.
-            self._pos = max(self._pos, self._start)
-            raise
-        self._pos = self._start
-
-    def _drop_before(self, keep: int) -> None:
-        """Keep only the last ``keep`` held bytes."""
-        drop = len(self._buf) - keep
-        if drop > 0:
-            del self._buf[:drop]
-            self._start += drop
-
-    def peek(self, offset: int, count: int) -> bytes:
-        """Up to ``count`` bytes from ``offset`` (at or after :attr:`start`), fewer
-        only where the stream ends, without moving the read position."""
-        if offset < self._start:
-            assert self._seekable, "a forward-only window never goes back"
-            pos = self._pos
-            self._inner.seek(offset)
-            self._restart(offset)
-            # The read position stays; a read past the held bytes seeks to it.
-            self._pos = pos
-        self._fill(offset + count)
-        return _take(self._buf, offset - self._start, count)
-
-    def _note_end(self) -> None:
-        """A read of the inner came back empty at :attr:`end`: that is the stream's
-        end, unless a seek put the held bytes there and nothing was read since, when
-        the end is only known to be at or before it."""
-        if self._blind and not self._buf:
-            self.ended_by = self.end
-        else:
-            self.eof_at = self.end
-
-    def _fill(self, offset: int) -> None:
-        """Read the inner stream on until the held bytes reach ``offset`` or the
-        stream ends."""
-        while self.end < offset:
-            data = self._inner.read(offset - self.end)
-            if not data:
-                self._note_end()
-                return
-            self._blind = False
-            self._buf += data
-
-    def read(self, size: int = -1, /) -> bytes:
-        if size < 0:
-            raise ValueError("a TAR walk's window is read in sized steps")
-        if self._pos > self.end:
-            self._reach(self._pos)
-            if self._pos > self.end:
-                # The stream ended before the read position.
-                return b""
-        out = _take(self._buf, self._pos - self._start, size)
-        if len(out) < size:
-            # One read of the inner for the rest, as a full-count stream does.
-            data = self._inner.read(size - len(out))
-            if not data:
-                self._note_end()
-            else:
-                self._blind = False
-            self._buf += data
-            out += data
-        self._pos += len(out)
-        self._trim()
-        return out
-
-    def _trim(self) -> None:
-        """Drop held bytes more than ``keep_behind`` before the read position, once
-        they are a quarter of what is held (so each byte is moved a bounded number
-        of times)."""
-        drop = self._pos - self._keep - self._start
-        if drop > 0 and drop >= max(len(self._buf) // 4, 1 << 16):
-            del self._buf[:drop]
-            self._start += drop
-
-
-def _take(buf: bytearray | _FileSpan, at: int, count: int) -> bytes:
-    """``count`` bytes of ``buf`` from index ``at``, fewer where it ends, copied
-    once: a ``bytearray`` slice then ``bytes`` would copy them twice, and a
-    search's window is 1 MiB."""
-    if isinstance(buf, _FileSpan):
-        return buf[at : at + count]
-    # Both views are released here, the slice too: a view still open when the
-    # window grows or trims ``buf`` makes that resize fail, and PyPy frees an
-    # unreleased one only at a later collection.
-    with memoryview(buf) as view, view[at : at + count] as part:
-        return bytes(part)
-
-
-# How many slices a plain file's window keeps (_FileSpan).
-_FILE_SLICES = 4
-
-
-class _FileSpan:
-    """The bytes a :class:`_FileWindow` holds, as the offsets they span in a plain
-    file: nothing is read until a slice of them is asked for.
-
-    The last :data:`_FILE_SLICES` slices read stay in memory, and a slice that starts
-    inside one reads only what lies past it: a search that starts again just after a
-    found header reads again the window the search before read, and a codec window
-    serves that from its buffer, so a flood of found headers does not read the file once
-    per header. More than one, because the look at the block after each found member's
-    data reads elsewhere between two searches. Each slice is one asked for: a search's
-    window, a look's step or a header. A slice longer than :data:`_FILE_SLICE_MAX`, such
-    as a long PAX header's, is not kept, and one the window has moved past is dropped,
-    so the window keeps at most :data:`_FILE_SLICES` times that."""
-
-    def __init__(self, inner: BinaryIO, start: int, length: int = 0) -> None:
-        self._inner = inner
-        self.start = start
-        self.length = length
-        self._slices: list[tuple[int, bytes]] = []
-
-    def __len__(self) -> int:
-        return self.length
-
-    def __getitem__(self, span: slice) -> bytes:
-        lo, hi, _ = span.indices(self.length)
-        if hi <= lo:
-            return b""
-        first, stop = self.start + lo, self.start + hi
-        slices = self._slices
-        for i, (at, held) in enumerate(slices):
-            if at <= first < at + len(held):
-                if stop <= at + len(held):
-                    if i:
-                        slices.insert(0, slices.pop(i))
-                    if first == at and stop == at + len(held):
-                        return held
-                    return held[first - at : stop - at]
-                del slices[i]
-                # One copy: the held tail through a view, then what lies past it.
-                with memoryview(held) as view:
-                    out = b"".join(
-                        (view[first - at :], self._read(at + len(held), stop))
-                    )
-                break
-        else:
-            out = self._read(first, stop)
-        if len(out) <= _FILE_SLICE_MAX:
-            slices.insert(0, (first, out))
-            del slices[_FILE_SLICES:]
-        return out
-
-    def _read(self, first: int, stop: int) -> bytes:
-        """The file's bytes from ``first`` to ``stop``, fewer only where it ends: a
-        read that comes back short is read on."""
-        inner = self._inner
-        inner.seek(first)
-        out = bytearray()
-        while len(out) < stop - first:
-            data = inner.read(stop - first - len(out))
-            if not data:
-                break
-            out += data
-        return bytes(out)
-
-    def __iadd__(self, data: bytes) -> Self:
-        # The codec window's read-through appends what it read; a file window
-        # overrides every move that reads (_FileWindow), so none appends here.
-        raise AssertionError("a file window never holds bytes it read")
-
-    def __delitem__(self, span: slice) -> None:
-        assert span.start is None and span.step is None, "only a prefix is dropped"
-        drop = min(span.stop, self.length)
-        self.start += drop
-        self.length -= drop
-        start = self.start
-        self._slices = [
-            (at, held) for at, held in self._slices if at + len(held) > start
-        ]
-
-
-class _FileWindow(_Window):
-    """A plain file's window: it holds the same offsets a codec stream's window
-    would (:class:`_Window`), so a salvage walk of a plain tar makes the same
-    moves and the same two passes as one of the same tar compressed, but it reads
-    only the bytes it is asked for, with a seek (:class:`_FileSpan`). A move
-    forward reads nothing it passes, and the held bytes are read again from the
-    file when asked for. ``size`` is the file's length: the held bytes stop there,
-    and reaching it is the stream's end."""
-
-    def __init__(self, inner: BinaryIO, offset: int, *, head: bytes, size: int) -> None:
-        super().__init__(inner, offset, head=b"", seekable=True)
-        self._size = size
-        self._buf = _FileSpan(inner, offset, min(len(head), max(0, size - offset)))
-        self._note_size()
-
-    @override
-    def _jumps(self, offset: int) -> bool:
-        return offset > self.end
-
-    @override
-    def _restart(self, offset: int) -> None:
-        super()._restart(offset)
-        self._buf = _FileSpan(self._inner, offset)
-
-    @override
-    def skip_to(self, offset: int, keep: int = 0) -> None:
-        if offset <= self.end:
-            return
-        stop = min(offset, self._size)
-        if stop - keep > self.end:
-            self._restart(stop - keep)
-        self._fill(stop)
-        self._drop_before(keep)
-        self._pos = self._start
-
-    @override
-    def _fill(self, offset: int) -> None:
-        stop = min(offset, self._size)
-        if stop > self.end:
-            buf = self._buf
-            assert isinstance(buf, _FileSpan)
-            buf.length += stop - self.end
-            self._blind = False
-        self._note_size()
-
-    def _note_size(self) -> None:
-        """Held bytes that reach the file's length reach its end, as a codec read
-        that came back empty there would say."""
-        if self.end >= self._size:
-            self.eof_at = self._size
-
-    @override
-    def read(self, size: int = -1, /) -> bytes:
-        if size < 0:
-            raise ValueError("a TAR walk's window is read in sized steps")
-        if self._pos > self.end:
-            self._reach(self._pos)
-            if self._pos > self.end:
-                return b""
-        self._fill(self._pos + size)
-        out = _take(self._buf, self._pos - self._start, size)
-        self._pos += len(out)
-        self._trim()
-        return out
-
-
 # Damaged headers (TarWalker._follow_damaged) ---------------------------------------
 
 # The most headers in a row that failed their checksum and that a walk follows, as for
@@ -3961,11 +3429,6 @@ _CLEAN_END_SCAN = 1 << 20
 # damaged header: the maintainer's ruling for a pipe (2026-11-21).
 _FORWARD_HOLD = 4 << 20
 
-# How far one step of the second pass's checked look decodes (_scan_toward).
-_SCAN_STEP = 1 << 20
-# The longest slice a plain file's window keeps (_FileSpan): a search's window or a
-# look's step, with the rest of a header that starts in its last block.
-_FILE_SLICE_MAX = max(WINDOW_SIZE, _SCAN_STEP) + BLOCKSIZE
 
 _FORWARD_HOLD_NOTE = (
     "; from a file, the walk could check the header its size points at and go on: "
@@ -3983,258 +3446,6 @@ _STREAMING_HOLD_NOTE = (
 # (_bare_next_header). Any other type needs its chain or the block after it.
 _BARE_DATA_TYPES = (b"0", b"\x00", b"7")
 _BARE_NO_DATA_TYPES = (b"1", b"2", b"5")
-
-
-# Salvage's header search (TarWalker.salvage_search) ----------------------------
-
-
-def passes_header_search(block: bytes) -> bool:
-    """Whether the 512-byte ``block`` passes salvage's header search: its checksum
-    matches, and it has the magic ``ustar\\0`` (POSIX, PAX) or ``ustar  \\0`` (GNU),
-    or it is a plausible v7 header (:func:`_plausible_v7`).
-
-    A checksum is a byte sum that a random block passes about once in 2**17; the
-    magic adds 48 bits. A v7 header has no magic: its checksum field must hold
-    octal text in range and its five number fields octal numbers, which a random
-    block passes far less often than its checksum (davi, 2026-11-26).
-    """
-    magic = block[257:265]
-    if magic[:6] == POSIX_MAGIC or magic == GNU_MAGIC:
-        try:
-            stored = parse_number(block[148:156])
-        except BadNumber:
-            return False
-    else:
-        plausible = _plausible_v7(block)
-        if plausible is None:
-            return False
-        stored = plausible
-    return _checksum_matches(block, stored) is not None
-
-
-# What a writer puts in a v7 header's checksum field: an optional leading NUL, then
-# spaces or zeros, octal digits, and a NUL or a space (GNU tar and tarfile write
-# "%06o\0 ", v7 and others "%6o\0 " or seven digits and a NUL). Bytes after it are
-# not read.
-_V7_CHECKSUM = re.compile(rb"\x00?[ ]*([0-7]+)(?:[\x00 ]|\Z)")
-# Any checksum: the sum of a block with 8 spaces in its checksum field is at least
-# 8 * 0x20 (the rest zeros) and below 0o377000 (davi's bound, above the 504 * 255 +
-# 256 that a block can sum to).
-_V7_CHECKSUM_RANGE = range(0o400, 0o377000 + 1)
-# A v7 number field: an optional leading NUL, spaces, at least one octal digit, then
-# a NUL, a space or the end of the field. No base-256: it needs GNU magic.
-_V7_NUMBER = re.compile(rb"\x00?[ ]*[0-7]+(?:[\x00 ]|\Z)")
-# The bytes a checksum field holds as text, as bit flags: 1 for each (the octal
-# digits, NUL and space), and 2 for a digit too (_checksum_text_at).
-_CHECKSUM_TEXT_BYTES = bytes(
-    3 if 0x30 <= c <= 0x37 else 1 if c in (0x00, 0x20) else 0 for c in range(256)
-)
-
-
-def _plausible_v7(block: bytes) -> int | None:
-    """The checksum a ``block`` with no magic stores, when it is a plausible v7
-    header: not a zero block, its checksum field octal text (not base-256) whose
-    value is in :data:`_V7_CHECKSUM_RANGE`, and its mode, uid, gid, size and mtime
-    octal numbers. ``None`` otherwise. The checksum itself is checked by the
-    caller."""
-    match = _V7_CHECKSUM.match(block[148:156])
-    if match is None:
-        return None
-    stored = int(match.group(1), 8)
-    if stored not in _V7_CHECKSUM_RANGE:
-        return None
-    for _name, lo, hi in _FIELDS:
-        if _V7_NUMBER.match(block[lo:hi]) is None:
-            return None
-    return stored
-
-
-# How many bytes of a search's window the header scans take at a time
-# (tar_header_search). Small enough that a header near the search's start ends the
-# scan early (a flood of found headers), and large enough that the text-checksum
-# scan's setup per stretch stays small next to the scan itself.
-_FIND_STRETCH = 64 * BLOCKSIZE
-
-
-def _ustar_at(window: bytes, start: int, last: int) -> int | None:
-    """The first block start from ``start`` to ``last`` (both block starts in
-    ``window``) whose block has the ``ustar`` magic and passes
-    :func:`passes_header_search`; ``None`` if none. It jumps from one ``ustar`` to
-    the next: most blocks hold none. The end bound lets a match start only at a
-    candidate's magic up to ``last``."""
-    look = start + 257
-    while True:
-        hit = window.find(b"ustar", look, last + 257 + 5)
-        at = hit - 257
-        if hit < 0 or at > last:
-            return None
-        if at % BLOCKSIZE == 0 and passes_header_search(window[at : at + BLOCKSIZE]):
-            return at
-        look = (at // BLOCKSIZE + 1) * BLOCKSIZE + 257
-
-
-def _checksum_text_at(window: bytes, start: int, last: int) -> int | None:
-    """The first block start from ``start`` to ``last`` (both block starts in
-    ``window``, ``start`` <= ``last``) whose checksum field holds only octal digits,
-    NULs and spaces, at least one digit among them, and that passes
-    :func:`passes_header_search`; ``None`` if none.
-
-    Each byte of the checksum field is taken for every block at once, as a strided
-    slice mapped to bit flags (``bytes.translate``, :data:`_CHECKSUM_TEXT_BYTES`)
-    and read as one integer with a byte per block. ANDed over the field's eight
-    bytes, bit 0 of a block's byte says all are text; ORed, bit 1 says one is a
-    digit. Only the blocks with both are checked, so the search runs no Python step
-    per block (davi, 2026-11-26). The digit keeps out a field of only spaces, which
-    indented source code has at byte 148 of about one block in fifteen."""
-    count = (last - start) // BLOCKSIZE + 1
-    stride_end = BLOCKSIZE * (count - 1) + 1
-    ones = int.from_bytes(b"\x01" * count, "big")
-    every = -1
-    some = 0
-    for k in range(148, 156):
-        at = start + k
-        flags = window[at : at + stride_end : BLOCKSIZE].translate(_CHECKSUM_TEXT_BYTES)
-        value = int.from_bytes(flags, "big")
-        every &= value
-        if not every & ones:
-            return None
-        some |= value
-    flags = (every & (some >> 1) & ones).to_bytes(count, "big")
-    index = flags.find(1)
-    while index >= 0:
-        at = start + index * BLOCKSIZE
-        if passes_header_search(window[at : at + BLOCKSIZE]):
-            return at
-        index = flags.find(1, index + 1)
-    return None
-
-
-@lru_cache(maxsize=1)
-def tar_header_search() -> HeaderSearch:
-    """Salvage's :class:`~archivey.internal.salvage.HeaderSearch` for TAR: every
-    512-block from the archive's start, each checked by
-    :func:`passes_header_search`.
-
-    Two scans, and the first hit of either: one jumps from one ``ustar`` to the
-    next, the other checks the blocks whose checksum field is text
-    (:func:`_checksum_text_at`), which a v7 header needs. A ustar header whose
-    checksum field holds other bytes (a tab, base-256) is found by the first."""
-
-    def find_header(window: bytes, start: int, stop: int) -> int | None:
-        # The last candidate position examined: before ``stop``, and with the whole
-        # block in the window.
-        last = min(len(window) - BLOCKSIZE, stop - 1)
-        if last < start:
-            return None
-        last -= (last - start) % BLOCKSIZE
-        # Both scans run over one stretch of the window at a time, so a search
-        # that finds a header near its start, as each of a run of headers does,
-        # scans that stretch and not the whole window.
-        lo = start
-        while lo <= last:
-            hi = min(last, lo + _FIND_STRETCH - BLOCKSIZE)
-            ustar_hit = _ustar_at(window, lo, hi)
-            before = hi if ustar_hit is None else ustar_hit - BLOCKSIZE
-            if before >= lo:
-                v7_hit = _checksum_text_at(window, lo, before)
-                if v7_hit is not None:
-                    return v7_hit
-            if ustar_hit is not None:
-                return ustar_hit
-            lo = hi + BLOCKSIZE
-        return None
-
-    return HeaderSearch(
-        find_header,
-        step=BLOCKSIZE,
-        max_header_size=BLOCKSIZE,
-        # What a look at a hinted offset runs over the bytes before it, v7 headers
-        # included (``SalvageSegments.confirm_hint``); the walk picks its own.
-        unaligned=tar_shifted_header_search(),
-        next_header=_block_after_data,
-        end_mark=bytes(BLOCKSIZE),
-    )
-
-
-@lru_cache(maxsize=1)
-def tar_unaligned_header_search() -> HeaderSearch:
-    """Salvage's search for a TAR header at any byte offset, where the walk's phase
-    is not proven (a later segment of a compressed stream, design §5): a block with
-    the ``ustar`` magic (POSIX or GNU) that passes :func:`passes_header_search`. A v7
-    header has no magic to anchor on, so this search takes none. It jumps from one
-    ``ustar`` to the next."""
-
-    def find_header(window: bytes, start: int, stop: int) -> int | None:
-        return _ustar_anywhere(window, start, min(len(window) - BLOCKSIZE, stop - 1))
-
-    return HeaderSearch(find_header, step=1, max_header_size=BLOCKSIZE)
-
-
-def _block_after_data(block: bytes) -> int | None:
-    """How far past the header ``block`` the block after its data starts, by its size
-    field; ``None`` when that does not read. A PAX record can override the size, and
-    some writers give a link one that has no data after it: the block there then fails
-    its check."""
-    try:
-        size = parse_number(block[124:136])
-    except BadNumber:
-        return None
-    return None if size < 0 else BLOCKSIZE + size + -size % BLOCKSIZE
-
-
-def _ustar_anywhere(window: bytes, start: int, last: int) -> int | None:
-    """The first offset from ``start`` to ``last`` where a block with the ``ustar``
-    magic passes :func:`passes_header_search`; ``None`` if none."""
-    look = start + 257
-    while look <= last + 257:
-        hit = window.find(b"ustar", look, last + 257 + 5)
-        if hit < 0:
-            return None
-        at = hit - 257
-        magic = window[hit : hit + 8]
-        if (magic[:6] == POSIX_MAGIC or magic == GNU_MAGIC) and passes_header_search(
-            window[at : at + BLOCKSIZE]
-        ):
-            return at
-        look = hit + 1
-    return None
-
-
-@lru_cache(maxsize=1)
-def tar_shifted_header_search() -> HeaderSearch:
-    """Salvage's search for a TAR header where the codec may have handed out a wrong
-    count of bytes (``salvage_segments.counts_exactly``): as
-    :func:`tar_unaligned_header_search` at every byte offset, and a v7 header, which
-    has no magic, where a block starts when no byte was lost. An intact codec stream
-    around a damaged tar is the case it keeps: nothing shifted there, and automake
-    wrote v7 tars by default for years."""
-
-    def find_header_at(window: bytes, start: int, stop: int, at: int) -> int | None:
-        last = min(len(window) - BLOCKSIZE, stop - 1)
-        # One stretch at a time, as tar_header_search scans.
-        lo = start
-        while lo <= last:
-            hi = min(last, lo + _FIND_STRETCH - 1)
-            ustar_hit = _ustar_anywhere(window, lo, hi)
-            before = hi if ustar_hit is None else ustar_hit - 1
-            first = lo + -(at + lo) % BLOCKSIZE
-            if first <= before:
-                v7_hit = _checksum_text_at(
-                    window, first, before - (before - first) % BLOCKSIZE
-                )
-                if v7_hit is not None:
-                    return v7_hit
-            if ustar_hit is not None:
-                return ustar_hit
-            lo = hi + 1
-        return None
-
-    def find_header(window: bytes, start: int, stop: int) -> int | None:
-        return find_header_at(window, start, stop, 0)
-
-    return HeaderSearch(
-        find_header, step=1, max_header_size=BLOCKSIZE, find_header_at=find_header_at
-    )
 
 
 class _HoldExceeded:
