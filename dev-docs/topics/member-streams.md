@@ -128,8 +128,9 @@ before any byte is out.
 The step reads bytes that the caller may not have asked for, and the source can fail at
 one of those. So an error of the source during `open()`, or during a read of a part, is
 dropped and the ordinary stream takes over: it reads no further than it is asked, and
-raises the error if the caller gets that far. A call that wants the whole file raises it
-at once, and so does any call once the caller has closed the source.
+raises the error if the caller gets that far. Three errors are raised at once: one in a
+call that wants the whole file, one in a read that the ordinary open makes too (a small
+ZIP member's), and one of a source that the caller has closed.
 
 `_whole_small_member` is the only caller of the hook (a test holds it to that). It runs
 inside a pass, which has the reader to itself, or under the claim of the reader's one
