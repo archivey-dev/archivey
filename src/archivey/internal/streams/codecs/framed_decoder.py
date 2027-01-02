@@ -41,6 +41,7 @@ from archivey.types import BlockStart
 
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
+    from archivey.internal.streams.block_ahead import BlockFinder
 
 
 # A stream's magic, as the bytes each position may hold; a codec lists one per kind of
@@ -313,8 +314,12 @@ class FramedDecoder(BaseDecoder):
         codec_name: str = "codec",
         plugin_states: bool = False,
         source: BinaryIO | None = None,
+        block_finder: BlockFinder | None = None,
     ) -> None:
         self._new = new_decompressor
+        # Finds the blocks to decode on threads (``block_ahead``), for a decompressor
+        # that takes them (``read_ahead``).
+        self._block_finder = block_finder
         # The data this decodes, which a handler's decompressor may read again
         # (``CodecCall.reopen_input``): only with ``plugin_states``, a handler's codec.
         self._source = source if plugin_states else None
@@ -434,7 +439,10 @@ class FramedDecoder(BaseDecoder):
         """The codec's own decompressor. A handler's is given ``reopen_input``, which
         reads the source again from ``start`` when it can seek."""
         if not self._plugin_states:
-            return self._new(restart)
+            built: Any = self._new(restart)
+            if self._block_finder is not None:
+                built.read_ahead(self._block_finder, start)
+            return built
         source = self._source
         new: Any = self._new
         if source is None or not source.seekable():
@@ -455,6 +463,7 @@ class FramedDecoder(BaseDecoder):
             codec_name=self._codec_name,
             plugin_states=self._plugin_states,
             source=inner,
+            block_finder=self._block_finder,
         )
 
     def _take_head(self, data: bytes) -> None:
@@ -1036,6 +1045,7 @@ def FramedDecompressorStream(
     source_origin: int = 0,
     find_point: FindPoint | None = None,
     owns_inner: bool = False,
+    block_finder: BlockFinder | None = None,
 ) -> DecompressorStream:
     """Decode a one-stream library decompressor's codec.
 
@@ -1058,6 +1068,7 @@ def FramedDecompressorStream(
             codec_name=codec_name,
             plugin_states=plugin_states,
             source=inner,
+            block_finder=block_finder,
         ),
         collector=collector,
         codec_name=codec_name,
@@ -1067,4 +1078,5 @@ def FramedDecompressorStream(
         source_origin=source_origin,
         find_point=find_point,
         owns_inner=owns_inner,
+        block_finder=block_finder,
     )

@@ -24,9 +24,8 @@ import sys
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, ParamSpec, Protocol, Self, TypeVar
+from typing import BinaryIO, ParamSpec, Protocol, Self, TypeVar
 
-from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection_cost import (
     DetectionBudget,
     DetectionCostReceipt,
@@ -34,10 +33,6 @@ from archivey.detection_cost import (
 )
 from archivey.internal.caller_stop import as_raised_to_caller, raise_as_source_failure
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
-from archivey.internal.excluded_libraries import (
-    NO_EXCLUSIONS,
-    LibrariesOff,
-)
 from archivey.internal.source import (
     ArchiveSource,
     raise_if_source_ended_early,
@@ -51,10 +46,6 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     source_byte_size,
 )
-from archivey.types import CompressionAlgorithm
-
-if TYPE_CHECKING:
-    from archivey.internal.diagnostics_collector import DiagnosticCollector
 
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
@@ -123,37 +114,8 @@ class PrefixWorkspace:
         source: str | Path | BinaryIO,
         budget: DetectionBudget,
         receipt: MutableDetectionCostReceipt | None = None,
-        *,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
-        excluded_libraries: LibrariesOff = NO_EXCLUSIONS,
-        excluded_methods: frozenset[CompressionAlgorithm] = frozenset(),
-        decoder_limits: DecoderLimits = DecoderLimits(),
-        collector: DiagnosticCollector | None = None,
-        name: str | None = None,
-        salvage: bool = False,
     ) -> None:
         self._budget = budget
-        # The caller's ``process_isolation``: where the probes' trial decodes run.
-        self.isolation = isolation
-        # The caller's ``DecoderLimits``: what the probes' trial decoders may reserve.
-        self.decoder_limits = decoder_limits
-        # Where a probe the cap refused is reported (``DETECTION_DECODER_LIMITED``),
-        # and the source's display name for it. ``None``: only logged.
-        self.collector = collector
-        self.name = name
-        # Whether the config asks for salvage mode, and whether the inner-container
-        # probe then met damage in a compressed stream's first decoded bytes.
-        self.salvage = salvage
-        self.inner_head_damaged = False
-        # The (tier, stream format) pairs already reported, so a step that refuses
-        # once per candidate reports once per pass.
-        self.cap_refusals_reported: set[tuple[str, str]] = set()
-        # The caller's ``FormatPolicy._libraries_off``: a probe does not decode with
-        # a package it names.
-        self.excluded_libraries = excluded_libraries
-        # The caller's ``FormatPolicy`` method entries: a probe does not run a filter
-        # one names, such as BCJ in an xz block (``StreamConfig.excluded_methods``).
-        self.excluded_methods = excluded_methods
         # A caller-supplied receipt accumulates across workspaces: ``detect_format``
         # passes one to both the stub pass and the sibling-volume pass.
         self._receipt = (

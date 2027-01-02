@@ -1245,9 +1245,11 @@ class ExtractionCoordinator:
         # Extract-prep: every pass enforces ListingLimits as it lists, so this only
         # decides when the listing happens. Most random-access readers list everything
         # first, so nothing is written from an archive over the limits; TAR and every
-        # streaming reader list as members arrive in the one pass
-        # (_list_before_extraction).
-        reader._list_before_extraction()
+        # streaming reader list as members arrive in the one pass, and a whole 7z reads
+        # its link targets there (_list_before_extraction).
+        reader._list_before_extraction(
+            chooses=selector is not None or self._filter is not None
+        )
 
         # The pass is driven through ``_stream_members()`` (``stream_members()`` given
         # this run's file-copy handling), which applies the selection (skipped members
