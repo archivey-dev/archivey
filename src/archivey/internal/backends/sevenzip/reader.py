@@ -2382,6 +2382,9 @@ class SevenZipReader(BaseArchiveReader):
                     self._report_unreadable_link_target(member, kept)
                 elif kept is not None and self._pass_fills_links:
                     self._fill_link_target_locked(member)
+                    # The target weighs up to four times the bytes charged when they
+                    # were kept: over a limit, refuse before the next member is written.
+                    self._listing_tracker.assert_within_limits()
                 return content
 
             with (

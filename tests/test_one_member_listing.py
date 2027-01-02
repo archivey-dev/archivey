@@ -933,6 +933,32 @@ def test_7z_policy_raising_for_a_disguised_target_refuses_before_writing(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_7z_extract_all_refuses_at_the_link_whose_target_crosses_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-ASCII target weighs more than its bytes, which are charged first."""
+    target = ("\u00e9" * 150).encode()
+    monkeypatch.setattr(
+        sevenzip_reader, "read_bounded_link_data", lambda *_, **__: target
+    )
+    with open_archive(_LINKS_SOLID, config=_NO_LINK_READS) as reader:
+        names = [m.name for m in reader.members()]
+        assert isinstance(reader, BaseArchiveReader)
+        weight = reader._listing_tracker.metadata_bytes
+    limits = ListingLimits(max_metadata_bytes=weight + len(target) + 100)
+    with open_archive(
+        _LINKS_SOLID, config=ArchiveyConfig(listing_limits=limits)
+    ) as reader:
+        with pytest.raises(ResourceLimitError):
+            reader.extract_all(tmp_path)
+        with pytest.raises(ResourceLimitError):
+            reader.members()
+    first_link = min(names.index(name) for name in _EXPECTED_TARGETS)
+    later = [name for name in names[first_link:] if not name.endswith("/")]
+    assert any(name not in _EXPECTED_TARGETS for name in later)
+    assert not any(os.path.lexists(tmp_path / name) for name in later)
+
+
 def test_7z_extract_all_of_a_selection_resolves_every_link(tmp_path: Path) -> None:
     """A selection can end the pass early, so the targets are listed first."""
     with open_archive(_LINKS_SOLID) as reader:
