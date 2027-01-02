@@ -4326,17 +4326,21 @@ class _OneFailedSeek(io.BytesIO):
 
 
 @pytest.mark.parametrize(
-    "blob",
+    "compress",
     [
-        pytest.param(lzma.compress(bytes(400_000)), id="xz"),
-        pytest.param(make_multi_member_lzip([bytes(400_000)]), id="lzip"),
+        pytest.param(lzma.compress, id="xz"),
+        pytest.param(lambda data: make_multi_member_lzip([data]), id="lzip"),
     ],
 )
 def test_trailing_data_is_reported_at_its_place_after_a_failed_seek(
-    blob: bytes,
+    compress: Callable[[bytes], bytes],
 ) -> None:
-    # The first read feeds the whole stream and some of what follows it. The scan for
-    # the size then leaves the source elsewhere, and no later read feeds anything.
+    # The first read feeds the rest of the stream and some of what follows it. The scan
+    # for the size then leaves the source elsewhere, and no later read feeds anything.
+    # The stream is larger than the buffer over the source (128 KiB since Python 3.15),
+    # so that the seek back reaches the source.
+    data = random.Random(1).randbytes(300_000)
+    blob = compress(data)
     source = _OneFailedSeek(blob + b"other" * 100_000)
     told: list[Any] = []
     with open_stream(
@@ -4345,10 +4349,10 @@ def test_trailing_data_is_reported_at_its_place_after_a_failed_seek(
         config=ArchiveyConfig(use_rapidgzip="off"),
         on_diagnostic=lambda diagnostic: told.append(diagnostic.context),
     ) as stream:
-        assert stream.read(10) == bytes(10)
-        source.at = source.tell()
-        assert source.at > len(blob)
+        assert stream.read(len(data) - 10) == data[:-10]
+        step = decompressor_stream.FEED_SLICE
+        source.at = (len(blob) // step + 1) * step
         with pytest.raises(OSError, match="once"):
             stream.seek(0, io.SEEK_END)
-        assert stream.read() == bytes(400_000 - 10)
+        assert stream.read() == data[-10:]
     assert [context.observed_bytes for context in told] == [len(blob)]
