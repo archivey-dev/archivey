@@ -165,6 +165,8 @@ class BlockJobs(Generic[T]):
         self._waiting: deque[_Job[T]] = deque()
         # Dropped while a thread was in it. It counts until the thread lets go of it.
         self._leaving: set[_Job[T]] = set()
+        # Bytes of input let go of meanwhile, which those threads may still have.
+        self.input_left = 0
         # The turn of each thread at work, here and in the pool.
         self._running: set[_Turn] = set()
         # The output of the block taken last, which the decoder gives out bit by bit.
@@ -184,6 +186,7 @@ class BlockJobs(Generic[T]):
         self._memory = 0
         self.drop_all()
         self._leaving.clear()
+        self.input_left = 0
         self._count()
 
     @property
@@ -194,7 +197,7 @@ class BlockJobs(Generic[T]):
         return self._taken + sum(job.held for job in jobs)
 
     def _count(self) -> None:
-        self._share.hold(self._held)
+        self._share.hold(self._held + self.input_left)
 
     @property
     @_on_the_reader
@@ -217,8 +220,17 @@ class BlockJobs(Generic[T]):
                 self._crowded
                 or len(self._jobs) >= self._window
                 or held > self._max_output
-                or not self._share.fits(held)
+                or not self._share.fits(held + self.input_left)
             )
+
+    @_on_the_reader
+    def leave_input(self, size: int) -> None:
+        """Count ``size`` bytes of input that the stream lets go of in ``input_left``
+        until no thread is in a block that was dropped."""
+        with self._changed:
+            if self._leaving:
+                self.input_left += size
+                self._count()
 
     @property
     def needs_from(self) -> int | None:
@@ -303,7 +315,9 @@ class BlockJobs(Generic[T]):
             fits = not self._crowded
             if fits and size is not None:
                 held = self._held + size
-                fits = held <= self._max_output and self._share.try_hold(held)
+                fits = held <= self._max_output and self._share.try_hold(
+                    held + self.input_left
+                )
             if fits:
                 job.held = size or 0
                 self._jobs[key] = job
@@ -462,6 +476,8 @@ class BlockJobs(Generic[T]):
                     job.held = 0 if out is None else job.size or len(out)
                     job.done = True
                     self._leaving.discard(job)
+                    if not self._leaving:
+                        self.input_left = 0
                     self._count()
                     self._changed.notify_all()
             # Not held while this thread waits for the lock.
@@ -474,7 +490,7 @@ class BlockJobs(Generic[T]):
             if job.size is not None:
                 return True  # counted when it was added
             held = self._held - job.held + size
-            if held > self._max_output or not self._share.fits(held):
+            if held > self._max_output or not self._share.fits(held + self.input_left):
                 return False
             job.held = size
             self._count()
@@ -564,6 +580,9 @@ class InputAhead:
     in ``decode_pool`` too. When others leave no room there, the stream reads no further
     ahead, and the block the ``finder`` is in is given up.
 
+    A thread can still be in a block that was dropped, with its input. So what is let go
+    of here then counts in ``held`` until no thread is in such a block.
+
     The stream feeds the same pieces in the same order as without this.
     """
 
@@ -591,14 +610,22 @@ class InputAhead:
 
     def reset(self) -> None:
         self.active = self.stopped = self.ended = False
+        # In this order, since an interrupt can stop it between any two lines.
+        self.finder.jobs.clear()
+        self.finder.jobs.leave_input(self.read_to - self._start)
         self._pieces.clear()
         self._start = self._fed = self.read_to
         self._next = 0
         self._count()
-        self.finder.jobs.clear()
 
     @property
     def held(self) -> int:
+        return self._here + self.finder.jobs.input_left
+
+    @property
+    def _here(self) -> int:
+        """:attr:`held` without what was let go of, which ``jobs`` counts in the
+        pool."""
         return self.read_to - self._start
 
     @property
@@ -615,7 +642,7 @@ class InputAhead:
             and unfed < max(_FIRST_AHEAD, self._fed - self._from)
             and not self.finder.full
             and self.held + size <= self.finder.jobs.max_input
-            and self._share.try_hold(self.held + size)
+            and self._share.try_hold(self._here + size)
         )
 
     def stop(self) -> None:
@@ -624,7 +651,7 @@ class InputAhead:
         self._count()
 
     def _count(self) -> None:
-        self._share.hold(self.held)
+        self._share.hold(self._here)
 
     def add(self, piece: bytes) -> None:
         """The source's next bytes, or ``b""`` at its end."""
@@ -641,13 +668,14 @@ class InputAhead:
         self._drop_unneeded()
         if self.held > self.finder.jobs.max_input:
             # Only a read for the decoder itself passes the limit, and that has every
-            # byte before this piece. So the block that is open does not fit, or the one
-            # that this piece ends. Any other job starts where no block does: the
-            # decoder would have taken it by now.
+            # byte before this piece. So the block that is open does not fit beside what
+            # threads still have of dropped ones, or the one that this piece ends does
+            # not. Any other job starts where no block does: the decoder would have
+            # taken it by now.
             self.finder.give_up()
             self.finder.jobs.drop_all()
             self._drop_unneeded()
-        elif not self._share.fits(self.held):
+        elif not self._share.fits(self._here):
             self.finder.give_up()
             self._drop_unneeded()
         self._count()
@@ -670,7 +698,10 @@ class InputAhead:
                 keep = min(keep, needed)
         pieces = self._pieces
         while self._next and self._start + len(pieces[0]) <= keep:
-            self._start += len(pieces.popleft())
+            size = len(pieces[0])
+            self.finder.jobs.leave_input(size)
+            pieces.popleft()
+            self._start += size
             self._next -= 1
 
     def between(self, start: int, end: int) -> list[memoryview]:

@@ -641,10 +641,12 @@ def test_the_input_held_stays_within_its_limit(
     def watch(self: InputAhead, piece: bytes) -> None:
         alone = not self.waiting
         add(self, piece)
-        assert self.held == sum(map(len, self._pieces))
+        # Without what threads still have of dropped blocks.
+        own = self.read_to - self._start
+        assert own == sum(map(len, self._pieces))
         limit = self.finder.jobs.max_input
-        assert self.held <= limit or (alone and self.held <= len(piece))
-        held.append(self.held)
+        assert own <= limit or (alone and own <= len(piece))
+        held.append(own)
 
     monkeypatch.setattr(InputAhead, "add", watch)
     limits = DecoderLimits(max_decoder_memory=cap)
@@ -1213,6 +1215,56 @@ def test_which_configs_give_no_jobs(change: dict[str, Any]) -> None:
     )
     assert block_jobs(config, dictionaries=True) is not None
     assert block_jobs(dataclasses.replace(config, **change), dictionaries=True) is None
+
+
+@pytest.mark.parametrize("how", ["reset", "fed"])
+def test_the_input_of_a_dropped_block_counts_until_its_thread_lets_go(
+    how: str,
+) -> None:
+    """The threads still have all of it, so the next input has to fit beside it."""
+    jobs = BlockJobs(2, 4 * 1000)
+    finder = bzip2_ahead.Bzip2BlockFinder(jobs)
+    ahead = InputAhead(finder)
+    ahead.start(0)
+    for _ in range(3):
+        ahead.add(bytes(300))
+    began, go_on = threading.Semaphore(0), threading.Event()
+
+    def decode(views: list[memoryview], reserve: Any) -> None:
+        began.release()
+        assert go_on.wait(10)
+        assert sum(map(len, views)) == 300
+
+    for n in range(2):  # both point into the second piece
+        views = ahead.between(300 * n + 150, 300 * n + 450)
+        jobs.add(n, 300 * n + 150, 300 * n + 450, functools.partial(decode, views))
+    for _ in range(2):
+        assert began.acquire(timeout=10)
+    if how == "reset":
+        ahead.reset()
+        ahead.start(0)
+    else:
+        jobs.drop_all()
+        for _ in range(3):
+            assert ahead.take()
+    assert ahead.held == 900
+    assert ahead.wants(100)
+    assert not ahead.wants(101)
+    ahead.add(bytes(300))  # the decoder itself needs it
+    assert ahead.held == 1200
+    go_on.set()
+    _wait_until(lambda: not _decoding())
+    assert ahead.held == 300
+    assert ahead.wants(700)
+    # The next block dropped does not bring the old count back.
+    go_on.clear()
+    jobs.add(2, 0, 300, functools.partial(decode, [memoryview(bytes(300))]))
+    assert began.acquire(timeout=10)
+    jobs.drop_all()
+    assert ahead.held == 300
+    assert ahead.wants(700)
+    go_on.set()
+    _wait_until(lambda: not _decoding())
 
 
 def test_input_ahead_gives_the_pieces_back_in_order() -> None:

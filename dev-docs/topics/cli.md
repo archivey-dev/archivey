@@ -182,7 +182,33 @@ Errors of the transport (`OSError`, `aiohttp.ClientError`, a missing backend) ex
   tool counts an empty folder, which git drops. They are equal only for an archive with
   no empty folder. Git's SHA-256 repositories are not covered.
 
-## 6. Where the tests are
+## 6. Decisions
+
+- **Commands are bare words, with one letter as a short form, and never options.** So an
+  option is always an option. Rejected: `-x` and `-l` as in `unzip` and `tar`, beside
+  the words or in their place, which would leave two spellings for one thing.
+- **`list` is what happens without a command, because it only reads.** The worst that a
+  file named like a command can cause is a listing nobody asked for. A command that
+  writes always has to be typed.
+- **The destination is always `-d`.** In `extract a.zip out '*.py'` nothing says whether
+  `out` is a folder or a pattern, and looking on the disk for the answer would make one
+  command mean two things on two machines.
+- **One archive for each call.** The words after it are patterns, so a second archive
+  could not be told from one. A shell loop does the same job.
+- **`--exclude` has no short form, and there is no `--include`.** `x` is `extract`, and
+  the patterns already include.
+- **`2` is a usage error, because `argparse` exits with it.** The other codes are chosen
+  around that.
+- **`argparse`, not Click or Typer.** The command comes with every install, and the core
+  has no dependencies ([ADR 0011](../decisions/0011-zero-dependency-core.md)). One of
+  them would end one of the two.
+- **`-d .` is the way to spread an archive over the current directory.** Rejected:
+  making that the default, as `unzip`, `tar` and `7z` do, and an option of its own for
+  it.
+- **The command renames by default where the library raises.** A person at a terminal
+  wants the files. A program should say what it wants.
+
+## 7. Where the tests are
 
 `test_cli.py` and the `test_cli_*.py` files: `extract_smart_dest` for §2, `error_output`
 `json` and `hash` for §3, `reading_options` for the options of §1, `urls` for §4,

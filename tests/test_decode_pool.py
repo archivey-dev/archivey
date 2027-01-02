@@ -391,6 +391,29 @@ def test_a_dropped_block_counts_in_the_pool_until_its_thread_lets_go() -> None:
     _wait_until(lambda: not POOL._held)
 
 
+def test_the_input_of_a_dropped_block_leaves_the_pool_with_its_thread() -> None:
+    """Also when the stream is closed by then, and counts nothing again."""
+    _wait_until_empty()
+    finder = _Never()
+    jobs = finder.jobs
+    ahead = InputAhead(finder)
+    ahead.start(0)
+    ahead.add(bytes(300))
+    begun, go_on = threading.Event(), threading.Event()
+
+    def decode(reserve: Any) -> None:
+        begun.set()
+        assert go_on.wait(10)
+
+    jobs.add(0, 0, 300, decode)
+    assert begun.wait(10)
+    ahead.reset()
+    assert sum(POOL._held.values()) == ahead.held == 300  # and not twice
+    go_on.set()
+    _wait_until(lambda: not POOL._held)
+    assert ahead.held == 0
+
+
 def test_the_input_ahead_grows_with_what_was_read() -> None:
     """A read that stops early has fetched at most about twice what it needed."""
 
