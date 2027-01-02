@@ -5247,6 +5247,7 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
             f"{plugin.__name__}: extension {ext!r} is already claimed by "
             f"{owner.display_name}"
         )
+    get_registry().check_new_signatures(plugin.__name__, entry.magic)
     return fmt
 
 
@@ -5438,14 +5439,7 @@ def register_found(
     if registry.hinted_package(entry.format.container) == provider:
         return _register_hinted(registry, who, entry, provider=provider, load=load)
     _check_entry(who, entry)
-    taken = {(sig.offset, sig.magic): sig.format for sig in registry.magic_entries()}
-    for offset, data in entry.magic:
-        owner = taken.get((offset, data))
-        if owner is not None:
-            raise ArchiveyUsageError(
-                f"{who}: its signature 0x{data.hex()} at offset {offset} is "
-                f"{owner.display_name}'s"
-            )
+    registry.check_new_signatures(who, entry.magic)
     if entry.salvage:
         # After the checks of its name and signatures, which no change to this key
         # would pass.

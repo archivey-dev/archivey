@@ -78,6 +78,7 @@ HOOKS: Mapping[str, str] = MappingProxyType(
         "_awaiting_spanning_checks": "Members of each spanning check that has not passed.",
         "_run_spanning_passes": "Run the checks no member read reaches.",
         # --- Extraction -------------------------------------------------------------------
+        "_list_before_extraction": "List before an extraction, if this reader does.",
         "_check_extraction_dest": "Refuse a destination the reader's source reads back.",
         # --- A listing that settles after its one pass (the ZIP pipe reader) --------------
         "_iter_pass": "iter(reader), to hand out the reader's own copy of each member.",
@@ -123,6 +124,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         # --- Link targets stored as member data -------------------------------------------
         "_resolve_link_target": "Run _ensure_link_target at most once per member.",
         "_link_target_from_data": "Fill link_target from the member's data.",
+        "_fill_link_target_locked": "Read and weigh a target, inside _record_once.",
         "_report_unreadable_link_target": "Leave a link listed, targetless and reported.",
         # --- Checks that span members -----------------------------------------------------
         "_note_unraised_spanning": "Keep a failed spanning check no read raised.",
@@ -133,6 +135,7 @@ HELPERS: Mapping[str, str] = MappingProxyType(
         "_track_decompressed": "Count a stream's decoded bytes and draw them from the nest.",
         "_member_ratio_check": "The ratio guard for data the reader decodes by itself.",
         "_budget_drawn": "Draw a decode stage's bytes from the nest account.",
+        "_codec_stage": "Count and ratio-check one decode of the archive's own codec.",
         "_track_source_seeks": "Count the source's seeks when measurement is on.",
         "_seek_handle_wrapper": "The seek-counting wrapper for a SharedSource.",
         "_buffered_forward_source": "The buffer a streaming walk reads the archive through.",
@@ -150,6 +153,7 @@ FLAGS: Mapping[str, str] = MappingProxyType(
         "_MEMBER_LIST_UPFRONT": "The full member list needs no further scan.",
         "_LINK_TARGETS_IN_DATA": "A symlink's target can be stored as member data.",
         "_DECODES_AHEAD": "The reader's passes use _decode_ahead_threads.",
+        "_SMALL_MEMBER_KEEP": "The largest member open() reads whole; -1 for none.",
         "_SMALL_MEMBER_LEVEL": "What _small_member_data's checks prove of a member.",
         "_STREAM_HOLDS": "What a compressed stream is around, for a damage report.",
     }

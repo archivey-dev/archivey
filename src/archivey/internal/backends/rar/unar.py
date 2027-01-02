@@ -98,11 +98,6 @@ REFUSE_TOO_MANY_SELECTED = (
 )
 
 
-def unar_entry_index(archive: RarArchive) -> dict[int, int]:
-    """``id(member info)`` to its ``unar -i`` index."""
-    return {id(info): index for index, info in enumerate(archive.members)}
-
-
 def _carries_no_data(info: RarMemberInfo) -> bool:
     """A directory or a RAR5 redirect: the entry has a header and no data to decode.
 
@@ -202,15 +197,15 @@ def _place_entries(
         if _emits_unknown_size(info):
             unknown.append(info)
             continue
-        offsets[id(info)] = position
+        offsets[info.index] = position
         if unknown:
-            before[id(info)] = len(unknown)
+            before[info.index] = len(unknown)
         position += unar_emitted_size(info)
     return offsets, before, unknown
 
 
 def unar_pipe_offsets(archive: RarArchive) -> dict[int, int]:
-    """``id(member info)`` to where its bytes start in an all-entries ``unar`` run.
+    """Archive index to where its bytes start in an all-entries ``unar`` run.
 
     An entry of unknown size has none, and the offsets after it leave its bytes out
     (:func:`_place_entries`).
@@ -258,7 +253,7 @@ def unar_dictionary_costs(archive: RarArchive) -> list[tuple[int, int]]:
 
 
 def _rar5_solid_after_empty(archive: RarArchive) -> set[int]:
-    """``id``s of RAR5 solid members that ``unar`` 1.10 does not decode.
+    """Archive indices of RAR5 solid members that ``unar`` 1.10 does not decode.
 
     Measured with ``unar`` 1.10.1 (SIGSEGV) and XADMaster 1.10.8 (exit 0, no data): a
     member with data that comes after an empty file or a directory in a RAR5 solid
@@ -276,7 +271,7 @@ def _rar5_solid_after_empty(archive: RarArchive) -> set[int]:
         if _measured_redirect(info):
             continue
         if seen_empty and not _carries_no_solid_data(info):
-            refused.add(id(info))
+            refused.add(info.index)
         if _carries_no_solid_data(info):
             seen_empty = True
     return refused
@@ -299,7 +294,8 @@ def _measured_redirect(info: RarMemberInfo) -> bool:
 
 
 def _rar4_solid_after_encrypted(archive: RarArchive) -> set[int]:
-    """``id``s of RAR 2.x-4.x members whose solid stream holds encrypted data before them.
+    """Archive indices of RAR 2.x-4.x members whose solid stream holds encrypted data
+    before them.
 
     To decode such a member, ``unar`` decodes the solid stream from its start, and
     that includes the encrypted data it returns nothing for. The streams are the ones
@@ -319,7 +315,7 @@ def _rar4_solid_after_encrypted(archive: RarArchive) -> set[int]:
         if _needs_password(archive, info):
             tainted = True
         elif tainted:
-            refused.add(id(info))
+            refused.add(info.index)
     return refused
 
 
@@ -340,8 +336,8 @@ class SolidAfterUndecodable:
 def solid_after_undecodable(
     archive: RarArchive,
 ) -> dict[int, SolidAfterUndecodable]:
-    """``id``s of the payload members that a member ahead of them that no program can
-    decode keeps from being decoded, each mapped to why.
+    """Archive indices of the payload members that a member ahead of them that no
+    program can decode keeps from being decoded, each mapped to why.
 
     That member is one of an unknown compression version, or one whose encryption record
     is damaged (:attr:`RarMemberInfo.encryption_damaged`). ``unrar`` stops at the second
@@ -385,9 +381,9 @@ def solid_after_undecodable(
         # Only payload members are read, so only they are recorded.
         if info.is_payload_file():
             if decoded and in_stream is not None:
-                blocked[id(info)] = SolidAfterUndecodable(in_stream, same_stream=True)
+                blocked[info.index] = SolidAfterUndecodable(in_stream, same_stream=True)
             elif first is not None and archive.is_solid:
-                blocked[id(info)] = SolidAfterUndecodable(first, same_stream=False)
+                blocked[info.index] = SolidAfterUndecodable(first, same_stream=False)
         if decoded and (
             info.unknown_compression_version() is not None
             or (info.encryption_damaged and info.compress_size)
@@ -470,7 +466,6 @@ class UnarRarPolicy:
 
     def __init__(self, archive: RarArchive) -> None:
         self._archive = archive
-        self._index = unar_entry_index(archive)
         self._solid_after_empty = _rar5_solid_after_empty(archive)
         self._solid_after_encrypted = _rar4_solid_after_encrypted(archive)
         # Only the blocker's own stream: ``unar`` reads a later one (see the function).
@@ -485,7 +480,7 @@ class UnarRarPolicy:
         self._pass_offsets: dict[int, int] = {}
         self._pass_unknown_before: dict[int, int] = {}
         self._pass_unknown: list[RarMemberInfo] = []
-        # ``id`` of each entry a run that names entries (``_pass_indexes``) holds,
+        # The index of each entry a run that names entries (``_pass_indexes``) holds,
         # placed or not (``unar_pipe_offsets``).
         self._pass_selected: set[int] = set()
         if self._archive_refusal is None:
@@ -508,7 +503,7 @@ class UnarRarPolicy:
         for info in payload:
             reason = self.member_refusal(info)
             if reason is not None:
-                self._pass_refusals[id(info)] = reason
+                self._pass_refusals[info.index] = reason
         if not self._pass_refusals:
             self._pass_offsets, self._pass_unknown_before, self._pass_unknown = (
                 _place_entries(walked)
@@ -516,21 +511,18 @@ class UnarRarPolicy:
             return
         selected: list[RarMemberInfo] = []
         for info in payload:
-            if id(info) in self._pass_refusals:
+            if info.index in self._pass_refusals:
                 continue
             if len(selected) == MAX_SELECTED_ENTRIES:
-                self._pass_refusals[id(info)] = REFUSE_TOO_MANY_SELECTED
+                self._pass_refusals[info.index] = REFUSE_TOO_MANY_SELECTED
                 continue
             selected.append(info)
-        self._pass_selected = {id(info) for info in selected}
+        self._pass_selected = {info.index for info in selected}
         # Each selected member is a payload file: it writes ``file_size`` bytes.
         self._pass_offsets, self._pass_unknown_before, self._pass_unknown = (
             _place_entries(selected)
         )
-        self._pass_indexes = [self._index[id(info)] for info in selected]
-
-    def entry_index(self, info: RarMemberInfo) -> int:
-        return self._index[id(info)]
+        self._pass_indexes = [info.index for info in selected]
 
     def member_refusal(self, info: RarMemberInfo) -> str | None:
         """Why ``unar`` must not read this member on its own, or ``None``."""
@@ -541,12 +533,12 @@ class UnarRarPolicy:
         version = info.unknown_compression_version()
         if version is not None:
             return REFUSE_UNKNOWN_COMPRESSION.format(version=version)
-        block = self._solid_after_undecodable.get(id(info))
+        block = self._solid_after_undecodable.get(info.index)
         if block is not None:
             return solid_after_undecodable_reason(block)
         if _rar4_encrypted(self._archive, info):
             return REFUSE_RAR4_ENCRYPTED
-        if id(info) in self._solid_after_encrypted:
+        if info.index in self._solid_after_encrypted:
             return REFUSE_RAR4_AFTER_ENCRYPTED
         if self._archive_refusal == REFUSE_HEADER_ENCRYPTED_VOLUMES:
             return self._archive_refusal
@@ -556,7 +548,7 @@ class UnarRarPolicy:
             and not info.is_stored
         ):
             return REFUSE_RAR15
-        if id(info) in self._solid_after_empty:
+        if info.index in self._solid_after_empty:
             return REFUSE_RAR5_SOLID_AFTER_EMPTY
         return None
 
@@ -574,7 +566,7 @@ class UnarRarPolicy:
         """
         if self._archive_refusal is not None:
             return self._archive_refusal
-        return self._pass_refusals.get(id(info))
+        return self._pass_refusals.get(info.index)
 
     def solid_pass_emits_data(self) -> bool:
         """Whether the solid pass's run writes at least one byte when it decrypts.
@@ -587,7 +579,7 @@ class UnarRarPolicy:
             return any(
                 info.file_size > 0
                 for info in self._archive.members
-                if id(info) in self._pass_selected
+                if info.index in self._pass_selected
             )
         return any(
             unar_emitted_size(info) > 0
@@ -614,7 +606,7 @@ class UnarRarPolicy:
                 if self._pass_indexes is None
                 else self._archive.members
             )
-            if self._pass_indexes is None or id(info) in self._pass_selected
+            if self._pass_indexes is None or info.index in self._pass_selected
         )
 
     def solid_pass_offset(self, info: RarMemberInfo) -> int | None:
@@ -624,12 +616,12 @@ class UnarRarPolicy:
 
         ``None`` for a member of unknown size: the pass reads it on its own.
         """
-        return self._pass_offsets.get(id(info))
+        return self._pass_offsets.get(info.index)
 
     def solid_pass_unknown_before(self, info: RarMemberInfo) -> int:
         """How many members of unknown size have bytes before ``info``'s in the run:
         the first that many of :attr:`solid_pass_unknown`."""
-        return self._pass_unknown_before.get(id(info), 0)
+        return self._pass_unknown_before.get(info.index, 0)
 
     @property
     def solid_pass_unknown(self) -> list[RarMemberInfo]:

@@ -96,19 +96,17 @@ class _TeeBlock(DelegatingStream):
 class FileCopySources:
     """The sources of a solid pass's file copies, kept as the pipe passes them.
 
-    A member is keyed by ``id()`` of its one ``ArchiveMember`` object, which the
-    reader keeps alive; ``_member_id`` is not assigned yet when a streaming pass
-    starts. ``copies`` counts, for the key of every member a copy in the pass reads,
-    how many copies read it.
-    The pass calls :meth:`register` with each such member's pipe range as it reaches
-    it, before any read can move the pipe past it, and builds its block reader over
-    :meth:`tee`. ``try_spool(size)`` charges the spool budget and says whether
-    ``size`` more bytes may go to the temporary file; ``release_spool(size)`` gives
-    a charge back. Charging only when a source's first byte arrives means a pass that
-    reads nothing writes nothing, and the pass has already made any copy of the
-    archive source it needs (that copy comes before the decompressor that produces
-    the byte), so a keep never takes the allowance that copy needed. ``keep(key)``,
-    when given, is asked at that same first byte; ``False`` leaves the source unkept.
+    A member is keyed by its archive index. ``copies`` counts, for the key of every
+    member a copy in the pass reads, how many copies read it. The pass calls
+    :meth:`register` with each such member's pipe range as it reaches it, before any
+    read can move the pipe past it, and builds its block reader over :meth:`tee`.
+    ``try_spool(size)`` charges the spool budget and says whether ``size`` more bytes
+    may go to the temporary file; ``release_spool(size)`` gives a charge back. Charging
+    only when a source's first byte arrives means a pass that reads nothing writes
+    nothing, and the pass has already made any copy of the archive source it needs (that
+    copy comes before the decompressor that produces the byte), so a keep never takes
+    the allowance that copy needed. ``keep(key)``, when given, is asked at that same
+    first byte; ``False`` leaves the source unkept.
 
     The pass calls :meth:`copy_reached` as it reaches each copy, and :meth:`advance`
     as it reaches each member, after it has closed the previous member's stream. A

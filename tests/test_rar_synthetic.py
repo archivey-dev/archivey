@@ -29,7 +29,12 @@ from archivey.exceptions import (
     ResourceLimitError,
     TruncatedError,
 )
-from archivey.internal.backends.rar import reader as rr, synthetic as rs
+from archivey.internal.backends.rar import (
+    dictionary_cost as dc,
+    passes as rp,
+    reader as rr,
+    synthetic as rs,
+)
 from archivey.internal.backends.rar.crypto import RarKdfCache
 from archivey.internal.backends.rar.headers import RarArchive, RarMemberInfo
 from archivey.internal.backends.rar.parser import parse_rar_archive
@@ -863,13 +868,11 @@ def test_the_chain_dictionary_counts_the_stream_alone() -> None:
     group's window and bytes, not the archive's from its start."""
     with open_archive(_FIXTURES / "solid_groups__.rar") as reader:
         assert isinstance(reader, RarReader)
-        from archivey.internal.backends.rar.reader import _chain_dictionary_cost
-
         members = reader._archive.members
         last = len(members) - 1
         span = rs.solid_chain(members, last)
         assert span.start > 0, "the fixture's last member starts a later group"
-        cost = _chain_dictionary_cost(members, span)
+        cost = dc.chain_dictionary_cost(members, span)
         assert cost.count <= sum(members[i].file_size for i in span)
         assert cost.declarer >= span.start
 
@@ -912,7 +915,7 @@ def _pass_bytes(source: object, **kwargs: object) -> dict[str, bytes]:
 
 
 # Below twice the run cap, so every solid stream runs on its own.
-_ONE_STREAM_PER_RUN = 2 * rr._SYNTHETIC_IN_PLACE_THRESHOLD - 1
+_ONE_STREAM_PER_RUN = 2 * rp.RUN_BYTES - 1
 
 
 def _refuse_whole_copy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1110,7 +1113,7 @@ def test_a_batch_file_that_cannot_be_made_gives_its_charge_back(
     monkeypatch.setattr(rr, "SyntheticArchive", _FailingFirstFile)
     with open_archive(BytesIO(path.read_bytes())) as reader:
         assert isinstance(reader, RarReader)
-        assert reader._nonsolid_pass_batches()
+        assert rp.plan_batches(reader)
         got = {
             member.name: stream.read()
             for member, stream in reader.stream_members()
@@ -1132,7 +1135,7 @@ def test_a_solid_run_file_that_cannot_be_made_gives_its_charge_back(
         assert isinstance(reader, RarReader)
         packed = [m.compress_size for m in reader._archive.members]
     # Two runs, as in test_a_solid_pass_over_a_stream_joins_small_streams_into_runs.
-    monkeypatch.setattr(rr, "_pass_run_bytes", lambda limits: sum(packed[:4]))
+    monkeypatch.setattr(rp, "pass_run_bytes", lambda limits: sum(packed[:4]))
     monkeypatch.setattr(_FailingFirstFile, "failed", False)
     monkeypatch.setattr(rr, "SyntheticArchive", _FailingFirstFile)
     with open_archive(BytesIO(path.read_bytes())) as reader:
@@ -1189,7 +1192,7 @@ def test_a_solid_pass_over_a_stream_joins_small_streams_into_runs(
         packed = [m.compress_size for m in reader._archive.members]
     cap = sum(packed[:4])
     assert cap < sum(packed)
-    monkeypatch.setattr(rr, "_pass_run_bytes", lambda limits: cap)
+    monkeypatch.setattr(rp, "pass_run_bytes", lambda limits: cap)
     live = _LiveFiles(monkeypatch)
     _refuse_whole_copy(monkeypatch)
     assert _pass_bytes(BytesIO(path.read_bytes())) == expected
@@ -1231,12 +1234,12 @@ def test_a_run_of_solid_streams_starts_where_no_later_member_needs_the_ones_befo
         assert isinstance(reader, RarReader)
         members = reader._archive.members
         stored, target = members[3], members[4]
-        assert rs.solid_run_starts(members[:5]) == {id(members[0])}
+        assert rs.solid_run_starts(members[:5]) == {0}
         target.file_solid = False
         assert rs.solid_run_starts(members[:5]) == {
-            id(members[0]),
-            id(stored),
-            id(target),
+            0,
+            stored.index,
+            target.index,
         }
 
 
@@ -1246,7 +1249,7 @@ def test_a_solid_pass_over_a_stream_does_not_start_a_run_at_a_stored_member(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     data, name = _solid_with(b"stored.bin", b"s" * 60, stored=True, position=3)
-    monkeypatch.setattr(rr, "_pass_run_bytes", lambda limits: 1)
+    monkeypatch.setattr(rp, "pass_run_bytes", lambda limits: 1)
     got = _pass_bytes(BytesIO(data))
     assert got.pop("stored.bin") == b"s" * 60
     assert name in got
@@ -1266,7 +1269,7 @@ def test_a_failed_run_ends_the_pass_pipe() -> None:
             return None
         return BytesIO(data), lambda: None
 
-    block = SolidBlockReader(rr._SolidPassPipe(next_run))  # type: ignore[arg-type]
+    block = SolidBlockReader(rp.SolidPassPipe(next_run))  # type: ignore[arg-type]
     assert block.open_member(0, 4).read() == b"AAAA"
     with pytest.raises(ResourceLimitError):
         block.open_member(4, 2).read()
@@ -1309,9 +1312,9 @@ def test_a_solid_pass_closed_early_removes_its_file(
     assert live.live == 0
 
 
-def _run_plan(reader: RarReader) -> list[rr._PassRun] | None:
-    groups = reader._solid_pass_groups()
-    return None if groups is None else reader._solid_pass_run_plan(groups)
+def _run_plan(reader: RarReader) -> list[rp.PassRun] | None:
+    groups = rp.stream_groups(reader)
+    return None if groups is None else rp.stream_runs(reader, groups)
 
 
 def test_a_stream_pass_charges_each_member_its_own_run() -> None:
@@ -1323,22 +1326,19 @@ def test_a_stream_pass_charges_each_member_its_own_run() -> None:
         members = reader._archive.members
         runs = _run_plan(reader)
         assert runs is not None and len(runs) == 2
-        costs = reader._stream_pass_costs(runs)
-        last = reader._members[-1]
-        assert costs[id(last)].declarer >= runs[1].start > 0
-        for index, member in enumerate(reader._members):
+        costs = dc.stream_dictionary_costs(
+            members, range(len(members)), {run.start for run in runs}
+        )
+        assert costs[len(members) - 1].declarer >= runs[1].start > 0
+        for index in range(len(members)):
             chain = rs.solid_chain(members, index)
-            assert costs[id(member)] == rr._chain_dictionary_cost(members, chain)
+            assert costs[index] == dc.chain_dictionary_cost(members, chain)
     with open_archive(BytesIO(raw)) as reader:
         assert isinstance(reader, RarReader)
         assert _run_plan(reader) is None
-        packed = [
-            i
-            for i, info in enumerate(reader._archive.members)
-            if rs.has_packed_data(info)
-        ]
-        one = [rr._PassRun(0, packed, 0)]
-        assert reader._stream_pass_costs(one) == reader._pass_dictionary_costs()
+        members = reader._archive.members
+        one = dc.stream_dictionary_costs(members, range(len(members)), {0})
+        assert one == dc.pass_dictionary_costs(reader._dictionary_costs)
 
 
 # ------------------------------------------------------------- nonsolid batches
@@ -1414,14 +1414,14 @@ def test_a_batch_that_stops_lining_up_reads_the_rest_on_their_own(
     members after it are read one at a time, and every read is still right."""
     path = _FIXTURES / fixture
     expected = _nonsolid_expected(path)
-    real = RarReader._nonsolid_pass_batches
+    real = rp.plan_batches
 
-    def misplanned(self: RarReader) -> list[rr._NonsolidBatch]:
-        batches = real(self)
+    def misplanned(reader: RarReader) -> list[rp.NonsolidBatch]:
+        batches = real(reader)
         batches[0].crcs[1] ^= 1
         return batches
 
-    monkeypatch.setattr(RarReader, "_nonsolid_pass_batches", misplanned)
+    monkeypatch.setattr(rp, "plan_batches", misplanned)
     spawns = _Spawns(monkeypatch)
     assert _pass_bytes(path) == expected
     with open_archive(path) as reader:
@@ -1439,7 +1439,7 @@ def test_a_batch_over_the_spool_limit_reads_each_member_on_its_own(
     expected = _nonsolid_expected(path)
     with open_archive(path) as reader:
         assert isinstance(reader, RarReader)
-        (batch,) = reader._nonsolid_pass_batches()
+        (batch,) = rp.plan_batches(reader)
         largest = max(reader._archive.members[i].compress_size for i in batch.indices)
     spawns = _Spawns(monkeypatch)
     # Room for any one member's copy, not for the batch's.
@@ -1451,8 +1451,8 @@ def test_a_batch_over_the_spool_limit_reads_each_member_on_its_own(
 
 
 def _checked(output: bytes | None, sizes: list[int], crcs: list[int]) -> tuple:
-    batch = rr._NonsolidBatch([0] * len(sizes), sizes, crcs, 0)
-    run = rr._CheckedRun(None if output is None else BytesIO(output), batch)
+    batch = rp.NonsolidBatch([0] * len(sizes), sizes, crcs, 0)
+    run = rp.CheckedRun(None if output is None else BytesIO(output), batch)
     data = b""
     while chunk := run.read(3):
         data += chunk
@@ -1484,8 +1484,8 @@ def test_a_member_whose_run_ends_early_reads_short() -> None:
     size check raises, even when its CRC32 matches zero-padded bytes."""
     a, b = b"hello", b"world!"
     padded = b[:2] + bytes(4)
-    batch = rr._NonsolidBatch([0, 1], [5, 6], [zlib.crc32(a), zlib.crc32(padded)], 0)
-    block = SolidBlockReader(rr._CheckedRun(BytesIO(a + b[:2]), batch))
+    batch = rp.NonsolidBatch([0, 1], [5, 6], [zlib.crc32(a), zlib.crc32(padded)], 0)
+    block = SolidBlockReader(rp.CheckedRun(BytesIO(a + b[:2]), batch))
     view = block.open_member(5, 6)
     assert view.read() == b[:2]
     assert view.read() == b""
@@ -1505,10 +1505,10 @@ def test_a_nonsolid_pass_reads_several_batches(
 ) -> None:
     path = _FIXTURES / "wildcard_names__.rar"
     expected = _nonsolid_expected(path)
-    monkeypatch.setattr(rr, "_SYNTHETIC_IN_PLACE_THRESHOLD", _THREE_BATCHES)
+    monkeypatch.setattr(rp, "RUN_BYTES", _THREE_BATCHES)
     with open_archive(path) as reader:
         assert isinstance(reader, RarReader)
-        assert [b.indices for b in reader._nonsolid_pass_batches()] == [
+        assert [b.indices for b in rp.plan_batches(reader)] == [
             [0, 2],
             [3, 4],
             [5, 6],
@@ -1527,7 +1527,7 @@ def test_a_batch_whose_members_are_all_skipped_runs_nothing(
 ) -> None:
     path = _FIXTURES / "wildcard_names__.rar"
     expected = _nonsolid_expected(path)
-    monkeypatch.setattr(rr, "_SYNTHETIC_IN_PLACE_THRESHOLD", _THREE_BATCHES)
+    monkeypatch.setattr(rp, "RUN_BYTES", _THREE_BATCHES)
     spawns = _Spawns(monkeypatch)
     with open_archive(path) as reader:
         last = reader._members[-1].name  # type: ignore[attr-defined]
@@ -1546,15 +1546,15 @@ def test_a_tainted_batch_leaves_the_next_batch_on_its_own_run(
 ) -> None:
     path = _FIXTURES / "wildcard_names__.rar"
     expected = _nonsolid_expected(path)
-    monkeypatch.setattr(rr, "_SYNTHETIC_IN_PLACE_THRESHOLD", _THREE_BATCHES)
-    real = RarReader._nonsolid_pass_batches
+    monkeypatch.setattr(rp, "RUN_BYTES", _THREE_BATCHES)
+    real = rp.plan_batches
 
-    def misplanned(self: RarReader) -> list[rr._NonsolidBatch]:
-        batches = real(self)
+    def misplanned(reader: RarReader) -> list[rp.NonsolidBatch]:
+        batches = real(reader)
         batches[0].crcs[0] ^= 1
         return batches
 
-    monkeypatch.setattr(RarReader, "_nonsolid_pass_batches", misplanned)
+    monkeypatch.setattr(rp, "plan_batches", misplanned)
     spawns = _Spawns(monkeypatch)
     assert _pass_bytes(path) == expected
     # Three runs, and member 2 read on its own after batch 0 stopped lining up.
@@ -1623,7 +1623,7 @@ def test_a_member_with_its_own_solid_flag_is_left_out_of_batches(
     with open_archive(source()) as reader:  # type: ignore[arg-type]
         assert isinstance(reader, RarReader)
         assert not reader._archive.is_solid
-        batches = reader._nonsolid_pass_batches()
+        batches = rp.plan_batches(reader)
         alone = {
             m.name: _outcome(lambda m=m: reader.read(m))
             for m in reader.members()
@@ -1650,17 +1650,17 @@ def test_a_member_over_the_dictionary_limit_is_left_out_of_batches(
     the rest of the pass still reads."""
     path = _FIXTURES / "wildcard_names__.rar"
     expected = _nonsolid_expected(path)
-    monkeypatch.setattr(rr, "_SYNTHETIC_IN_PLACE_THRESHOLD", _THREE_BATCHES)
+    monkeypatch.setattr(rp, "RUN_BYTES", _THREE_BATCHES)
     config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=8203))
     with open_archive(path, config=config) as reader:
         assert isinstance(reader, RarReader)
         over = [
             index
-            for index, member in enumerate(reader._members)
-            if reader._dictionary_costs[id(member)].count > 8203
+            for index, cost in enumerate(reader._dictionary_costs)
+            if cost.count > 8203
         ]
         assert over == [2]
-        batches = reader._nonsolid_pass_batches()
+        batches = rp.plan_batches(reader)
         assert batches and all(2 not in b.indices for b in batches)
         got: dict[str, bytes] = {}
         for member, stream in reader.stream_members():

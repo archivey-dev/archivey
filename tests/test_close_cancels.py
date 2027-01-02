@@ -163,8 +163,9 @@ def test_a_call_returning_normally_raises_the_teardown_error(
     assert teardowns == [1]
 
 
+@pytest.mark.parametrize("bind", ["bind_live_stream", "bind_one_step"])
 def test_close_after_the_bind_hands_back_a_closed_stream(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bind: str
 ) -> None:
     """The bind is open()'s publication point: a close after it closes the
     registered stream like any other, so open() returns a stream already closed."""
@@ -172,13 +173,15 @@ def test_close_after_the_bind_hands_back_a_closed_stream(
     assert isinstance(reader, BaseArchiveReader)
     reader.members()
     state = reader._state
-    real_bind = state.bind_live_stream
+    if bind == "bind_live_stream":
+        monkeypatch.setattr(reader, "_SMALL_MEMBER_SIZE", -1)
+    real_bind = getattr(state, bind)
 
     def bind_then_close(token: object, stream: object) -> None:
         real_bind(token, stream)  # type: ignore[arg-type]
         reader.close()
 
-    monkeypatch.setattr(state, "bind_live_stream", bind_then_close)
+    monkeypatch.setattr(state, bind, bind_then_close)
     stream = reader.open("f0.txt")
     assert stream.closed
     with pytest.raises(ValueError, match="closed"):
@@ -186,14 +189,17 @@ def test_close_after_the_bind_hands_back_a_closed_stream(
     assert state.lifecycle is LifecycleState.TEARDOWN_COMPLETE
 
 
+@pytest.mark.parametrize("bind", ["bind_live_stream", "bind_one_step"])
 def test_close_before_the_bind_discards_the_new_stream(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bind: str
 ) -> None:
     reader = open_archive(_plain_zip(tmp_path))
     assert isinstance(reader, BaseArchiveReader)
     reader.members()
     state = reader._state
-    real_bind = state.bind_live_stream
+    if bind == "bind_live_stream":
+        monkeypatch.setattr(reader, "_SMALL_MEMBER_SIZE", -1)
+    real_bind = getattr(state, bind)
     bound: list[object] = []
 
     def close_then_bind(token: object, stream: object) -> None:
@@ -201,7 +207,7 @@ def test_close_before_the_bind_discards_the_new_stream(
         reader.close()
         real_bind(token, stream)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(state, "bind_live_stream", close_then_bind)
+    monkeypatch.setattr(state, bind, close_then_bind)
     with pytest.raises(ArchiveyUsageError, match=CLOSED):
         reader.open("f0.txt")
     (stream,) = bound
@@ -218,6 +224,8 @@ def test_a_failing_close_of_the_unbound_stream_keeps_the_closed_error(
     assert isinstance(reader, BaseArchiveReader)
     reader.members()
     state = reader._state
+    # A small file's stream has nothing to close that could fail.
+    monkeypatch.setattr(reader, "_SMALL_MEMBER_SIZE", -1)
     real_bind = state.bind_live_stream
 
     def close_then_bind(token: object, stream: object) -> None:

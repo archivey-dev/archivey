@@ -61,15 +61,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
 from archivey.exceptions import CorruptionError, TruncatedError, UnsupportedFeatureError
+from archivey.internal.backends.tar.fields import BLOCKSIZE, BadNumber, parse_number
 from archivey.internal.backends.tar.parser import (
-    BLOCKSIZE,
-    BadNumber,
     HeaderBlock,
     TarEndKind,
     ZeroBlock,
     carries_data,
     parse_header_block,
-    parse_number,
 )
 from archivey.terminal import quoted
 from archivey.types import ArchiveFormat
