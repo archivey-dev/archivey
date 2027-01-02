@@ -75,7 +75,7 @@ from tests.sample_archives import (
     publish_cached,
     skip_unless_runnable,
 )
-from tests.streams_util import open_mode
+from tests.streams_util import open_archive_or_pipe, open_mode
 
 CONTAINERS = (
     "zip",
@@ -247,9 +247,10 @@ def _open_level(
         return archivey.open_stream(
             source, format=StreamFormat(fmt), seekable=seek, config=config
         )
-    return archivey.open_archive(
+    return open_archive_or_pipe(
         source,
-        seekable_members=seek,
+        # ``open_pipe()`` does not take the argument; ``seek`` is never set with a pipe.
+        **({"seekable_members": True} if seek else {}),
         **open_mode(source, streaming=streaming),
         config=config,
     )
@@ -496,19 +497,16 @@ def test_accelerator_on_over_a_forward_only_member_is_refused_cleanly() -> None:
             archivey.open_stream(stream, format="gz", config=_config("on"))
 
 
-def test_auto_ignores_seek_demand_on_a_forward_only_compressed_tar() -> None:
-    """A compressed TAR read ``streaming=True`` from a forward-only member stream, with
-    ``seekable_members=True``: AUTO picked the bzip2 accelerator for it, which failed
-    at open asking the source for ``tell``."""
+def test_auto_reads_a_compressed_tar_from_a_forward_only_member_stream() -> None:
+    """No seek demand comes with ``open_pipe()``, so AUTO decodes with the standard
+    library. ``test_codecs.py`` covers a source that gets the demand all the same."""
     leaf = {"a.bin": random.Random(2).randbytes(5000)}
     import bz2
 
     outer = _tar_of({"inner.tar.bz2": bz2.compress(_tar_of(leaf))})
     with archivey.open_archive(io.BytesIO(outer), streaming=True) as reader:
         for _member, stream in reader.stream_members():
-            with archivey.open_archive(
-                stream, pipe=True, seekable_members=True, config=_config("auto")
-            ) as inner:
+            with archivey.open_pipe(stream, config=_config("auto")) as inner:
                 got = {m.name: s.read() for m, s in inner.stream_members() if s}
     assert got == leaf
 

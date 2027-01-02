@@ -33,6 +33,7 @@ from archivey import (
     UnsupportedFeatureError,
     detect_format,
     open_archive,
+    open_pipe,
     open_stream,
 )
 from archivey.internal.caller_stop import CallerStop, SourceFailure, public_boundary
@@ -547,7 +548,7 @@ def test_a_public_call_a_callers_source_makes_unwraps_for_it() -> None:
         # is cut short: its own verdict on that (no format, or a cut ZIP) is expected.
         with (
             contextlib.suppress(ArchiveyError),
-            open_archive(source, pipe=True) as reader,
+            open_pipe(source) as reader,
         ):
             for _, stream in reader.stream_members():
                 if stream is not None:
@@ -594,7 +595,7 @@ def test_a_stop_through_a_callers_wrapper_into_another_reader_stays_a_stop(
         source: Any = _Forwarding(member) if wrapped else member
         with (
             pytest.raises(StreamChecksumError) as caught,
-            open_archive(source, pipe=True) as b,
+            open_pipe(source) as b,
         ):
             b.verify_all()
     assert caught.value is stop

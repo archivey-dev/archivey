@@ -36,6 +36,7 @@ from archivey import (
     UnsupportedFeatureError,
     detect_format,
     open_archive,
+    open_pipe,
     open_stream,
 )
 from archivey.config import DEFAULT_ARCHIVEY_CONFIG
@@ -991,9 +992,7 @@ def test_a_replacement_is_not_given_a_pipe() -> None:
             return self._buf.readinto(b)
 
     with pytest.raises(StreamNotSeekableError):
-        open_archive(
-            io.BufferedReader(Pipe(_zip_bytes())), pipe=True, config=_REPLACE_ZIP
-        )
+        open_pipe(io.BufferedReader(Pipe(_zip_bytes())), config=_REPLACE_ZIP)
     assert _opened == []
 
 

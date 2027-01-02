@@ -32,6 +32,7 @@ from archivey import (
     UnsupportedFeatureError,
     detect_format,
     open_archive,
+    open_pipe,
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.cost import AccessCost, ListingCost
@@ -160,7 +161,7 @@ def test_the_signature_and_target_folder_are_reported() -> None:
 
 def test_a_pipe_reads_in_one_pass() -> None:
     data = (DATA / "xz-2.7.1.run").read_bytes()
-    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+    with open_pipe(NonSeekableBytesIO(data)) as reader:
         got = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert {k: v for k, v in got.items() if k in FILES} == FILES
 
@@ -196,7 +197,7 @@ def test_a_gpg_payload_is_refused_by_name() -> None:
     with pytest.raises(UnsupportedFeatureError, match="encrypted with gpg"):
         open_archive(io.BytesIO(data), password="secret")
     with pytest.raises(UnsupportedFeatureError, match="encrypted with gpg"):
-        open_archive(NonSeekableBytesIO(data), pipe=True)
+        open_pipe(NonSeekableBytesIO(data))
 
 
 def test_the_reader_is_a_sequential_reader() -> None:
@@ -944,7 +945,7 @@ def test_openssl_payloads_read_with_the_password(name: str) -> None:
 @pytest.mark.parametrize("name", OPENSSL)
 def test_openssl_payloads_read_from_a_pipe(name: str) -> None:
     data = (DATA / name).read_bytes()
-    with open_archive(NonSeekableBytesIO(data), pipe=True, password="secret") as reader:
+    with open_pipe(NonSeekableBytesIO(data), password="secret") as reader:
         got = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert {k: v for k, v in got.items() if k in FILES} == FILES
 

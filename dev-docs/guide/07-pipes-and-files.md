@@ -46,7 +46,7 @@ function of its own on 2026-12-22, when asked whether archivey should copy a pip
 disk for the formats that need to seek. The function takes only the arguments one
 forward read can use. An option to copy the pipe first could go there later; the
 maintainer ranked it less important, so nothing copies a pipe today. The flag still
-works in 0.8 with a `DeprecationWarning` (DR-12a) and goes in 0.9.0.
+worked in 0.8 with a `DeprecationWarning` (DR-12a); 0.9.0 removed it.
 
 ### `seekable_members` and `concurrent_operations` (ADR 0003)
 
