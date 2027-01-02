@@ -173,7 +173,9 @@ jobs:
       github.event.action != 'edited'
       || (github.event.changes.base != null && github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 45: in January 2027 the Ubuntu 22.04 leg took 22 to 29 minutes, and a 30-minute
+    # limit cut one run after every test so far had passed.
+    timeout-minutes: 45
     container: ${{ matrix.image }}
     env:
       # apt's tzdata otherwise waits for a time zone on stdin until the job times out.
