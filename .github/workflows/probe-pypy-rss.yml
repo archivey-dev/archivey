@@ -9,8 +9,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {copy: gc14, workers: auto, gc: "1.4", mm: ""}
-          - {copy: malloc-gc14, workers: auto, gc: "1.4", mm: "131072"}
+          - {copy: malloc-gc14-b, workers: auto, gc: "1.4", mm: "131072"}
+          - {copy: malloc-gc14-c, workers: auto, gc: "1.4", mm: "131072"}
     env:
       UV_PYTHON: pypy3.11
     steps:
