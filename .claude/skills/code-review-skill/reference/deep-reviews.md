@@ -21,10 +21,13 @@ A commissioned deep review inherits
    (including “the guarantee is wrong; here’s a better one”).
 6. **Don’t re-litigate settled ground** — check the archived reviews' `SUMMARY.md`
    files for already-closed findings before spending budget.
-7. **Archive lifecycle** — only move a review to `review/archive/` when every
-   actionable item is fixed or consciously deferred (deferred work is tracked internally).
+7. **Lifecycle** — a finished review leaves the tree, and only when every actionable
+   item is fixed or consciously deferred (deferred work is tracked internally).
+   [`review/README.md`](../../../../review/README.md) has the steps.
 
 **Which reviews are open:** the top level of `review/`
 ([`review/README.md`](../../../../review/README.md)). A theme already archived means
-findings in that area are *re-reviews*: read its `review/archive/<date>-<name>/SUMMARY.md`
-first.
+findings in that area are *re-reviews*: read its `SUMMARY.md` first. The archived
+reviews are at the commit that
+[`records.md`](../../../../dev-docs/history/records.md#design-documents-and-reviews)
+names.

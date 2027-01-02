@@ -69,6 +69,7 @@ from archivey.types import CompressionAlgorithm, SourceProgress
 from tests.streams_util import (
     NonSeekableBytesIO,
     lzma_alone_with_filter,
+    open_archive_or_pipe,
     open_mode,
 )
 
@@ -188,7 +189,7 @@ _LISTED = {
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_inner_members_are_listed_and_read_in_one_pass(pipe: bool) -> None:
     source = NonSeekableBytesIO(_TWO) if pipe else io.BytesIO(_TWO)
-    with open_archive(
+    with open_archive_or_pipe(
         source, format=BoxesHandler.format, **open_mode(source, streaming=True)
     ) as reader:
         listed = {
@@ -510,7 +511,7 @@ def test_a_span_with_stored_data_after_a_nested_take_starts_at_the_takes_end(
     with registration_scope():
         register_format(Handler)
         source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-        with open_archive(source, pipe=pipe) as archive:
+        with open_archive_or_pipe(source, pipe=pipe) as archive:
             if one_pass:
                 got = [(m.name, s.read()) for m, s in archive.stream_members() if s]
             else:
@@ -565,7 +566,7 @@ def test_a_span_with_stored_data_after_a_decoded_take_starts_at_the_takes_end(
     with registration_scope():
         register_format(Handler)
         source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
-        with open_archive(source, pipe=pipe) as archive:
+        with open_archive_or_pipe(source, pipe=pipe) as archive:
             if one_pass:
                 got = [(m.name, s.read()) for m, s in archive.stream_members() if s]
             else:
@@ -613,7 +614,7 @@ def test_a_refused_hand_over_leaves_the_take_the_plugins_to_finish(
         source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
         with (
             pytest.raises(PluginError, match=r"take\(\) still holds 10 bytes"),
-            open_archive(source, pipe=pipe) as archive,
+            open_archive_or_pipe(source, pipe=pipe) as archive,
         ):
             for _member, stream in archive.stream_members():
                 if stream is not None:

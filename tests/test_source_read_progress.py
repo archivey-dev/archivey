@@ -16,7 +16,13 @@ from typing import Any, BinaryIO, cast
 
 import pytest
 
-from archivey import ArchiveyConfig, CorruptionError, open_archive, open_stream
+from archivey import (
+    ArchiveyConfig,
+    CorruptionError,
+    open_archive,
+    open_pipe,
+    open_stream,
+)
 from archivey.internal.read_progress import LOCAL_REPORT_STEP, SourceReadReporter
 from archivey.types import SourceProgress
 from tests.caller_stop_util import raises_carried
@@ -92,7 +98,7 @@ def test_a_nested_reader_reports_at_its_nest_level(tmp_path: Path) -> None:
     ):
         before = len(seen.calls)
         with (
-            open_archive(member, parent=outer, pipe=True) as nested,
+            open_pipe(member, parent=outer) as nested,
             nested.stream_members() as members,
         ):
             for _, stream in members:
@@ -159,9 +165,7 @@ def test_a_size_hint_is_reported_but_does_not_set_the_report_step(
     def reports(size: int | None) -> list[SourceProgress]:
         seen = _Recorder()
         with (
-            open_archive(
-                _HintedPipe(data, size), on_source_read=seen, pipe=True
-            ) as reader,
+            open_pipe(_HintedPipe(data, size), on_source_read=seen) as reader,
             reader.stream_members() as members,
         ):
             for _, stream in members:
@@ -187,9 +191,7 @@ def test_a_nested_reader_with_its_own_callback_reports_there(tmp_path: Path) -> 
     with (
         open_archive(path, on_source_read=outer_seen) as outer,
         outer.open("inner.tar") as member,
-        open_archive(
-            member, parent=outer, on_source_read=inner_seen, pipe=True
-        ) as nested,
+        open_pipe(member, parent=outer, on_source_read=inner_seen) as nested,
         nested.stream_members() as members,
     ):
         for _, stream in members:
@@ -467,7 +469,7 @@ def test_a_pipe_reports_its_last_bytes(size: int) -> None:
     data = _tar_of(os.urandom(size))
     seen = _Recorder()
     with (
-        open_archive(_Pipe(data), on_source_read=seen, pipe=True) as reader,
+        open_pipe(_Pipe(data), on_source_read=seen) as reader,
         reader.stream_members() as members,
     ):
         for _, stream in members:

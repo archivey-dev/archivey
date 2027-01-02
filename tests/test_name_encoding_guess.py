@@ -274,9 +274,7 @@ def _listed(
 
 
 def _streamed(data: bytes) -> list[tuple[str, str | None]]:
-    with archivey.open_archive(
-        NonSeekableBytesIO(data), pipe=True, config=_AUTO
-    ) as reader:
+    with archivey.open_pipe(NonSeekableBytesIO(data), config=_AUTO) as reader:
         return [(m.name, m.name_encoding) for m, _ in reader.stream_members()]
 
 

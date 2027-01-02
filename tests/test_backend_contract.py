@@ -290,3 +290,30 @@ def test_each_name_is_on_one_list() -> None:
         set(backend_contract.STATE),
     ]
     assert sum(len(names) for names in lists) == len(set().union(*lists))
+
+
+def _calls_of(name: str) -> list[tuple[str, str]]:
+    """Where the source calls a method called ``name``: the class and the function."""
+    found: list[tuple[str, str]] = []
+
+    def visit(node: ast.AST, cls: str, function: str) -> None:
+        if isinstance(node, ast.ClassDef):
+            cls = node.name
+        elif isinstance(node, ast.FunctionDef):
+            function = node.name
+        elif isinstance(node, ast.Attribute) and node.attr == name:
+            found.append((cls, function))
+        for child in ast.iter_child_nodes(node):
+            visit(child, cls, function)
+
+    for path in _source_files():
+        visit(ast.parse(path.read_text(encoding="utf-8")), "", "")
+    return found
+
+
+def test_one_function_reads_small_members() -> None:
+    """``_small_member_data`` moves the shared handle, and a reader opened without
+    ``concurrent_operations`` has no lock on it. The live-stream gate, the limits and
+    the scope of callbacks are the caller's part, so there is one caller. A new way to
+    read a small member goes through that one."""
+    assert _calls_of("_small_member_data") == [(_BASE, "_whole_small_member")]

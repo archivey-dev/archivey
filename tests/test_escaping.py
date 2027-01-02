@@ -653,9 +653,6 @@ _CLI_PRINT_ALLOWED = {
         "_usage_line: int counts, and the declaring text through escape_member_name"
     ),
     "extract_report.py: result.kept_mode": "int mode, printed as octal",
-    "hoist.py: stat.S_IMODE(os.stat(dest).st_mode)": (
-        "int mode of the operator's directory, printed as octal"
-    ),
     "extract_report.py: dest_label": (
         "the hoist's label, built with escape_path in maybe_hoist_single_root"
     ),

@@ -39,6 +39,7 @@ from archivey import (
     core as core_module,
     detect_format,
     open_archive,
+    open_pipe,
     open_stream,
 )
 from archivey.config import AcceleratorMode
@@ -69,6 +70,7 @@ from tests.streams_util import (
     ReadSizeRecorder,
     ShortReadBytesIO,
     ShortReadNonSeekable,
+    open_archive_or_pipe,
 )
 
 if TYPE_CHECKING:
@@ -1314,7 +1316,7 @@ def test_open_archive_on_a_fifo_path_behaves_as_a_pipe(
         with pytest.raises(StreamNotSeekableError):
             open_archive(fifo)
         return
-    with open_archive(fifo, pipe=True) as reader:
+    with open_pipe(fifo) as reader:
         read = [
             (member.name, stream.read() if stream else None)
             for member, stream in reader.stream_members()
@@ -1744,7 +1746,7 @@ def test_open_archive_pipe_borrows_an_archive_source_it_is_given() -> None:
     piped = ArchiveSource.for_stream(src, pipe=True)
     assert piped is not src
     assert piped.piped_from_seekable
-    with open_archive(src, pipe=True) as archive:
+    with open_pipe(src) as archive:
         names = [member.name for member, _ in archive.stream_members()]
     assert names == ["a.txt"]
     assert not src.closed
@@ -1863,7 +1865,7 @@ def test_a_source_cut_past_detection_is_truncated_in_the_pass(
         lambda raw: gzip.GzipFile(fileobj=raw), packed, len(packed) * 3 // 4
     )
     with (
-        open_archive(source, format=format, pipe=pipe) as reader,
+        open_archive_or_pipe(source, format=format, pipe=pipe) as reader,
         pytest.raises(TruncatedError),
     ):
         for _member, stream in reader.stream_members():
@@ -2073,7 +2075,7 @@ def _archive_of_noise(name: str) -> bytes:
 
 
 def _read_every_member(source: _RaisesFrom, pipe: bool) -> None:
-    with open_archive(cast("BinaryIO", source), pipe=pipe) as reader:
+    with open_archive_or_pipe(cast("BinaryIO", source), pipe=pipe) as reader:
         for _member, stream in reader.stream_members():
             while stream is not None and stream.read(8192):
                 pass

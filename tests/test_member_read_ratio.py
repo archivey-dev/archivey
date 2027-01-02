@@ -257,9 +257,7 @@ def test_a_piped_sparse_tar_is_held_to_the_live_ratio() -> None:
     member = _gnu_sparse("holes", [(30 * _MIB, 0)], 30 * _MIB, b"")
     data = member + _TRAILER
     with (
-        open_archive(
-            NonSeekableBytesIO(data), pipe=True, config=_LOW_LIVE_FLOOR
-        ) as reader,
+        open_pipe(NonSeekableBytesIO(data), config=_LOW_LIVE_FLOOR) as reader,
         pytest.raises(AlwaysStopResourceLimitError, match="Live decompression ratio"),
     ):
         for _member, stream in reader.stream_members():
@@ -273,7 +271,7 @@ def test_measurement_reports_the_piped_count() -> None:
     data = _gnu_sparse("holes", [(_MIB, 0)], _MIB, b"") + _TRAILER
     with (
         enable_measurement(),
-        open_archive(NonSeekableBytesIO(data), pipe=True) as reader,
+        open_pipe(NonSeekableBytesIO(data)) as reader,
     ):
         for _member, stream in reader.stream_members():
             assert stream is not None

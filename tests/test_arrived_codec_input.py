@@ -35,7 +35,7 @@ from typing import BinaryIO
 
 import pytest
 
-from archivey import ArchiveFormat, ArchiveyConfig, open_archive, open_stream
+from archivey import ArchiveFormat, ArchiveyConfig, open_stream
 from archivey.config import ProcessIsolation
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyError
@@ -48,6 +48,7 @@ from tests.streams_util import (
     ShortReadNonSeekable,
     make_lzip_member,
     make_unix_compress,
+    open_archive_or_pipe,
     open_mode,
 )
 
@@ -159,7 +160,7 @@ def _outcome(
     members: list[tuple[str, bytes | None]] = []
     error: tuple[str, str] | None = None
     try:
-        with open_archive(
+        with open_archive_or_pipe(
             source, format=fmt, **open_mode(source, streaming=True), config=config
         ) as reader:
             try:

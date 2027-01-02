@@ -13,6 +13,20 @@ line. How to write the entry: see
 
 ## [Unreleased]
 
+### Breaking changes
+
+Names that 0.8 deprecated:
+
+| Gone | Use |
+|---|---|
+| `open_archive(pipe=True)` | `open_pipe()` |
+| `open_archive(pipe=False)` | `open_archive()` |
+| the 40 context classes in `archivey.diagnostics`, such as `ScanRaceContext` | the fields of `diagnostic.context`, without the class |
+| the same in a plugin: the 14 classes it may create, and `raw_name_to_base64` | the same names in `archivey.formats` |
+| `archivey.diagnostics.format_path_name` | `None if path is None else str(path)` |
+| `archivey.diagnostics.validate_code_context` | nothing |
+| `archivey.types.EXTRA_RAR_EXTRACT_VERSION` | `RarExtra.EXTRACT_VERSION` |
+
 ### Security
 
 - `archivey[bzip3]` needs `bzip3` 0.1.11 or later. With 0.1.10, a crafted `.bz3` file
@@ -52,6 +66,10 @@ line. How to write the entry: see
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
   damage stay confirmed.
+- **Breaking:** `archivey extract` without `-d` no longer merges an archive's single top
+  folder into a folder of the same name. A folder or file at the top whose name is
+  taken, `data` from `extract -` included, gets a free name, such as `proj (1)/`,
+  whatever `--overwrite` says. Pass `-d .` to merge.
 - `archivey extract --salvage` warns about each file that may have wrong contents, such
   as those past the damage in a `.tar.gz`, where nothing else shows it
   ([Reading a damaged archive](docs/cli.md#reading-a-damaged-archive)).
@@ -75,8 +93,9 @@ line. How to write the entry: see
 - Two installed packages can read the same format. A package whose manifest says
   `experimental = true` never becomes the default over another one, and a call chooses
   it with `FormatPolicy(replace={ContainerFormat("dwarfs"): "package-name"})` or
-  `--reader dwarfs=package-name`. A package can also read archivey's own archive formats
-  this way. The plugin interface version is 1.3.
+  `--reader dwarfs=package-name`. A package can also read archivey's own formats this
+  way. For a compressed file type, the key is a `StreamFormat`:
+  `replace={StreamFormat.GZIP: "package-name"}`. The plugin interface version is 1.3.
 
 ## [0.8.1] - 2027-01-01
 

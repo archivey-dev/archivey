@@ -56,6 +56,7 @@ from tests.caller_stop_util import carried, raises_carried
 from tests.conftest import requires
 from tests.extract_util import open_and_extract
 from tests.scandir_util import patch_dir_entry_stat
+from tests.streams_util import open_archive_or_pipe
 
 
 def _norm_context(**overrides: object) -> NameNormalizationContext:
@@ -1834,7 +1835,7 @@ def test_an_error_out_of_a_listing_diagnostic_delivery_stops_the_call_unchanged(
     (``verify_all()`` once returned ``ok=True``, a streaming ``members_report()``
     failed an assertion, a random-access one kept the stop as its error) and with no
     archive context stamped on it."""
-    from archivey import CorruptionError, open_archive
+    from archivey import CorruptionError
     from archivey.diagnostics import DiagnosticCode
 
     build, code_name = _LISTING_STOP_ARCHIVES[kind]
@@ -1849,7 +1850,7 @@ def test_an_error_out_of_a_listing_diagnostic_delivery_stops_the_call_unchanged(
     try:
         with (
             pytest.raises(CorruptionError) as caught,
-            open_archive(
+            open_archive_or_pipe(
                 io.BytesIO(build()),
                 streaming=mode != "random-access",
                 pipe=mode == "pipe",

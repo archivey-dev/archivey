@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveFormat, detect_format, open_archive
+from archivey import ArchiveFormat, detect_format, open_archive, open_pipe
 from archivey.detection_cost import BALANCED_BUDGET
 from archivey.exceptions import StreamNotSeekableError
 from archivey.internal.registry import _longer_signatures_first
@@ -80,11 +80,11 @@ def test_a_forward_only_source_reads_the_same_or_is_refused(sample: str) -> None
     its table of contents at the start but its data by offset, so it is refused."""
     data = _SAMPLES[sample]
     if sample in ("deb", "ar"):
-        with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+        with open_pipe(NonSeekableBytesIO(data)) as reader:
             assert reader.format == _expected(sample, None)
         return
     with pytest.raises(StreamNotSeekableError):
-        open_archive(NonSeekableBytesIO(data), pipe=True)
+        open_pipe(NonSeekableBytesIO(data))
 
 
 def test_a_longer_signature_goes_ahead_of_the_one_it_refines() -> None:

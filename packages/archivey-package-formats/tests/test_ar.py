@@ -28,6 +28,7 @@ from archivey import (
     UnsupportedFeatureError,
     detect_format,
     open_archive,
+    open_pipe,
 )
 from archivey.formats import SequentialReader
 from tests.ar_samples import ar as _ar
@@ -37,6 +38,7 @@ from tests.streams_util import (
     FailsOnce,
     NonSeekableBytesIO,
     ShortReadBytesIO,
+    open_archive_or_pipe,
     open_mode,
 )
 
@@ -125,7 +127,7 @@ def test_the_dialects_hold_the_same_object() -> None:
 def test_stream_from_a_pipe(name: str) -> None:
     data = (DATA / f"{name}.a").read_bytes()
     seen: dict[str, bytes] = {}
-    with open_archive(_Pipe(data), pipe=True) as reader:
+    with open_pipe(_Pipe(data)) as reader:
         assert reader.format == AR
         for member, stream in reader.stream_members():
             assert stream is not None
@@ -139,7 +141,7 @@ def test_stream_from_a_pipe(name: str) -> None:
 def test_streams_left_unread(name: str) -> None:
     """The walk resumes after a member whose stream was not read, or read in part."""
     data = (DATA / f"{name}.a").read_bytes()
-    with open_archive(_Pipe(data), pipe=True) as reader:
+    with open_pipe(_Pipe(data)) as reader:
         names = []
         for member, stream in reader.stream_members():
             names.append(member.name)
@@ -157,7 +159,7 @@ def test_extract(tmp_path: Path, pipe: bool, name: str) -> None:
     path = DATA / f"{name}.a"
     source = _Pipe(path.read_bytes()) if pipe else path
     dest = tmp_path / "out"
-    with open_archive(source, pipe=pipe) as reader:
+    with open_archive_or_pipe(source, pipe=pipe) as reader:
         reader.extract_all(dest)
     for member_name in CONTENT:
         _check_content(name, (dest / member_name).read_bytes(), member_name)
@@ -194,7 +196,7 @@ def test_inside_a_compression_stream(
     path.write_bytes(data)
     fmt = archivey.ArchiveFormat(AR.container, stream)
     assert detect_format(io.BytesIO(data)).format == fmt
-    with open_archive(_Pipe(data) if pipe else path, pipe=pipe) as reader:
+    with open_archive_or_pipe(_Pipe(data) if pipe else path, pipe=pipe) as reader:
         assert reader.format == fmt
         seen = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert list(seen) == NAMES
@@ -471,7 +473,7 @@ def test_a_cut_archive_keeps_the_members_before_the_cut(
     source = _Pipe(cut) if pipe else _archive(tmp_path, cut)
     names = []
     with (
-        open_archive(source, pipe=pipe) as reader,
+        open_archive_or_pipe(source, pipe=pipe) as reader,
         pytest.raises(TruncatedError),
     ):
         for member, stream in reader.stream_members():
@@ -609,7 +611,7 @@ def test_streaming_header_size_does_not_drive_the_allocation(
     def walk() -> None:
         with (
             pytest.raises(TruncatedError),
-            open_archive(
+            open_archive_or_pipe(
                 source, format=fmt, **open_mode(source, streaming=True)
             ) as reader,
         ):
@@ -729,7 +731,7 @@ def test_the_extra_keys_say_what_a_streaming_walk_has_seen_so_far() -> None:
     the file, and True once the walk has passed the table."""
     data = _ar((b"a.txt/", b"data"), (b"/", b"\0" * 4), (b"b.txt/", b"more"))
     seen = []
-    with open_archive(_Pipe(data), pipe=True) as reader:
+    with open_pipe(_Pipe(data)) as reader:
         for member, _stream in reader.stream_members():
             seen.append((member.name, reader.info.extra["ar.symbol_table"]))
             assert reader.info.extra["ar.dialect"] == "gnu"
@@ -780,7 +782,9 @@ def test_the_name_table_is_charged_before_it_is_read(tmp_path: Path) -> None:
 def test_a_magic_only_archive_is_valid(pipe: bool, compressed: bool) -> None:
     data = b"!<arch>\n"
     data = gzip.compress(data) if compressed else data
-    with open_archive(_Pipe(data) if pipe else io.BytesIO(data), pipe=pipe) as reader:
+    with open_archive_or_pipe(
+        _Pipe(data) if pipe else io.BytesIO(data), pipe=pipe
+    ) as reader:
         report = reader.members_report()
         assert report.error is None
         assert list(report) == []
@@ -824,7 +828,7 @@ def test_a_pass_read_that_raised_keeps_the_bytes_buffered_before_it(mode: str) -
     data = Random(7).randbytes(300_000)
     source = FailsOnce(_ar((b"a", data), (b"b", b"next")), seekable=mode != "pipe")
     source.arm(at=200_000)
-    with open_archive(
+    with open_archive_or_pipe(
         source, streaming=mode == "streaming", pipe=mode == "pipe"
     ) as reader:
         members = reader.stream_members()
@@ -853,7 +857,7 @@ def test_a_pass_read_of_many_steps_that_raised_keeps_every_step(
     for size in (300_000, -1):
         for at in range(150_000, 600_000, 50_000):
             source = FailsOnce(source_bytes, seekable=mode != "pipe")
-            with open_archive(
+            with open_archive_or_pipe(
                 source, streaming=mode == "streaming", pipe=mode == "pipe"
             ) as reader:
                 members = reader.stream_members()
