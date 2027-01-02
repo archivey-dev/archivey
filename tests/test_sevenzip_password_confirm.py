@@ -24,7 +24,7 @@ import pytest
 
 import archivey
 import archivey.internal.backends.sevenzip.reader as sevenzip_reader_mod
-from archivey import open_archive
+from archivey import ArchiveyConfig, open_archive
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
@@ -32,6 +32,7 @@ from archivey.exceptions import (
     EncryptionError,
     ResourceLimitError,
 )
+from archivey.internal.config import stream_config_from_archivey, without_accelerators
 from archivey.internal.password_confirm import (
     PASSWORD_CONFIRM_PREFIX_BYTES,
     PasswordConfirmPlan,
@@ -588,3 +589,12 @@ def test_the_trial_decodes_draw_the_decoded_byte_budget(tmp_path: Path) -> None:
         pytest.raises(ResourceLimitError, match="max_nest_decoded_bytes"),
     ):
         r.read("a.bin")
+
+
+def test_the_confirm_reads_ahead_on_no_thread() -> None:
+    """Bytes read ahead would count toward its input cap."""
+    config = stream_config_from_archivey(
+        ArchiveyConfig(decode_threads=4), streaming=False, seekable=False
+    )
+    assert config.decode_threads == 4
+    assert without_accelerators(config).decode_threads == 1

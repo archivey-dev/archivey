@@ -1006,6 +1006,10 @@ class _NegativeMagic(ToyHandler):
     magic = (Magic(-1, b"T"),)
 
 
+class _TakenMagic(ToyHandler):
+    magic = (Magic(0, b"toy2"), Magic(0, b"\x1f\x8b"))
+
+
 class _ProbeNotCallable(ToyHandler):
     probe = "yes"  # type: ignore[assignment]
 
@@ -1037,6 +1041,7 @@ class _MetadataHeadNotInt(ToyHandler):
         (_NativeErrorsString, "native_errors must be a tuple"),
         (_NativeIsolationTypo, "native_isolation must be"),
         (_MetadataHeadNotInt, "metadata_head must be a non-negative int"),
+        (_TakenMagic, "signature 0x1f8b at offset 0 is GZ's"),
         (_with_value(StreamFormat("z")), "archivey keeps the name 'Z'"),
         (_with_value(StreamFormat("zip")), "is a built-in format's"),
         (_with_value(StreamFormat("a.b")), "extension '.a.b' must be"),

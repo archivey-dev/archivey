@@ -34,8 +34,11 @@ CHANGES = Path(__file__).resolve().parents[2] / "openspec" / "changes"
 CHECKBOX = re.compile(r"^\s*- \[(.)\]", re.MULTILINE)
 
 finished: list[str] = []
-for change in sorted(CHANGES.iterdir()):
-    # `archive/` holds the already-archived changes; everything else is in flight.
+# Git keeps no empty folder, so `openspec/changes/` is there only while a change is
+# open.
+for change in sorted(CHANGES.glob("*")):
+    # `archive/`, when there is one, holds finished changes; everything else is in
+    # flight.
     if not change.is_dir() or change.name == "archive":
         continue
 
