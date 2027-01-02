@@ -22,6 +22,7 @@ from archivey import ArchiveyConfig
 from archivey.config import ListingLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.internal import name_encoding
+from archivey.internal.backends.rar.headers import RarParseOptions
 from archivey.internal.backends.rar.parser import parse_rar_archive
 from archivey.internal.name_encoding import NameEncodingGuess, NameFallback
 from tests.streams_util import NonSeekableBytesIO
@@ -440,7 +441,7 @@ def test_a_rar3_header_that_fails_its_crc_is_no_evidence() -> None:
     raw = _JAPANESE[1].encode("cp932").replace(b"/", b"\\")
     good = _rar3_file_block(raw, flags=0, pack_lo=0, unp_lo=0)
     data = RAR_ID + main_header + bytes(damaged) + good + end_header
-    parse_rar_archive(io.BytesIO(data), name_fallback=names)
+    parse_rar_archive(io.BytesIO(data), options=RarParseOptions(name_fallback=names))
     assert names.decode_path(raw) == (_JAPANESE[1].replace("/", "\\"), "cp932")
 
 

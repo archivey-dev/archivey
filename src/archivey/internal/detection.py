@@ -197,7 +197,7 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.internal.registry import RefinementCheck
-    from archivey.internal.streams.codecs.base import CodecId
+    from archivey.internal.streams.codecs.base import CodecId, StreamCodec
 
     # For a format, the narrower ones that share its magic, each with its check, or
     # ``None`` where the call may not run it.
@@ -660,7 +660,11 @@ def _probe_inner_container(
     except KeyError:
         return None
     excluded = workspace.excluded_libraries if workspace is not None else NO_EXCLUSIONS
-    limit = _inner_probe_input_limit(codec, workspace, excluded)
+    chosen = formats._codec_for(stream_format) if formats is not None else None
+    if chosen is not None and not chosen.available(excluded):
+        # The registered codec says what the file is; the read names what is missing.
+        chosen = None
+    limit = _inner_probe_input_limit(codec, workspace, excluded, chosen)
     if limit is None:
         return None
 
@@ -685,6 +689,7 @@ def _probe_inner_container(
         view_arrived=view_arrived,
         workspace=workspace,
         excluded=excluded,
+        chosen=chosen,
     )
     if source.source_error is not None:
         # The source failed (or a non-blocking one had nothing ready): "no archive
@@ -730,6 +735,7 @@ def _inner_probe_input_limit(
     codec: CodecId,
     workspace: PrefixWorkspace | None,
     excluded: LibrariesOff,
+    chosen: StreamCodec | None,
 ) -> int | None:
     """How much compressed input the inner-container probe may read, or ``None`` when
     the probe must not run.
@@ -748,7 +754,11 @@ def _inner_probe_input_limit(
             enabled=budget.max_decode_input > 0 and budget.max_decode_output > 0,
         ):
             return None
-    if not is_codec_available(codec, excluded):
+    if not (
+        is_codec_available(codec, excluded)
+        if chosen is None
+        else chosen.available(excluded)
+    ):
         if workspace is not None:
             workspace.record_skip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE)
         return None
@@ -921,6 +931,7 @@ def _decode_inner_head(
     view_arrived: bool,
     workspace: PrefixWorkspace | None,
     excluded: LibrariesOff,
+    chosen: StreamCodec | None,
 ) -> tuple[bytes, bool]:
     """Decode the first :data:`INNER_CONTAINER_PROBE_BYTES` of the payload.
 
@@ -951,6 +962,7 @@ def _decode_inner_head(
                     ),
                     probe_read_bound=INNER_CONTAINER_PROBE_BYTES,
                     excluded_libraries=excluded,
+                    chosen_codec=chosen,
                     excluded_methods=(
                         workspace.excluded_methods
                         if workspace is not None
@@ -1013,7 +1025,7 @@ def _decode_inner_head(
         # and propagates. A read of the stream still raises it.
         from archivey.internal.codec_adapter import PluginCodec
 
-        plugin_codec = single_file_codec(stream_format)
+        plugin_codec = chosen or single_file_codec(stream_format)
         if not isinstance(plugin_codec, PluginCodec):
             raise
         logger.log(

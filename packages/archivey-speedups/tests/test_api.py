@@ -54,7 +54,7 @@ def test_kernels_table() -> None:
         "crc16_arc": 1,
         "crc32c": 1,
         "lzfse": 1,
-        "lzh": 2,
+        "lzh": 3,
         "lzo1x": 1,
         "lzvn": 1,
         "lzw": 1,

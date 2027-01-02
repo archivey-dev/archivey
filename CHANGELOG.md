@@ -78,6 +78,10 @@ Also changed:
   (as `bgzip` and `pzstd` write), `member.verified` is `CHECKSUM` as soon as the parts
   that hold the file have passed, not only at the end of the archive. Files before
   damage stay confirmed.
+- **Breaking:** `archivey extract` without `-d` no longer merges an archive's single top
+  folder into a folder of the same name. A folder or file at the top whose name is
+  taken, `data` from `extract -` included, gets a free name, such as `proj (1)/`,
+  whatever `--overwrite` says. Pass `-d .` to merge.
 - `archivey extract --salvage` warns about each file that may have wrong contents, such
   as those past the damage in a `.tar.gz`, where nothing else shows it
   ([Reading a damaged archive](docs/cli.md#reading-a-damaged-archive)).
@@ -91,14 +95,19 @@ Also changed:
   index is read once instead of twice.
 - Extracting many small files takes about a quarter less time: 1,000 files of 1 KB from
   a ZIP went from 0.22 s to 0.16 s on one machine.
+- Zoo archives decode in Rust with archivey-speedups 0.3.0 or later: reading a 1.5 MB
+  LZW file went from 0.39 s to 0.014 s on one machine, and a 0.6 MB LZH file from
+  0.064 s to 0.005 s. LHA and ARJ need that version too: with an older one they decode
+  in Python.
 
 ### Plugins
 
 - Two installed packages can read the same format. A package whose manifest says
   `experimental = true` never becomes the default over another one, and a call chooses
   it with `FormatPolicy(replace={ContainerFormat("dwarfs"): "package-name"})` or
-  `--reader dwarfs=package-name`. A package can also read archivey's own archive formats
-  this way. The plugin interface version is 1.3.
+  `--reader dwarfs=package-name`. A package can also read archivey's own formats this
+  way. For a compressed file type, the key is a `StreamFormat`:
+  `replace={StreamFormat.GZIP: "package-name"}`. The plugin interface version is 1.3.
 
 ## [0.8.1] - 2027-01-01
 

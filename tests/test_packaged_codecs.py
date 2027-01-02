@@ -633,11 +633,10 @@ handler = "toz_plugin.reader:AceHandler"
 @pytest.mark.parametrize(
     ("old", "new", "says"),
     [
-        ('"toz"', '"xz"', "is a built-in format's name"),
         ('"toz"', '"zip"', "is a built-in format's name"),
         ('"544f5a0001"', '"1f8b"', "signature 0x1f8b at offset 0 is"),
     ],
-    ids=["stream", "container", "signature"],
+    ids=["container", "signature"],
 )
 def test_a_taken_name_or_signature_refuses_the_codec(
     site: Path, old: str, new: str, says: str
@@ -734,8 +733,16 @@ def test_only_the_signals_archivey_knows_are_used(site: Path, tmp_path: Path) ->
 @pytest.mark.usefixtures("stream_hint")
 def test_nobody_else_gets_the_place_of_a_stream(site: Path) -> None:
     info = _install(site, _package(), dist="archivey-other")
-    assert info.status is ProviderStatus.REFUSED
-    assert OWNER in info.problems[0]
+    # A call may name it; every other call still says that the package is missing.
+    assert (info.status, info.formats) == (ProviderStatus.LOADED, ())
+    assert f"because {OWNER} has that format" in info.problems[0]
+    with pytest.raises(PackageNotInstalledError, match=OWNER):
+        open_archive(io.BytesIO(toz(TEXT)))
+    other = FormatPolicy(replace={StreamFormat("toz"): "archivey-other"})
+    with open_archive(
+        io.BytesIO(toz(TEXT)), config=ArchiveyConfig(formats=other)
+    ) as reader:
+        assert reader.read(reader.members()[0]) == TEXT
 
     class Mine(CodecHandler):
         stream_format = StreamFormat("toz")

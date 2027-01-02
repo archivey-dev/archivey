@@ -1038,6 +1038,7 @@ def test_opening_a_dmg_without_lzfse_runs_looks_up_no_kernel(
 
 LHASA = Path(__file__).parent / "fixtures" / "external" / "lha_lhasa"
 ARJ_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "arj_310"
+ZOO_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "zoo_210"
 
 
 def _fake_lzh(
@@ -1078,35 +1079,40 @@ def _fake_lzh(
         def needs_input(self) -> bool:
             return self._d.needs_input
 
+        @property
+        def ends_clean(self) -> bool:
+            return self._d.ends_clean
+
     module.lzh = types.SimpleNamespace(Decompressor=Decompressor)
     return built
 
 
 @requires("archivey_legacy_formats")
-def test_lha_and_arj_read_through_the_lzh_kernel_unless_switched_off(
+def test_lha_arj_and_zoo_read_through_the_lzh_kernel_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """LHA's -lh1-, -lh5- and -lh7- members and ARJ's method 1 to 4 members decode
-    through the LZH kernel; switched off, or with a kernel older than revision 2 (no
-    -lh1- or ARJ method 4), the Python decoder reads
-    the same bytes."""
+    """LHA's -lh1-, -lh5- and -lh7- members, ARJ's method 1 to 4 members and Zoo's LZW
+    and LZH members decode through the LZH kernel; switched off, or with a kernel older
+    than revision 3 (no ``ends_clean`` or Zoo LZW), the Python decoder reads the same
+    bytes."""
     paths = [
         LHASA / "lha_os2_208_h3_lh5.lzh",
         LHASA / "lha_unix114i_h2_lh7.lzh",
         LHASA / "lharc113_lh1.lzh",
         ARJ_FIXTURES / "method1.arj",
         ARJ_FIXTURES / "method4.arj",
+        ZOO_FIXTURES / "methods.zoo",
     ]
     expected = {path: _read_all(path, OFF) for path in paths}
-    built = _fake_lzh(monkeypatch, lzh=2)
+    built = _fake_lzh(monkeypatch, lzh=3)
     for path in paths:
         assert _read_all(path) == expected[path], path
-    assert set(built) == {"-lh1-", "-lh5-", "-lh7-", "arj", "arj4"}
+    assert set(built) == {"-lh1-", "-lh5-", "-lh7-", "arj", "arj4", "zoo_lzw"}
     built.clear()
     for path in paths:
         assert _read_all(path, OFF) == expected[path], path
     assert built == []
-    for revision in (0, 1):
+    for revision in (0, 1, 2):
         built = _fake_lzh(monkeypatch, lzh=revision)
         assert _read_all(paths[2]) == expected[paths[2]]
         assert built == []
@@ -1120,12 +1126,13 @@ def test_lha_and_arj_read_through_the_lzh_kernel_unless_switched_off(
         LHASA / "lharc113_lh1.lzh",
         ARJ_FIXTURES / "method1.arj",
         ARJ_FIXTURES / "method4.arj",
+        ZOO_FIXTURES / "methods.zoo",
     ],
 )
 def test_a_panic_in_the_lzh_kernel_is_corruption_caused_by_it(
     monkeypatch: pytest.MonkeyPatch, path: Path
 ) -> None:
-    _fake_lzh(monkeypatch, panic=True, lzh=2)
+    _fake_lzh(monkeypatch, panic=True, lzh=3)
     with pytest.raises(CorruptionError) as info:
         _read_all(path)
     assert kernels.caused_by_panic(info.value)
@@ -2663,9 +2670,11 @@ def test_bytes_after_a_brotli_stream_on_a_pipe_are_reported() -> None:
 
 
 @needs_speedups
-def test_lha_and_arj_fixtures_read_the_same_through_the_lzh_kernel() -> None:
-    """Every lhasa and ARJ fixture reads the same with the LZH kernel as with the Python decoder."""
+def test_lha_arj_and_zoo_fixtures_read_the_same_through_the_lzh_kernel() -> None:
+    """Every lhasa, ARJ and Zoo fixture reads the same with the LZH kernel as with the
+    Python decoder."""
     paths = sorted(LHASA.glob("*.lz[hs]")) + sorted(ARJ_FIXTURES.glob("*.arj"))
+    paths += sorted(ZOO_FIXTURES.glob("*.zoo"))
     assert len(paths) > 20
     for path in paths:
         try:

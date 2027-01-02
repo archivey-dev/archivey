@@ -67,6 +67,7 @@ on:
       - packages/archivey-legacy-formats/src/archivey_legacy_formats/lzh_decoder.py
       - packages/archivey-legacy-formats/src/archivey_legacy_formats/unix_compress_decoder.py
       - packages/archivey-legacy-formats/src/archivey_legacy_formats/zip_methods_decoder.py
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/zoo_lzw_decoder.py
       - packages/archivey-package-formats/src/archivey_package_formats/huffman_table.py
       - packages/archivey-package-formats/src/archivey_package_formats/lzx_decoder.py
       - src/archivey/internal/streams/codecs/arm64_filter.py

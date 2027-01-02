@@ -1559,7 +1559,7 @@ Each one decodes one format's variant of a method, so check that yours is the sa
 | `"crc16_arc"` | The CRC-16/ARC checksum, as LHA uses |
 | `"crc32c"` | The CRC-32C checksum (Castagnoli), as framed Snappy uses |
 | `"lzfse"`, `"lzvn"` | Apple's LZFSE and raw LZVN |
-| `"lzh"` | The LHA and ARJ methods |
+| `"lzh"` | The LHA, ARJ and Zoo methods, Zoo's LZW included |
 | `"lzo1x"` | One LZO1X block |
 | `"lzw"` | Unix `compress` (`.Z`) |
 | `"lzx"` | Microsoft LZX as CAB stores it, not as WIM does |
@@ -1666,14 +1666,32 @@ config = ArchiveyConfig(
 
 On the command line it's `--reader dwarfs=archivey-extra-formats-experimental`.
 
-A key is a `ContainerFormat`, not a plain string. Any archive format can be one, TAR included. The
-package has to read the format in one pass exactly when the default reader does: an indexed reader
-for TAR, or a one-pass reader for ZIP, is left out, and `list_providers()` says so. The file is
-still found by the default reader's signatures and probe. So if you also set `providers=`, list both
-the default package and the one you chose there, and if the chosen package reads a variant with
-another signature, pass `format=` as well. If the package isn't installed, or doesn't have the
-format, opening a file of that format raises `PackageNotInstalledError`, and never falls back to the
-default reader.
+The key is a `ContainerFormat`, not a plain string. Any archive format can be one, TAR included. For
+an archive format, the package has to read the format in one pass exactly when the default reader
+does: an indexed reader for TAR, or a one-pass reader for ZIP, is left out, and `list_providers()`
+says so. The file is still found by the default reader's signatures and probe. So if you also set
+`providers=`, list both the default package and the one you chose there, and if the chosen package
+reads a variant with another signature, pass `format=` as well. If the package isn't installed, or
+doesn't have the format, opening a file of that format raises `PackageNotInstalledError`, and never
+falls back to the default reader.
+
+For a type of compressed file, the key is a `StreamFormat`, and the package's codec decodes it:
+
+```python
+config = ArchiveyConfig(
+    formats=FormatPolicy(replace={StreamFormat.GZIP: "archivey-extra-formats-experimental"})
+)
+```
+
+On the command line that's `--reader gz=archivey-extra-formats-experimental`. The codec then decodes
+the compression around the whole file, so a `.gz` file and the gzip of a `.tar.gz`. A compressed
+member of an archive, such as a bzip2 member of a ZIP, is decoded as usual. What archivey reads from
+the file's header or index itself, such as the name and time in a `.gz`, stays on the member; what
+the chosen codec's `stored_metadata()` returns goes on top. If the package that has the type by
+default fails to load, the file is read without its metadata. Here too the file is found as it is
+without `replace=`, so if you also set `providers=`, list the package that has the type by default
+as well as the one you chose. In salvage mode, only archivey's own codecs look for more data after
+damage, so a file read by a chosen codec ends there.
 
 `list_providers()` and `archivey --version -v` say which packages have a format they aren't the
 default for.

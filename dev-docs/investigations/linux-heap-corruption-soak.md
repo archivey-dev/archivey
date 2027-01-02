@@ -143,6 +143,9 @@ Run `heap-corruption-soak.yml` on demand after a native dependency upgrade or a 
 that brings a native decoder back into the parent process. If a pass dies, A/B without
 rapidgzip (3), then without pyppmd (4). If rapidgzip is implicated, shrink to a subprocess
 loop that uses it the way the suite does (path or `BytesIO`, truncated members, close or
-GC), starting from `scripts/investigations/dual_accelerator_repro.py` and
+GC), starting from
+[`scripts/investigations/dual_accelerator_repro.py`][dual_accelerator_repro.py] and
 `tests/test_accelerator_shutdown.py`. Do not fold this into the PPMd stress workflow; that
 job would stay green while this stays open.
+
+[dual_accelerator_repro.py]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/scripts/investigations/dual_accelerator_repro.py

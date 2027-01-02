@@ -31,9 +31,8 @@ Where lhasa decodes damage into bytes the CRC then refuses, this decoder raises
 underfills its code space, or a match distance past the window.
 
 Zoo's LZH (method 2) is ``-lh5-`` and is decoded here too. :class:`LzhStream` is the
-member stream LHA and Zoo share: LHA's runs over :func:`decompressor` or
-archivey-speedups' ``lzh`` kernel, and Zoo's over :class:`LzhDecoder` alone, for
-:meth:`~LhaPushDecoder.ends_clean`, which the kernel does not have.
+member stream LHA and Zoo share. It runs over archivey-speedups' ``lzh`` kernel, or
+over :func:`decompressor` without it.
 """
 
 from __future__ import annotations
@@ -210,10 +209,10 @@ def is_zeros(data: bytes) -> bool:
 
 
 class LhaPushDecoder:
-    """The push interface, input and output every LHA and ARJ method's decoder
-    shares: ``lzma.LZMADecompressor``'s interface plus ``flush()``, the Python twin of
-    ``archivey_speedups.lzh.Decompressor``, which decodes the same bytes with the same
-    errors from the same calls.
+    """The push interface, input and output that the decoders of every LHA and ARJ
+    method, and of Zoo's LZW, share: ``lzma.LZMADecompressor``'s interface plus
+    ``flush()``, the Python twin of ``archivey_speedups.lzh.Decompressor``, which
+    decodes the same bytes with the same errors from the same calls.
 
     :meth:`decompress` queues its input and decodes as far as the input surely goes:
     a step (a command, or an LZH block header) starts only with :meth:`_need` bits of
@@ -291,30 +290,36 @@ class LhaPushDecoder:
 
     @property
     def eof(self) -> bool:
-        """All ``size`` bytes are decoded and returned."""
-        return self._left == 0 and len(self._out) == self._start
+        """All the member's bytes are decoded and returned."""
+        return self._done() and len(self._out) == self._start
 
     @property
     def needs_input(self) -> bool:
         """No output waits, and the input at hand does not reach through the next
         step."""
-        if self._error is not None or self._ended or self._left == 0:
+        if self._error is not None or self._ended or self._done():
             return False
         if len(self._out) != self._start:
             return False
         return self._given - self._loaded + self._nbits < self._need()
 
+    @property
     def ends_clean(self) -> bool:
-        """Whether the last command ended with the member and nothing but zero bits is
-        left of the input given: for a caller whose format allows nothing else at the
-        member's end. Ask it at :attr:`eof`."""
+        """At :attr:`eof`, whether the last command ended with the member and nothing but
+        zero bits is left of the input given: for a caller whose format allows nothing
+        else at the member's end. ``False`` before it."""
         rest = self._bits & ((1 << self._nbits) - 1)
         return (
-            not self._overran
+            self.eof
+            and not self._overran
             and not rest
             and is_zeros(self._buf[self._pos :])
             and all(map(is_zeros, self._queue))
         )
+
+    def _done(self) -> bool:
+        """Every byte of the member is decoded."""
+        return self._left == 0
 
     def _need(self) -> int:
         """Bits of input the next step starts only with, before :meth:`flush`."""
@@ -330,7 +335,7 @@ class LhaPushDecoder:
         want = max_length if max_length >= 0 else _UNLIMITED
         out = self._out
         try:
-            if len(out) - self._start < want and self._left > 0:
+            if len(out) - self._start < want and not self._done():
                 self._decode(want)
         except (CorruptionError, TruncatedError) as exc:
             self._error = exc
@@ -434,11 +439,12 @@ class LzhDecoder(LhaPushDecoder):
         self._commands: Tree = _EMPTY
         self._offsets: Tree = _EMPTY
 
+    @property
     @override
     def ends_clean(self) -> bool:
         # A block that goes on past the member's size is leftover input too, even when
         # its commands take no bits.
-        return self._block_left == 0 and super().ends_clean()
+        return self._block_left == 0 and super().ends_clean
 
     @override
     def _need(self) -> int:
@@ -675,20 +681,24 @@ class LzhDecoder(LhaPushDecoder):
 
 
 def decompressor(method: str, size: int) -> LhaPushDecoder:
-    """The decoder of any LHA or ARJ method this package decodes, for a member of
+    """The decoder of any LHA, ARJ or Zoo method this package decodes, for a member of
     ``size`` bytes: the twin of ``archivey_speedups.lzh.Decompressor``.
 
     ``method`` is an LHA method (``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``,
-    ``-lk7-``, ``-lzs-``, ``-lz5-``), ``"arj"`` for ARJ's methods 1 to 3 or ``"arj4"``
-    for its method 4."""
+    ``-lk7-``, ``-lzs-``, ``-lz5-``), ``"arj"`` for ARJ's methods 1 to 3, ``"arj4"``
+    for its method 4, or ``"zoo_lzw"`` for Zoo's method 1 (its method 2 is
+    ``-lh5-``)."""
     if method in METHODS:
         return LzhDecoder(method, size)
     # The older methods build on this module.
     from archivey_legacy_formats.arj_fast_decoder import ArjFastDecoder
     from archivey_legacy_formats.lharc_decoder import DECODERS
+    from archivey_legacy_formats.zoo_lzw_decoder import ZooLzwDecoder
 
     if method == "arj4":
         return ArjFastDecoder(size)
+    if method == "zoo_lzw":
+        return ZooLzwDecoder(size)
     make = DECODERS.get(method)
     if make is None:
         raise ValueError("no LZH method has that name")
@@ -806,9 +816,9 @@ class LzhStream(ReadStream):
     ) -> None:
         self._view = view
         self._pos = 0
-        decoder = make(method, size)
-        self._closer = decoder.close
-        self._decoder = LzhReads(decoder, self._more)
+        self._push = make(method, size)
+        self._closer = self._push.close
+        self._decoder = LzhReads(self._push, self._more)
 
     def _more(self) -> bytes | None:
         assert self._view is not None

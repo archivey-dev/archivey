@@ -1237,6 +1237,7 @@ class _PluginAdapter(BaseArchiveReader):
             fmt,
             replacement=policy._replacement_for(fmt),
             excluded=policy._libraries_off,
+            chosen_codec=policy._codec_for(fmt.stream),
         )
         if not (
             backend_cls.SUPPORTS_STREAMING_NON_SEEKABLE
@@ -3473,7 +3474,13 @@ class SequentialReaderAdapter(_PluginAdapter):
             # Only the outer codec's layer has segments; a layer the walk starts
             # with ``ForwardStream.decompress`` reads as without them.
             segments=segments,
-            counts_exactly=counts_exactly(stream_format),
+            counts_exactly=counts_exactly(
+                stream_format,
+                # Only the archive's own stream, not one that the walk found inside.
+                self._config.formats._codec_for(stream_format)
+                if shared is self._shared
+                else None,
+            ),
         )
 
     def _layer_forward(self, walk: _Walk, layer: _Layer, *, seekable: bool) -> _Layer:
@@ -5664,12 +5671,19 @@ def _extensions(entry: HandlerEntry) -> dict[str, ArchiveFormat]:
 
 
 UNREPLACEABLE = frozenset(
-    {ContainerFormat.DIRECTORY, ContainerFormat.RAW_STREAM, ContainerFormat.UNKNOWN}
+    {
+        ContainerFormat.DIRECTORY,
+        ContainerFormat.RAW_STREAM,
+        ContainerFormat.UNKNOWN,
+        StreamFormat.UNCOMPRESSED,
+    }
 )
-"""The containers that no reader of an archive file has."""
+"""The containers that no reader of an archive file has, and the stream no codec has."""
 
 
-def check_replacement(container: ContainerFormat, plugin: object) -> None:
+def check_replacement(
+    container: ContainerFormat | StreamFormat, plugin: object
+) -> None:
     """Refuse a ``FormatPolicy(replace={container: plugin})`` entry that cannot be used.
 
     Run when the policy is built, so a bad plugin fails before any open.
@@ -5678,6 +5692,11 @@ def check_replacement(container: ContainerFormat, plugin: object) -> None:
     if isinstance(plugin, str):
         _check_replacing_package(container, plugin, call)
         return
+    if isinstance(container, StreamFormat):
+        raise _UsageTypeError(
+            f"{call} takes the name of an installed package for {container!r}, got "
+            f"{plugin!r}."
+        )
     if container not in replaceable_containers():
         names = ", ".join(
             sorted(f"ContainerFormat.{c.name}" for c in replaceable_containers())
@@ -5713,14 +5732,14 @@ def check_replacement(container: ContainerFormat, plugin: object) -> None:
 
 
 def _check_replacing_package(
-    container: ContainerFormat, package: str, call: str
+    container: ContainerFormat | StreamFormat, package: str, call: str
 ) -> None:
     """Refuse what no installed package could make right. Whether the package is there
     is the open's question (:func:`missing_alternative`)."""
     if container in UNREPLACEABLE:
         raise _UsageValueError(
-            f"{call} cannot replace ContainerFormat.{container.name}, which is no "
-            "archive format."
+            f"{call} cannot replace {type(container).__name__}.{container.name}, which "
+            "is no format of a file."
         )
     if package == CORE_PROVIDER and is_plugin_name(container):
         raise _UsageValueError(

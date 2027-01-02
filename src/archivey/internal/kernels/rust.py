@@ -422,6 +422,10 @@ class LzhDecompressor(_Guarded):
     def needs_input(self) -> bool:
         return self._k.needs_input
 
+    @property
+    def ends_clean(self) -> bool:
+        return self._k.ends_clean
+
 
 # ── LZX ───────────────────────────────────────────────────────────────────────────────
 

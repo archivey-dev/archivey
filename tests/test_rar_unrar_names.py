@@ -357,12 +357,12 @@ def test_the_name_bound_follows_the_unrar_version(
 ) -> None:
     """6.x keeps 2047 wide units of a name and of a mask, less the mask's ``./``;
     7.x keeps more, and argv limits cap it at 16 384."""
-    banner = rar_unrar._UnrarBanner(is_rarlab=True, version=version)
-    probe = rar_unrar._UnrarProbe(banner, identity=(0, 0, 0, 0))
     monkeypatch.setattr(
         rar_unrar, "find_rarlab_unrar", lambda _program=None: "/stub/unrar"
     )
-    monkeypatch.setitem(rar_unrar._cached_unrar, "/stub/unrar", probe)
+    monkeypatch.setattr(
+        rar_unrar._unrar_finder, "version_of", {"/stub/unrar": version}.get
+    )
     assert rar_unrar.unrar_plain_name_max() == bound
 
 

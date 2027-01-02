@@ -15,7 +15,7 @@ itself (:func:`open_codec_raw`).
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -109,6 +109,9 @@ _BY_CODEC: dict[CodecId, StreamCodec] = {c.codec: c for c in _STREAM_CODECS}
 _BY_STREAM_FORMAT: dict[StreamFormat, StreamCodec] = {
     c.stream_format: c for c in _STREAM_CODECS if c.stream_format is not None
 }
+# What an installed package decodes beside the registered codec of the stream, by stream
+# and package (``FormatPolicy.replace``).
+_ALTERNATIVES: dict[tuple[StreamFormat, str], StreamCodec] = {}
 _version = 0
 
 
@@ -173,12 +176,26 @@ def replace_stream_codec(sc: StreamCodec) -> None:
     _codecs_changed()
 
 
+def add_alternative_codec(provider: str, sc: StreamCodec) -> None:
+    """Keep the codec of ``provider`` for a stream that another codec decodes. Only a
+    call whose ``FormatPolicy.replace`` names the package decodes with it."""
+    assert sc.stream_format is not None
+    _ALTERNATIVES[sc.stream_format, provider] = sc
+    _codecs_changed()
+
+
+def alternative_codecs() -> Mapping[tuple[StreamFormat, str], StreamCodec]:
+    """What :func:`add_alternative_codec` kept."""
+    return _ALTERNATIVES
+
+
 def save_codec_state() -> Callable[[], None]:
     """Save what :func:`add_stream_codec` and :func:`replace_stream_codec` write; the
     result restores it (tests)."""
     codecs = list(_STREAM_CODECS)
     by_codec = dict(_BY_CODEC)
     by_format = dict(_BY_STREAM_FORMAT)
+    alternatives = dict(_ALTERNATIVES)
 
     def restore() -> None:
         _STREAM_CODECS[:] = codecs
@@ -186,6 +203,8 @@ def save_codec_state() -> Callable[[], None]:
         _BY_CODEC.update(by_codec)
         _BY_STREAM_FORMAT.clear()
         _BY_STREAM_FORMAT.update(by_format)
+        _ALTERNATIVES.clear()
+        _ALTERNATIVES.update(alternatives)
         _codecs_changed()
 
     return restore
@@ -199,6 +218,15 @@ def stream_codec(codec: CodecId) -> StreamCodec:
 def stream_codec_for_format(stream_format: StreamFormat) -> StreamCodec:
     """The codec object that decodes a single-file/TAR ``StreamFormat``."""
     return _BY_STREAM_FORMAT[stream_format]
+
+
+def _codec_under(codec: CodecId, config: StreamConfig) -> StreamCodec:
+    """The codec object that decodes ``codec`` under ``config``."""
+    chosen = config.chosen_codec
+    if chosen is None:
+        return _BY_CODEC[codec]
+    assert chosen.codec == codec, (chosen.codec, codec)
+    return chosen
 
 
 def codec_for_stream_format(stream_format: StreamFormat) -> CodecId:
@@ -280,7 +308,7 @@ def resolve_codec(
     Raises ``KeyError`` for a filter-only codec (Delta/BCJ), which is composed into a raw
     LZMA chain rather than opened standalone.
     """
-    sc = _BY_CODEC[codec]
+    sc = _codec_under(codec, config)
     return CodecBackend(
         codec=codec,
         config=config,
@@ -420,7 +448,7 @@ def _open_backend(
     # A detection probe's decode is not the reader's: ``backends_used`` leaves it out
     # even when a recorder reaches the probe.
     if usage is not None and config.probe_read_bound is None:
-        sc = _BY_CODEC[backend.codec]
+        sc = _codec_under(backend.codec, config)
         for kind, name in sc.backend_uses(config):
             usage.note_backend(kind, name, sc.stream_name)
     return stream
@@ -479,9 +507,9 @@ def _decoder_config(
     if config.seekable and not source_seekable:
         # Seek demand on a source that cannot seek cannot be met, and it would make
         # accelerator AUTO pick a decoder that fails at open when it asks the
-        # source for ``tell``. No public call arrives here so since 0.9.0:
-        # ``open_pipe()`` takes no seek demand, and the other openers refuse it on such
-        # a source. This covers internal callers.
+        # source for ``tell``. No public call arrives here so since 0.9.0: ``open_pipe()``
+        # takes no seek demand, and the other openers refuse it on such a source. This
+        # covers internal callers.
         changes["seekable"] = False
     if source_seekable != config.source_seekable:
         # Lets accelerator AUTO consider a sequential read (``_rapidgzip_wanted``).
@@ -495,4 +523,4 @@ def _decoder_config(
     if changes:
         config = copy_with(config, **changes)
     # Fill before resolve_codec so the translator and rewind_warning agree with open.
-    return _BY_CODEC[codec].prepare_config(source, config)
+    return _codec_under(codec, config).prepare_config(source, config)

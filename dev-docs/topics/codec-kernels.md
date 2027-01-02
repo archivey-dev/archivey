@@ -83,7 +83,7 @@ the Python twins. The rules come from the change's own spec
 | --- | --- |
 | The package has no dependency and does not import archivey. It holds decoders, filters and checksums that archivey calls, and no archive parser, file access or policy | It can be used, and reviewed, alone |
 | A checksum is a function like `zlib.crc32`: `name(data, value)`, which goes on from an earlier value | A caller already knows how to use it |
-| A stream decoder is shaped like `lzma.LZMADecompressor`: `decompress(data, max_length)`, `eof`, `needs_input`, `unused_data` (LZH has no `unused_data`). BCJ2 is the exception: it reads its four streams itself, so it has `read(max_length)` and `eof` instead. None returns more than `max_length` bytes in one call | The same, and a caller can bound what one call returns |
+| A stream decoder is shaped like `lzma.LZMADecompressor`: `decompress(data, max_length)`, `eof`, `needs_input`, `unused_data` (LZH has no `unused_data`, and `ends_clean` in its place). BCJ2 is the exception: it reads its four streams itself, so it has `read(max_length)` and `eof` instead. None returns more than `max_length` bytes in one call | The same, and a caller can bound what one call returns |
 | Where the format has no end marker (LZW, LZX), input that stops early only means that more is needed, until `flush()`. LZW's `flush()` reports a cut it can only suspect in `truncation`, and does not raise | The bytes before a cut are kept, and a cut the data cannot prove is not called damage |
 | A function that decodes one block takes `out_size=`, and `decompress` raises when the block gives another size. Where a container records only the most a block may hold, it takes `max_size=` instead | A crafted block cannot make the caller hold more than it asked for |
 | Memory is bounded by an argument, by the input's length or by the format's own window, never by a size that only the data declares | The same |
@@ -152,7 +152,7 @@ The call sites:
 | `lzo1x` | `archivey_compressors/lzo_codec.py` (raw LZO1X, SquashFS) and `lzop_codec.py` (`.lzo` files), through `CodecCall.speedup` |
 | `lzw` | `archivey_legacy_formats/unix_compress.py`, through `CodecCall.speedup` |
 | `lzx` | `archivey_package_formats/cab.py` (its folder stream's frame loop), through `ReaderContext.speedup` |
-| `lzh` | `archivey_legacy_formats/lha.py` and `arj.py`, through `ReaderContext.speedup` (driven by `lzh_decoder.LzhReads`) |
+| `lzh` | `archivey_legacy_formats/lha.py`, `arj.py` and `zoo.py` (LZH, and its LZW as `"zoo_lzw"`), through `ReaderContext.speedup` (driven by `lzh_decoder.LzhReads`) |
 | `zip_legacy` | `archivey_legacy_formats/zip_methods.py` (Shrink, Reduce, Implode and DCL Implode members), through `CodecCall.speedup` |
 | `ppmd` | `streams/codecs/ppmd_codec.py` (§2.5) |
 | `brotli` | `archivey_compressors/brotli_codec.py`, through `CodecCall.speedup`, and `streams/codecs/codec_hints.py` for whether it can run (§2.6) |
@@ -169,13 +169,14 @@ compress-utils, then Python (design question 11). Both handlers go through publi
 
 One module per package module, except `adc`, `crc16_arc`, `crc32c`, `lzfse`, `lzh`,
 `lzo1x`, `lzvn`, `lzw`, `lzx`, `snappy` and `zip_legacy`: their Python decoders live
-with their formats (`lha.crc16_arc`, `lzh_decoder.py`, `unix_compress_decoder.py` and
-`zip_methods_decoder.py` in `archivey_legacy_formats`; `lzx_decoder.py` in
-`archivey_package_formats`; `adc_decoder.py` and `lzfse_decoder.py` in `archivey_dmg`;
-`lzo_decoder.py` and `snappy_framed.py` in `archivey_compressors`). Core never loads
-those: `kernels.crc16_arc`, `kernels.lzw`, `speedup("lzh")` and `speedup("zip_legacy")`
-give `None` when the package cannot run, and the format calls its own. Most other twins
-are thin adapters: the decoder itself stays where it was, and the twin gives it the
+with their formats (`lha.crc16_arc`, `lzh_decoder.py` with the modules its
+`decompressor` imports, `unix_compress_decoder.py` and `zip_methods_decoder.py` in
+`archivey_legacy_formats`; `lzx_decoder.py` in `archivey_package_formats`;
+`adc_decoder.py` and `lzfse_decoder.py` in `archivey_dmg`; `lzo_decoder.py` and
+`snappy_framed.py` in `archivey_compressors`). Core never loads those:
+`kernels.crc16_arc`, `kernels.lzw`, `speedup("lzh")` and `speedup("zip_legacy")` give
+`None` when the package cannot run, and the format calls its own. Most other twins are
+thin adapters: the decoder itself stays where it was, and the twin gives it the
 package's API.
 
 | Twin | Wraps |
@@ -220,9 +221,18 @@ A kernel is used when all of these hold:
 behaviour changes: its output, an error's kind or message, or where it raises. archivey
 needs a revision at least as new as the one its twin matches. An older kernel may differ
 from the twin, so it is skipped, and the skip is logged once per process at DEBUG. A
-newer one is a fixed kernel: it gives what the next archivey's twin gives, which is
-the point of "or newer" over an exact pin. A change to a signature, an attribute name or
-an error class is not a new revision; it is a new `KERNELS` key (design D4).
+newer one is a fixed kernel: it gives what the next archivey's twin gives, which is the
+point of "or newer" over an exact pin. A changed or removed signature, attribute name or
+error class is not a new revision; it is a new `KERNELS` key (design D4), since a caller
+of the old one would break.
+
+An addition is different: a new method or attribute on a kernel that is there already
+(`"zoo_lzw"` and `ends_clean` on `lzh`) raises its revision. So a caller that needs them
+asks for the kernel by its one name, and gets either a kernel that has them or the twin.
+The cost: an older archivey-speedups loses the whole kernel, formats that do not use the
+addition included, until the user updates it. So archivey-speedups is released first,
+and archivey's next release requires that version ([release
+checklist](../release-checklist.md) §0).
 
 ### 2.5 PPMd: no twin, pyppmd instead (`streams/codecs/ppmd_codec.py`)
 
