@@ -2,8 +2,8 @@
 
 - **Status:** accepted (v1); async deferred
 - **Date:** recorded in architecture trade-offs; explored in grab-bag `ASYNC.md`
-- **Provenance:** `dev-docs/history/ARCHITECTURE.md` §5.3; [deferrals](../IDEAS.md#deferred--out-of-scope-v1);
-  `dev-docs/history/ASYNC.md`
+- **Provenance:** `dev-docs/history/ARCHITECTURE.md` §5.3;
+  [deferrals](../IDEAS.md#deferred--out-of-scope-v1); `dev-docs/history/ASYNC.md`
 
 ## Context
 
