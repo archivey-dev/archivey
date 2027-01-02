@@ -383,17 +383,26 @@ def test_an_installed_package_that_was_not_loaded_says_so(
 
 @pytest.mark.parametrize("owner_too", [False, True])
 @pytest.mark.parametrize(
-    ("change", "reason"),
+    ("change", "reason", "status"),
     [
-        ({}, "keeps the name 'ace' for the package archivey-ace"),
-        ({'"ace"': '"ace"\nsalvage = true'}, "keeps the name 'ace'"),
-        ({'"ace"': '"menagerie"'}, "signature"),
-        ({'"ace"': '"menagerie"\nsalvage = true'}, "signature"),
+        # The caller can still choose it for the format, by its name.
+        ({}, "because archivey-ace", ProviderStatus.LOADED),
+        ({'"ace"': '"ace"\nsalvage = true'}, "'salvage'", ProviderStatus.REFUSED),
+        ({'"ace"': '"menagerie"'}, "signature", ProviderStatus.REFUSED),
+        (
+            {'"ace"': '"menagerie"\nsalvage = true'},
+            "signature",
+            ProviderStatus.REFUSED,
+        ),
     ],
 )
 @pytest.mark.usefixtures("hint")
 def test_another_package_does_not_get_its_name_or_signature(
-    site: Path, change: dict[str, str], reason: str, owner_too: bool
+    site: Path,
+    change: dict[str, str],
+    reason: str,
+    status: ProviderStatus,
+    owner_too: bool,
 ) -> None:
     manifest = ACE_MANIFEST.replace("ace_plugin", "aaa_plugin")
     for old, new in change.items():
@@ -408,7 +417,7 @@ def test_another_package_does_not_get_its_name_or_signature(
         install(site, OWNER, ace_package(), points="ace = ace_plugin")
     _load()
     (rival,) = [p for p in list_providers() if p.name == "aaa-rival"]
-    assert rival.status is ProviderStatus.REFUSED
+    assert (rival.status, rival.formats) == (status, ())
     assert reason in rival.problems[0]
     assert detect_format(io.BytesIO(DATA)).provider == OWNER
     if owner_too:

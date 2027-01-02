@@ -40,7 +40,7 @@ from archivey.internal.nesting import (
     NestDraws,
 )
 from tests.conftest import requires, requires_binary, requires_for
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe
 
 _MEMBER = 100_000
 
@@ -103,7 +103,7 @@ class _Nest:
             self.root = root
 
     def open(self, source: Any, **kwargs: Any) -> archivey.ArchiveReader:
-        return archivey.open_archive(source, parent=self.root, **kwargs)
+        return open_archive_or_pipe(source, parent=self.root, **kwargs)
 
     @property
     def draws(self) -> NestDraws:
@@ -1591,7 +1591,7 @@ def test_a_cap_changes_no_read_that_stays_under_it(
                 continue
             for _member, stream in outer.stream_members():
                 assert stream is not None
-                with budget.open(stream, streaming=True, pipe=True) as inner:
+                with budget.open(stream, pipe=True) as inner:
                     _read_in_parts(inner, files, rng)
 
 
@@ -1604,11 +1604,11 @@ def test_a_nest_on_a_pipe_passes_its_cap_by_at_most_one_step(kind: str) -> None:
     budget = _Nest(max_decoded_bytes=cap)
     with (
         pytest.raises(ResourceLimitError, match="Nest limit reached"),
-        budget.open(NonSeekableBytesIO(blob), streaming=True, pipe=True) as outer,
+        budget.open(NonSeekableBytesIO(blob), pipe=True) as outer,
     ):
         for _member, stream in outer.stream_members():
             assert stream is not None
-            with budget.open(stream, streaming=True, pipe=True) as inner:
+            with budget.open(stream, pipe=True) as inner:
                 for _inner_member, data in inner.stream_members():
                     assert data is not None
                     data.read(2_500_000)

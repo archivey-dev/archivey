@@ -357,9 +357,7 @@ def _ace_with(old: str, new: str) -> dict[str, str]:
 @pytest.mark.parametrize(
     ("old", "new", "problem"),
     [
-        ('"ace"', '"zip"', "built-in"),
         ('"ace"', '"gz"', "built-in"),
-        ('"ace"', '"seven_z"', "built-in"),
         ('"ace"', '"tar.gz"', "already names"),
         ('"414345500001"', '"504b0304"', "ZIP's"),
         ('"414345500001"', '"1f8b"', "GZ's"),
@@ -376,6 +374,20 @@ def test_what_a_plugin_cannot_have_refuses_the_format(
     assert (info.status, info.formats) == (ProviderStatus.REFUSED, ())
     assert problem in info.problems[0]
     assert list_known_formats() == before
+
+
+@pytest.mark.parametrize("name", ["zip", "seven_z"])
+def test_a_format_archivey_reads_stays_archivey_s(site: Path, name: str) -> None:
+    """The package's reader waits for a call that names it
+    (``test_experimental_packages.py``)."""
+    before = list_known_formats()
+    install(site, "archivey-ace", _ace_with('"ace"', f'"{name}"'), points=POINT)
+    _load()
+    info = _provider()
+    assert (info.status, info.formats) == (ProviderStatus.LOADED, ())
+    assert "archivey has that format" in info.problems[0]
+    assert list_known_formats() == before
+    assert _format(DATA) is None
 
 
 def test_a_taken_extension_is_left_out_alone(site: Path) -> None:
@@ -445,8 +457,8 @@ def test_the_first_package_by_name_keeps_a_name_both_add(site: Path) -> None:
     install(site, "archivey-aaa", other, points="ace = ace_other")
     _load()
     assert _provider("archivey-aaa").formats == (ACE,)
-    assert _provider().status is ProviderStatus.REFUSED
-    assert "already registered" in _provider().problems[0]
+    assert (_provider().status, _provider().formats) == (ProviderStatus.LOADED, ())
+    assert "archivey-aaa has that format" in _provider().problems[0]
     assert detect_format(io.BytesIO(DATA)).provider == "archivey-aaa"
 
 

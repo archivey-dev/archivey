@@ -22,7 +22,7 @@ It was first written as a plugin outside this repository, from the
 | Source | A file or a stream that can seek, from its start. Not a pipe: entries and comments can be anywhere in the file |
 | Listing cost | Entry by entry: two or three small reads each |
 | Access cost | `DIRECT`: each member is its own stream |
-| Dependencies | None but archivey. LZW through `zoo_lzw_decoder.py`, and LZH through LHA's `lzh_decoder.py`, both in Python |
+| Dependencies | None but archivey. LZW through `zoo_lzw_decoder.py`, and LZH through LHA's `lzh_decoder.py`, both in Python; with archivey-speedups 0.3.0 or later, its `lzh` kernel (`speedup("lzh")`) decodes both |
 | Encryption | None in the format |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | A CRC-16 of each type 2 directory entry, checked when it is read; a CRC-16 of each member's data, checked by the read |
@@ -86,16 +86,20 @@ The last entry has a next offset of 0 and names no member.
 - **0**, stored.
 - **1**, LZW: codes of 9 to 13 bits, least significant bit first, 256 to clear the
   table, 257 at the end. `.Z`'s decoder cannot read it: that one has no end code, starts
-  its table one code earlier and pads its codes to groups of eight. About 3 MB/s.
+  its table one code earlier and pads its codes to groups of eight. About 7 MB/s in
+  Python and 180 MB/s with archivey-speedups, whose `lzh` kernel has it as the method
+  `"zoo_lzw"`: it has the interface that kernel already had, where the `lzw` kernel's is
+  `.Z`'s.
 - **2**, LZH: the layout of LHA's `-lh5-`, which `lzh_decoder.py` reads as it is. Zoo
   ends it with an empty block, 16 zero bits and the padding of its byte. A match before
   the first byte of output copies spaces; no writer makes one, and the CRC-16 refuses
-  the result. About 10 MB/s, also with archivey-speedups: its `lzh` kernel does not tell
-  where in the input it stopped, which the check below needs.
+  the result. About 10 MB/s in Python and 220 MB/s with archivey-speedups.
 
 A member that decodes to more than its size is `CorruptionError`. So is one with a set
 bit after its end (the LZW end code, or the last LZH block) inside its stored size,
-found by the read past the last byte.
+found by the read past the last byte. Both decoders, the Python one and the kernel, tell
+it with `ends_clean`, which covers the input they were given; `_ZooPackedStream` checks
+the stored bytes they did not ask for.
 
 ## 3. Generations and deleted members
 

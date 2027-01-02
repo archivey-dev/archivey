@@ -1208,7 +1208,10 @@ class TarReader(BaseArchiveReader):
             end=end,
             restarts=restarts,
             owner=self._nest.refusal_stamp,
-            counts_exactly=counts_exactly(self._format.stream),
+            counts_exactly=counts_exactly(
+                self._format.stream,
+                self._config.formats._codec_for(self._format.stream),
+            ),
         )
         if self._segments is not None:
             walker.spaces = self._space_of

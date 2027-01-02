@@ -4230,14 +4230,16 @@ def test_an_interrupt_in_an_arj_read_loses_no_bytes() -> None:
 @_in_its_own_thread
 @requires("archivey_legacy_formats")
 def test_an_interrupt_in_a_zoo_lzw_read_loses_no_bytes() -> None:
-    from archivey_legacy_formats import zoo_lzw_decoder
+    from archivey_legacy_formats import lzh_decoder, zoo_lzw_decoder
 
     data = b"abcdefghijklmnopqrstuvwxyz"
     codes = [256, *data, 257]  # 9 bits each: a clear, the bytes, the end
     raw = sum(code << 9 * i for i, code in enumerate(codes)).to_bytes(32, "little")
     wrong = _wrong_after_an_interrupt(
         zoo_lzw_decoder,
-        lambda: zoo_lzw_decoder.ZooLzwStream(io.BytesIO(raw), len(data)),
+        lambda: lzh_decoder.LzhStream(
+            io.BytesIO(raw), "zoo_lzw", len(data), lzh_decoder.decompressor
+        ),
         data,
         7,
     )

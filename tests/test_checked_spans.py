@@ -30,7 +30,7 @@ from archivey.internal.streams.codecs.deflate_decoder import GzipDecoder
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.types import Verification
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
-from tests.streams_util import NonSeekableBytesIO, open_mode
+from tests.streams_util import NonSeekableBytesIO, open_archive_or_pipe, open_mode
 
 
 def test_spans_merge_where_they_touch_or_overlap() -> None:
@@ -150,7 +150,7 @@ def _levels_while_streaming(
     files: list[archivey.ArchiveMember] = []
     levels: dict[str, Verification] = {}
     source = NonSeekableBytesIO(blob) if source is None else source
-    with archivey.open_archive(
+    with open_archive_or_pipe(
         source,
         **open_mode(source, streaming=True),
         config=config,
@@ -293,7 +293,7 @@ def test_the_members_before_a_damaged_block_are_checksum_verified(compress) -> N
     source = NonSeekableBytesIO(bytes(blob))
     with (
         pytest.raises(CorruptionError),
-        archivey.open_archive(source, pipe=True) as archive,
+        archivey.open_pipe(source) as archive,
     ):
         for member, stream in archive.stream_members():
             seen.append(member)
@@ -378,7 +378,7 @@ def test_verify_all_of_an_intact_archive_from_a_pipe_fails_nothing(compress) -> 
     the walk buffer's read-ahead; its end still counts as reached, so the whole-stream
     check passes and no file is left unconfirmed."""
     source = NonSeekableBytesIO(compress(_tar()))
-    with archivey.open_archive(source, pipe=True) as archive:
+    with archivey.open_pipe(source) as archive:
         report = archive.verify_all()
         files = [m for m in archive._listed if m.is_file]
     assert report.failures == ()
