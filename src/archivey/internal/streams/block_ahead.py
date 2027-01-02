@@ -386,7 +386,8 @@ class BlockJobs(Generic[T]):
             out, held = job.out, 0 if job.out is None else job.held
             self._taken = held
             job.held = 0
-        self._drop(key)
+            # Under the same lock, or a thread could begin it now.
+            self._drop(key)
         if out is not None:
             self._recent.append(held)
             self._window = 2 * self._threads
