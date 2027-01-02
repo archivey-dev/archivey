@@ -2549,7 +2549,7 @@ def _charging_decoded(tmp_path: Path) -> tuple[ArchiveFormat, Path, int]:
 def test_a_walk_started_over_for_data_charges_nothing(tmp_path: Path) -> None:
     """Reads that start the walk over do not charge the table again: a limit the
     listing met exactly (members and table) is not crossed by them. Fails with the
-    ``_REWALK`` early return dropped from ``_charge_metadata``."""
+    ``REWALK`` early return dropped from ``_charge_metadata``."""
     with registration_scope():
         fmt, path, weight = _charging_decoded(tmp_path)
         _ChargingDecodedReader.walks = 0

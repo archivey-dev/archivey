@@ -309,9 +309,11 @@ class PluginNests:
     """The inner archives of one plugin reader (``outer``), which the inner readers are
     opened for and report to.
 
-    Every method but :meth:`_park` runs under the lock of the call into the plugin that
-    led to it, or while the reader closes. ``_park`` runs when a member's data is
-    closed, on any thread, so the parked walk has a lock of its own."""
+    :meth:`open` and what it calls run inside a call into the plugin, under that call's
+    lock. :meth:`note_listed`, :meth:`forget_unlisted` and :meth:`place_of` run outside
+    it, on the thread that lists or opens, and touch only ``_members`` and
+    ``_unlisted``. :meth:`_park` also runs when a member's data is closed, on any
+    thread, so the parked walk has a lock of its own."""
 
     def __init__(
         self,
