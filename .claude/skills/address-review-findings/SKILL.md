@@ -288,12 +288,11 @@ Standard repo rules apply — they are not relaxed because the change is review-
 - **Re-read the comments around every hunk before you push.** The largest finding category
   in this repo's reviews is comments that no longer match the code: one naming a call site
   the change deleted, one explaining a case the change made unreachable, one carrying
-  history ("previously", "the old implementation", "this change", a PR number, an OpenSpec
-  change name, a work-batch name like `Parcel B`),
-  or one claiming a bound the code does not guarantee. The rule is
-  `CONTRIBUTING.md` §Coding standards; the point here is that it is cheapest to catch in
-  the files you just edited, and it is the reviewer's job only because it is wording, which
-  no checker can judge.
+  history ("previously", "the old implementation", "this change", a PR number, the name
+  of an old change, a work-batch name like `Parcel B`), or one claiming a bound the code
+  does not guarantee. The rule is `CONTRIBUTING.md` §Coding standards; the point here is
+  that it is cheapest to catch in the files you just edited, and it is the reviewer's
+  job only because it is wording, which no checker can judge.
 
 ---
 
@@ -303,9 +302,7 @@ Run the real gate, not a subset — `./scripts/check.sh --fix` and `./scripts/te
 `--all-configs` when extras or versions matter. Pushing after `ruff` alone is this repo's
 most common self-inflicted CI failure. The gate is `AGENTS.md` §Every task and
 `CONTRIBUTING.md` §"Before pushing…"; check new tests against `CONTRIBUTING.md`
-§"Cross-platform traps" (CI runs Windows and macOS). If this PR finishes an OpenSpec
-change, archive it here (`CONTRIBUTING.md` §"Archiving an OpenSpec change"), or leave the
-trailing task unchecked while the design is still moving and say so in your reply.
+§"Cross-platform traps" (CI runs Windows and macOS).
 
 ### Before the `review` label: `scripts/review/review_prep.py`
 

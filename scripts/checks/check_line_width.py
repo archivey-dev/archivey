@@ -36,8 +36,7 @@ committing.
 
 `.github/` is skipped: GitHub renders a newline in an issue or pull request body as a
 line break, so its templates are not wrapped. So are `review/` (generated review
-reports), `dev-docs/history/`, the OpenSpec archive and
-`dev-docs/tar-minefield-results.md`, which
+reports), `dev-docs/history/` and `dev-docs/tar-minefield-results.md`, which
 `scripts/fixtures/gen_tar_minefield_expected.py` writes whole, one line per paragraph,
 so a hand rewrap would be undone by the next run.
 
@@ -70,7 +69,6 @@ MARKDOWN_WIDTH_BY_PREFIX = {"docs/": 100}
 SKIPPED_PREFIXES = (
     ".github/",
     "review/",
-    "openspec/changes/archive/",
     "dev-docs/history/",
     "dev-docs/tar-minefield-results.md",
 )

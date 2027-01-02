@@ -9,7 +9,7 @@ exist (`dev-docs/formats/`, `dev-docs/topics/` — create with the first real ch
 cross-cutting policy that will not live cleanly on those pages.
 
 When you do add an ADR: `NNNN-short-slug.md` and a row in the table below. Prefer linking
-to OpenSpec changes / PRs for provenance. Use `Status: placeholder` when the rationale is
+to PRs for provenance. Use `Status: placeholder` when the rationale is
 not fully recovered yet.
 
 | ID | Decision | Status |

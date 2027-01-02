@@ -1,10 +1,10 @@
 ---
 name: code-review-skill
 description: |
-  Archivey's review skill: how to review a pull request, a fix round, an OpenSpec
+  Archivey's review skill: how to review a pull request, a fix round, a design
   proposal, a whole-file sweep or a commissioned deep review, and how to post the result.
-  Use when: reviewing an archivey pull request or its fixes, reviewing an OpenSpec
-    proposal or design doc, sweeping files, a commissioned `review/` brief, a review-loop
+  Use when: reviewing an archivey pull request or its fixes, reviewing a design
+    proposal, sweeping files, a commissioned `review/` brief, a review-loop
     round, or when the user invokes /code-review-skill. Not the builtin /code-review or
     /security-review; this skill reports findings and edits nothing.
 allowed-tools:
@@ -88,7 +88,7 @@ arm (`dev-docs/review-eval/results.md`):
 |---|---|---|
 | A code PR, first look (round 1, or a reviewer new to the PR) | [`reference/code-pr.md`](reference/code-pr.md) | Two passes — code cold, then context — and the archivey checklists |
 | A code PR again, after fixes (round 2 on) | [`reference/fix-round.md`](reference/fix-round.md) | Scope is the fix-diff, not the PR: almost every finding after round 1 comes from the previous round's fix |
-| An OpenSpec proposal or `design.md` | [`reference/reviewing-proposals.md`](reference/reviewing-proposals.md) | No code tree to read cold, so values first |
+| A design proposal | [`reference/reviewing-proposals.md`](reference/reviewing-proposals.md) | No code tree to read cold, so values first |
 | Whole files rather than a diff (a sweep batch) | [`reference/whole-file-sweep.md`](reference/whole-file-sweep.md) | One `SWEPT` marker per file, findings or not |
 | A commissioned `review/` brief | [`reference/deep-reviews.md`](reference/deep-reviews.md) | A different deliverable and a baseline you record yourself |
 
@@ -340,7 +340,7 @@ thin, that is a failed review, not compliance with this shape.
 For the maintainer skimming without the code open. Half a screen unless the change is huge.
 
 - **What this change is** — 2–4 sentences: intent, main files/areas touched, behaviour
-  delta, in plain language. Assume no familiarity with the PR or the OpenSpec change name.
+  delta, in plain language. Assume no familiarity with the PR or the plan behind it.
   **Once per PR, not once per reviewer.** Write it only if no review on this PR carries one
   yet, whoever wrote that one; any later review opens with the status bullets over the
   existing IDs (`fix-round.md`) instead. The one exception is a rework that made the
@@ -462,7 +462,7 @@ block 3 packet is settled, the review goes on the PR: a settled decision that li
 in a chat transcript is lost. The responder's counterpart is
 [`address-review-findings`](../address-review-findings/SKILL.md) §6.
 
-Reviewing an OpenSpec proposal (`reviewing-proposals.md`) uses the same three blocks: "what
+Reviewing a design proposal (`reviewing-proposals.md`) uses the same three blocks: "what
 this change is" summarizes the proposal's intent, and block 2 is the handoff for whoever
 revises the proposal or implements it later.
 
@@ -554,7 +554,7 @@ Pair each finding with a confidence tag — `CONFIRMED` / `PLAUSIBLE` / `DISPROV
 | Label | Archivey examples |
 |-------|-------------------|
 | 🔴 `[blocking]` | Path escape on default extract; catch-all exception translation; core grows a hard dep; unjustified type suppressions; silent solid O(n²) on a common API; deliberate new debt with no recorded decision; public contract change left undocumented *and* undiscussed |
-| 🟡 `[important]` | Dishonest cost signal; format parity hole without docs; missing red-green test for a bugfix; threat-model gap touched but unaddressed; CLI forced to import `internal/`; code contorted to match a questionable guarantee without raising a revision; non-obvious logic that only makes sense after reading OpenSpec/`design.md`/long PR prose (pass-1 doc debt, `code-pr.md`) |
+| 🟡 `[important]` | Dishonest cost signal; format parity hole without docs; missing red-green test for a bugfix; threat-model gap touched but unaddressed; CLI forced to import `internal/`; code contorted to match a questionable guarantee without raising a revision; non-obvious logic that only makes sense after reading a design document or long PR prose (pass-1 doc debt, `code-pr.md`) |
 | 🟢 `[nit]` | Naming, comment polish, non-user-facing refactor suggestions — *small*, not *optional*: still fixed on this PR (§4) |
 | 💡 / 📚 / 🎉 | Alternatives, teaching notes, praise — non-blocking |
 
