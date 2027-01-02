@@ -90,7 +90,7 @@ magic: a v7 TAR header has none, and is accepted only at a proven step.
   cost a decode.
 
 The full design is in
-[`salvage-stream-segments`](../../openspec/changes/archive/2026-12-23-salvage-stream-segments/design.md).
+[`salvage-stream-segments`][salvage-stream-segments/design.md].
 
 ## 4. Verify
 
@@ -104,3 +104,5 @@ The full design is in
 
 The `salvage_<codec>` fuzz targets ([`fuzzing.md`](../fuzzing.md)) read a damaged stream
 with salvage off and on, and fail when salvage changes a member the default gives.
+
+[salvage-stream-segments/design.md]: https://github.com/archivey-dev/archivey/blob/c8dfe5be0e608ae367366c9da9d2f88d1c734d3e/openspec/changes/archive/2026-12-23-salvage-stream-segments/design.md
