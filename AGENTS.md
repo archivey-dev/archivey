@@ -62,16 +62,15 @@ tooling, type-checked with Pyrefly and ty.
 ## Where things live
 
 - [`dev-docs/index.md`](dev-docs/index.md) — the map of maintainer docs, and of what lives
-  outside `dev-docs/` (`docs/`, OpenSpec, `review/`).
+  outside `dev-docs/` (`docs/`, `review/`).
 - [`dev-docs/code-map.md`](dev-docs/code-map.md) — where in the source to make a change,
   and §"Where the answers live": which doc answers which kind of question.
 - [`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) — the everyday loop and the
   decision packet; [`dev-docs/formats/README.md`](dev-docs/formats/README.md) — the
   handbook pages.
 - **The contract is the handbook and the tests**: the Guarantees of the format and topic
-  pages, the promises in `docs/`, and the tests that check them. Committed work is the
-  open changes under `openspec/changes/`, if any. `dev-docs/IDEAS.md` is the public
-  ideas page (not commitments). Open issues and deferred findings are tracked
+  pages, the promises in `docs/`, and the tests that check them. `dev-docs/IDEAS.md` is
+  the public ideas page (not commitments). Open issues and deferred findings are tracked
   internally.
 - When the handbook, `docs/` and the tests disagree with each other,
   **pause and surface the discrepancy to the maintainer** rather than silently picking a
@@ -109,10 +108,10 @@ file you are already editing and leave the rest alone. Which mode to pick, what 
 never override (a hedge, a quotation, `CONTRIBUTING.md` on comments) and how to read a
 clean `ste-lint.py` run: [`dev-docs/writing-english.md`](dev-docs/writing-english.md).
 
-## Session setup (`unrar`, `7z`, `openspec`, deps)
+## Session setup (`unrar`, `7z`, deps)
 
 `scripts/setup-dev-env.sh` provisions everything: the `unrar` and `7z` system
-binaries, the `openspec` CLI, `uv sync --group dev --extra all`, and the
+binaries, `uv sync --group dev --extra all`, and the
 format-on-commit git hook. It runs automatically — Claude Code web sessions via
 the `SessionStart` hook (`.claude/hooks/session-start.sh`), Cursor Cloud via
 `.cursor/install.sh`. Both call the same script so they cannot drift. Run it by
@@ -129,8 +128,6 @@ missing; read that line.
   [`known-issues.md`](dev-docs/known-issues.md)), so those tests skip and the
   verification block prints `REFUSED unar`. To run them, build 1.10.8 with
   `scripts/ci/install-unar-from-source.sh --dest ~/.local/bin`.
-- **`openspec`** installs to `~/.local/bin`; the manual recipe and the common commands
-  are in `CONTRIBUTING.md` §OpenSpec changes.
 - **Gates from a `git worktree`** work unchanged; the one trap (an empty `.venv` that
   makes the type checkers report every optional import missing) is in
   `CONTRIBUTING.md` §Getting started. If a gate cannot be run for environment reasons,

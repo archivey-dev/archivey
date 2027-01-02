@@ -54,7 +54,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Where a claim about `src/` behaviour is written down, apart from `src/` itself.
 DOC_ROOTS = (
-    "openspec/changes",
     "docs",
     "dev-docs",
     "README.md",
@@ -66,8 +65,8 @@ DOC_ROOTS = (
 # The handbook pages and the user docs: what archivey promises.
 CONTRACT_ROOTS = ("docs/", "dev-docs/formats/", "dev-docs/topics/")
 DOC_SUFFIXES = {".md", ".yml", ".yaml"}
-# An archived change records what was true when it landed; it is not stale when code moves.
-DOC_EXCLUDE = ("openspec/changes/archive/", "dev-docs/history/")
+# History records what was true when it was written; it is not stale when code moves.
+DOC_EXCLUDE = ("dev-docs/history/",)
 
 _DEF_RE = re.compile(r"^\s*(?:async\s+def|def|class)\s+([A-Za-z_]\w*)")
 _CONST_RE = re.compile(r"^([A-Z][A-Z0-9_]{2,})\s*(?::[^=]+)?=")
@@ -330,7 +329,6 @@ SCRIPT_TESTS = "scripts/tests/"
 # - Neither are the user docs (`docs/`, the README, the CHANGELOG, SECURITY.md): Opus
 #   reviews them (design-rules.md DR-22b), and only the standard and deep tiers get the
 #   Opus round (`review_loop_gate.OPUS_PASS_TIERS`).
-# `openspec/` is not light either, because a change is the plan that code follows.
 LIGHT_PREFIXES = (
     "dev-docs/",
     "tests/",
@@ -504,8 +502,6 @@ WORKFLOWS = ".github/workflows/"
 REQUIRED_CHECKS = (
     "CI gate",
     "Docs build",
-    "OpenSpec spec prose",
-    "OpenSpec changes archived",
 )
 # A workflow line that grants a token scope, reads or passes on a secret (`secrets.`,
 # `secrets: inherit`), runs on the base repository's trust with its token and secrets

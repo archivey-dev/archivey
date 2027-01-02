@@ -65,5 +65,5 @@ def test_feature_form_quotes_a_real_heading() -> None:
     )
     quoted = re.search(r'section "([^"]+)"', form)
     assert quoted is not None
-    project = (ROOT / "openspec" / "project.md").read_text(encoding="utf-8")
-    assert f"## {quoted.group(1)}\n" in project
+    ideas = (ROOT / "dev-docs" / "IDEAS.md").read_text(encoding="utf-8")
+    assert f"## {quoted.group(1)}\n" in ideas

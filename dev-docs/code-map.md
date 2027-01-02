@@ -213,7 +213,7 @@ often they turn out to be the right place:
 | Has this already been reviewed? | The `SUMMARY.md` of each finished review, [at the commit that still has them](history/records.md#design-documents-and-reviews) |
 | Has this *file* been swept? | The `SWEPT` markers on [#315](https://github.com/archivey-dev/archivey/pull/315) (closed 2026-10-02) record the first pass — one per file read end to end, findings or not. [`review/sweep/`](../review/sweep/README.md) is the brief shape. The formal sweep is planned for after the release |
 | Was this deliberately deferred? | The format page's §6 Decisions and §7 Open questions for the reasoning. The work itself is tracked internally, not in the repo; ideas are in `dev-docs/IDEAS.md` |
-| What is open right now? | Open pull requests, and the OpenSpec changes under `openspec/changes/` with their `tasks.md`, if there are any. Everything else is tracked internally |
+| What is open right now? | Open pull requests. Everything else is tracked internally |
 | Was this discussed but not settled? | `dev-docs/discussions/` |
 | What does the user-facing story say? | `docs/` (published guide only) |
 

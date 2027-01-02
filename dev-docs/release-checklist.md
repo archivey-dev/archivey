@@ -20,8 +20,7 @@ disagree, and `publish.yml` fails if the tag and a packaged version disagree.
 ## 0. Preconditions
 
 - [ ] Default branch green (the daily CI run).
-- [ ] No open “must land before this tag” items in the internal tracker or the
-      in-flight OpenSpec changes you intended for this version. The 2026-07-28
+- [ ] No open “must land before this tag” items in the internal tracker. The 2026-07-28
       debt-ledger pay-list is closed
       (`review/archive/2026-07-28-debt-ledger/SUMMARY.md`).
 - [ ] Nothing in the one-time publishing setup changed since the last release (a new
@@ -248,7 +247,6 @@ Also:
 - [ ] `uv run --no-sync ruff check` + `ruff format --check` over
       `src/ tests/ scripts/ benchmarks/`
 - [ ] `uv run --no-sync pyrefly check` and `uv run --no-sync ty check`
-- [ ] `openspec validate --all`
 - [ ] Spot-check: `unrar` / `p7zip-full` present if you are asserting RAR data /
       encrypted-ZIP fixture coverage in this release’s story
 

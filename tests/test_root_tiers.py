@@ -252,7 +252,7 @@ def _old_spellings(text: str) -> list[str]:
 
 
 def test_the_repository_uses_only_the_new_spellings() -> None:
-    """Code, tests, user docs and specs import each moved name from its submodule.
+    """Code, tests, and user docs import each moved name from its submodule.
 
     The changelog is history, and this file and the API page's old-anchor hook (with
     its test) name the old spellings on purpose.
@@ -269,7 +269,6 @@ def test_the_repository_uses_only_the_new_spellings() -> None:
         *(REPO / "scripts").rglob("*.py"),
         *(REPO / "benchmarks").rglob("*.py"),
         *(REPO / "docs").rglob("*.md"),
-        *(REPO / "openspec" / "specs").rglob("*.md"),
         REPO / "README.md",
     ]
     offenders = {

@@ -2,10 +2,10 @@
 
 Everyday loop for non-trivial work: **investigate together → decide thinly →
 implement → separate-agent review → escalate only real decisions**. It replaces
-“pass unread OpenSpec change packs and three-block essays between agents” as the
+“pass unread design packs and three-block essays between agents” as the
 thing the maintainer is expected to read.
 
-This is **posture**, not a delete of OpenSpec or the existing review skills. Those
+This is **posture**, not a delete of the existing review skills. Those
 remain agent/CI tools. **Your** reading surface is the living handbook, thin briefs, and
 **decision packets**.
 
@@ -36,8 +36,8 @@ answered. [`review-loop.md`](review-loop.md) has the wiring.
 | Phase | Human sees | Agents may also use |
 | --- | --- | --- |
 | Investigate / grill | Conversation + handbook edits | code map, threat model, tests, old ADRs/investigations as sources |
-| Brief | One short markdown brief, inside the PR description's template sections (not committed to the repo) | An OpenSpec change when the work needs a design and a task list |
-| Implement | Diff + handbook/user-doc updates in the same PR when claims change | Existing OpenSpec apply skills only when a change folder exists |
+| Brief | One short markdown brief, inside the PR description's template sections (not committed to the repo) | A design page when the work needs more ([`CONTRIBUTING.md`](../CONTRIBUTING.md#planning-larger-work)) |
+| Implement | Diff + handbook/user-doc updates in the same PR when claims change | — |
 | Review | **Decision packets only** | Full three-block / inline review on the PR for the implementor agent |
 | Address | Next packet, cold-start readable | `address-review-findings` dispositions on the PR |
 

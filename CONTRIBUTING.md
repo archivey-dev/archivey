@@ -1,7 +1,7 @@
 # Contributing to Archivey (v2)
 
-Thanks for working on Archivey! This file is the **coding and testing standards**, the
-gates, and the OpenSpec mechanics. The *design* is authoritative elsewhere: the handbook
+Thanks for working on Archivey! This file is the **coding and testing standards**
+and the gates. The *design* is authoritative elsewhere: the handbook
 under `dev-docs/` and the promises in `docs/`, starting with [Why
 archivey](docs/philosophy.md). [`dev-docs/index.md`](dev-docs/index.md) maps where
 everything lives.
@@ -10,7 +10,7 @@ everything lives.
 
 Python **3.11+**. Tooling runs through [`uv`](https://docs.astral.sh/uv/).
 `scripts/setup-dev-env.sh` provisions everything — the `unrar` and `7z` binaries, the
-`openspec` CLI, the dev environment and the format-on-commit git hook — and agent
+dev environment and the format-on-commit git hook — and agent
 environments run it at session start. By hand:
 
 ```bash
@@ -40,7 +40,7 @@ claim (`.claude/skills/address-review-findings/SKILL.md` §5).
 
 `check.sh` mirrors CI's `lint` job and every job in `docs-checks.yml`: ruff,
 **`pyrefly`**, **`ty`**, the tests of the scripts (`scripts/tests/`, a few seconds),
-the OpenSpec checks, the docs-tree and link checks, the strict docs build, the check on
+the docs-tree and link checks, the strict docs build, the check on
 what that build rendered and the tracker-URL check. The script itself is the list. It
 runs every gate even after one fails and lists what failed at the end, so a single run
 tells you everything that is wrong. Without `--fix` it writes nothing and answers "will
@@ -179,13 +179,14 @@ pin each call with `--python` or `UV_PYTHON`. Keep that when you add a step.
 
 A pull request that changes only documentation does not start `ci.yml` (none of its
 jobs: lint, test legs, free-threaded leg, benchmark gate, plugin jobs). The docs build
-and the OpenSpec checks live in `docs-checks.yml`, which always runs. The list of
-documentation paths is the `pull_request: paths:` filter in `ci.yml`; if a test starts
-reading a doc file, re-include that file there, as `docs/api.md` is, or a change to it
-will skip the test that reads it. `scripts/tests/test_ci_doc_paths.py` checks that the
-re-includes come after every `!` entry. Branch protection on `main` requires no
-status checks today. If one is added, it must come from a workflow that runs on every
-pull request, because a filtered workflow reports no check at all and the PR would wait
+and the other documentation checks live in `docs-checks.yml`, which always runs. The
+list of documentation paths is the `pull_request: paths:` filter in `ci.yml`; if a test
+starts reading a doc file, re-include that file there, as `docs/api.md` is, or a change
+to it will skip the test that reads it. `scripts/tests/test_ci_doc_paths.py` checks that
+the re-includes come after every `!` entry. The ruleset of `main` requires the checks in
+`REQUIRED_CHECKS` (`scripts/review/review_prep.py`): `CI gate` and `Docs build`. Both
+come from workflows that run on every pull request. A new required check must too,
+because a filtered workflow reports no check at all and the PR would wait
 on it forever.
 
 ## Pull request titles
@@ -323,7 +324,7 @@ maintainer.
   you are still in the code under review, not whether the bug is old.
 - **Leave the code self-explanatory.** The *resulting* tree — names, structure, and
   nearby comments — must make sense to a future editor who never saw the PR. They will
-  read the current code, not the diff or the OpenSpec change / `design.md` / PR body
+  read the current code, not the diff or the design page or the PR body
   that motivated it. Those docs are for approach and contract; they are not a
   substitute for local clarity. Reviews in this repo cold-read the changed code before
   loading design narrative and treat non-obvious logic that only makes sense after
@@ -332,7 +333,7 @@ maintainer.
   surrounding code. Don't narrate what the code obviously does; do explain non-obvious
   decisions, format quirks, and edge cases (these archives are full of them). For a
   complex decision, a comment **may point** at a handbook page, `dev-docs/decisions/`,
-  an architecture note, exploration, or OpenSpec change — but **summarize the reason
+  an architecture note, or exploration — but **summarize the reason
   inline whenever possible** so the pointer is optional depth, not the only explanation.
 - **Write the comment so it has one reading.** Sentence shape for comments, like all
   prose here, follows [`AGENTS.md`](AGENTS.md) §Writing English. It decides how you
@@ -351,10 +352,9 @@ maintainer.
   read by someone who never saw the change that produced it, so it must not depend on
   that change being remembered. Three things this rules out:
   - **History.** "Previously", "the old implementation", "this change", "we used to", a
-    PR number, an OpenSpec change name, the name of the work batch a change belonged to
-    (`Parcel B`, `Wave 1`), or a correction of an
-    argument nobody else can see. If the
-    superseded approach is worth recording, it goes in `dev-docs/decisions/` or the
+    PR number, the name of an old change, the name of the work batch a change belonged
+    to (`Parcel B`, `Wave 1`), or a correction of an argument nobody else can see. If
+    the superseded approach is worth recording, it goes in `dev-docs/decisions/` or the
     format handbook, not in a comment next to the code that replaced it.
   - **Claims stronger than the code.** A comment that states a bound, a ratio, or an
     invariant asserts something a reader will rely on. Say what is actually guaranteed,
@@ -605,46 +605,17 @@ are in [`dev-docs/fuzzing.md`](dev-docs/fuzzing.md). Mutation fuzz
 (`tests/test_mutation_fuzz.py`) and the `ARCHIVEY_FUZZ=1` parser harnesses run in the
 ordinary suite.
 
-## OpenSpec changes
+## Planning larger work
 
-Committed work too large for a pull request brief is an OpenSpec change under
-`openspec/changes/<change>/`. The default schema is `plan`: proposal → design → tasks,
-plus a one-minute `brief.md`. It has no delta specs. The proposal names the handbook and
-user-doc rules that change, and the pull request that ships the work edits those pages
-and their tests. See `openspec/schemas/plan/README.md` and `openspec/config.yaml`.
+Most work needs no more plan than its pull request description. When it does (several
+pull requests, or a hard technical choice), write a design page in
+[`dev-docs/investigations/`](dev-docs/investigations/README.md): the problem, what you
+measured, the choice, and the alternatives you turned down. List the handbook and
+user-doc rules that change, and the steps. Agree on it with the maintainer before the
+code.
 
-The setup script installs the `openspec` CLI. By hand, install the scoped package into a
-prefix that is writable and already on `PATH` (the bare `openspec` package on npm is an
-unrelated stub; a plain `npm install -g` fails with `EACCES` on the cloud images):
-
-```bash
-npm install -g --prefix "$HOME/.local" @fission-ai/openspec   # known-good: 2.4.2
-openspec list                     # in-flight changes + task progress
-openspec validate --all           # validate every open change
-openspec validate --strict <item-name>
-openspec archive <change> --yes --skip-specs
-```
-
-### Archiving an OpenSpec change
-
-**Archive in the PR that finishes the change.** Most changes here are proposed,
-implemented, and finished in one PR, and that PR is where the archive belongs, so
-`openspec/changes/` lists only work that is still open. CI enforces this on pull
-requests and on `main` (`scripts/checks/check_openspec_archived.py`). Make the archive
-the change's **last task**, so checking the final box and archiving are the same act.
-
-**When the change genuinely is not finished, leave the trailing task unchecked.** That is
-the escape hatch, and it costs one character. Use it when the design is still moving under
-review (archiving early is what turns a review round into a revert-and-rework), or when an
-archive is deliberately batched with a sibling change. The gate reads finished-ness from
-the checkboxes: an unchecked box is an honest "not done yet". Do not check the last box
-to make a progress report look tidy.
-
-The archived folder stays in the tree for now. The ones from before 2027 are in git
-history ([`records.md`](dev-docs/history/records.md#design-documents-and-reviews)).
-
-**Archive with `--skip-specs`**, so that the archive creates no spec files. The rules
-that the change made are on the handbook pages by then.
+The pull requests that ship the work edit the handbook pages, the user docs and the
+tests. When the last one merges, check that each decision is on its handbook page.
 
 ## Working with the contract (please read)
 
@@ -653,13 +624,14 @@ pages ([`dev-docs/formats/README.md`](dev-docs/formats/README.md) lists the page
 their rules), the user docs in `docs/`, and the tests that check both.
 
 There are no spec files. An old document that names one, such as `archive-reading`,
-means the pages in `openspec/project.md` §"Where the specs went".
+means the pages in
+[`dev-docs/history/records.md`](dev-docs/history/records.md#where-the-specs-went).
 
 When you hit a **discrepancy** (the handbook, the user docs and the tests disagree),
 **pause and ask the maintainer** rather than silently picking an
 interpretation. A conflict usually means a decision hasn't been made yet, and guessing
-bakes the wrong one into the code. Surface it (an issue, a PR comment, or an
-`openspec/changes/` proposal) and let it be decided explicitly. When the design simply
+bakes the wrong one into the code. Surface it (an issue, a PR comment, or a
+design page) and let it be decided explicitly. When the design simply
 does not cover your case, check
 [`dev-docs/design-rules.md`](dev-docs/design-rules.md) first: if a rule settles it, do
 what it says and name the rule in the PR; ask only when no rule does.
@@ -683,7 +655,7 @@ reason instead, and the PR that adds it carries the citation
   made or accepted; text of a retired spec does not. Record a ruling as AGENTS.md
   §"Recording a ruling" says: who decided, when, where (a message, a review, or an
   option picked on a decision card) and the decision in your own words. Do not quote the
-  maintainer's messages. The PR that states the guarantee, or its own OpenSpec change,
+  maintainer's messages. The PR that states the guarantee, or its own design page,
   is not a basis for it until the maintainer accepts it
   ([`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) §Decision packet);
 - a **consequence**: name the guarantee or design rule (DR-n) that implies it;
@@ -727,8 +699,9 @@ Five questions, in order. The first `yes` wins.
    newer document replaced.
 
 If it is a *review*, it belongs to the `review/` lifecycle. If it is a *plan for a
-change in behaviour* that a pull request brief cannot hold, it belongs to
-`openspec/changes/`. The rules it leaves behind go on the handbook page.
+change in behaviour* that a pull request brief cannot hold, it is a design page
+(§[Planning larger work](#planning-larger-work)). The rules it leaves behind go on the
+handbook page.
 
 **Same PR as code:** when a change falsifies a handbook or published-doc claim, update
 that page in the same PR.
