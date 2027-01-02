@@ -2406,9 +2406,8 @@ def test_an_interrupt_in_a_tar_read_the_kept_bytes_fill_loses_nothing() -> None:
     code = ForwardSlice.read.__code__
 
     def interrupted_at(line: int) -> bool:
-        io_ = SimpleNamespace(stream_pos=6, raise_lost_position=lambda: None)
-        walker = SimpleNamespace(io=io_)
-        stream = ForwardSlice(cast("Any", walker), 0, 6)
+        walk = SimpleNamespace(stream_pos=6, raise_lost_position=lambda: None)
+        stream = ForwardSlice(cast("Any", walk), 0, 6, lambda error: None)
         stream._done = 6
         stream._kept.data = b"abcdef"
         ran = 0

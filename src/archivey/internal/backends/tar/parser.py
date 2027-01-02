@@ -1565,7 +1565,15 @@ class TarWalker:
         read through the walk's own stream. It is good while the walk stays at the
         data, that is until the next :meth:`next_entry`; its ``in_place()`` tells
         whether it still is."""
-        return ForwardSlice(self, span.data_offset, span.stored_size)
+        return ForwardSlice(
+            self.io, span.data_offset, span.stored_size, self._cut_in_data
+        )
+
+    def _cut_in_data(self, error: TruncatedError) -> None:
+        """The archive ends inside the member whose data :meth:`open_data` serves, so
+        the walk ends here too: its next call raises ``error``, the one the data's read
+        raised, rather than a second report of the same cut."""
+        self._failed = error
 
     def stream_after_end(self) -> BinaryIO:
         """The stream, positioned right after the zero block the walk ended on, for
@@ -1619,10 +1627,8 @@ class TarWalker:
         if end is not None and start >= end:
             # Nothing is left to search: a size that points past the archive's end.
             return SearchResult(found=None)
-        self.io.window().keep_behind(self.io.hold)
+        self.io.start_search(start)
         paid, self._look_paid = self._look_paid, None
-        self.io.search_damage = None
-        self.io.chain_from = start
         space = self.io.space(start)
         origin = space.origin
         if space.phase is None:
@@ -1682,12 +1688,11 @@ class TarWalker:
         """Start the walk again at ``offset``, where a salvage search found a
         header: the next :meth:`next_entry` reads its chain."""
         self._pos = offset
-        self.io.chain_from = offset
+        self.io.restart_at(offset)
         self._found_at = offset
         self.found_name_full = False
         self.end = None
         self._failed = None
-        self.io.held_block = None
         self._zero_span = None
         self._replay = None
         self._unchecked_data_end = None
@@ -1699,11 +1704,8 @@ class TarWalker:
         Only when that does not go back before what the window keeps, so a codec
         stream decodes nothing again, and a plain file reads as one does; ``False``,
         with the walk where it was, otherwise."""
-        window = self.io.window()
-        if offset < window.start:
+        if not self.io.go_back_to(offset):
             return False
-        window.seek(offset)
-        self.io.stream_pos = offset
         self.resume_at(offset)
         return True
 
@@ -1779,10 +1781,8 @@ class TarWalker:
                     return False
                 window.skip_to(pos, keep=self.io.hold)
             finally:
-                # Also when codec damage ended the look or the scan: record where the
-                # window stands, so the member's stream reads through the walk only
-                # when that is still the start of its data (ForwardSlice.in_place).
-                self.io.stream_pos = window.tell()
+                # Also when codec damage ended the look or the scan.
+                self.io.follow_window()
             look: bytes | HoldExceeded = self.io.peek(pos, BLOCKSIZE)
         else:
             look = self.io.look_ahead(pos, BLOCKSIZE)
@@ -1797,11 +1797,8 @@ class TarWalker:
         # After a far look, the clean tail is read forward from the block, which
         # the walk decodes from next anyway: its hold counts from there, not from
         # the window's start before it.
-        self.io.hold_from = pos if self.looked_far else None
-        try:
-            return self.zeros_to_end(pos + BLOCKSIZE)
-        finally:
-            self.io.hold_from = None
+        hold_from = pos if self.looked_far else None
+        return self.io.clean_tail(pos + BLOCKSIZE, BLOCKSIZE, hold_from) is True
 
     def _every_offset(self, start: int) -> bool:
         """Whether a search from ``start`` examines every byte offset: it starts in a
@@ -2005,7 +2002,7 @@ class TarWalker:
                     if member is None and (not run or not self.io.seekable):
                         # For next_entry, which follows at once: a seekable stream may
                         # be moved before it does once a run is handed out.
-                        self.io.held_block = (offset, block)
+                        self.io.hold_block(offset, block)
                 if member is None:
                     break
                 run.append(member)
@@ -2273,7 +2270,7 @@ class TarWalker:
             )
         # A block a look ahead or _header_follows held is past the end set here, so
         # no later read of this walk asks for it.
-        self.io.held_block = None
+        self.io.drop_held_block()
         self.end = TarEnd(TarEndKind.REJECTED, offset, reason=reason + chain.note)
         return self.end
 
@@ -2490,14 +2487,7 @@ class TarWalker:
         """Whether the block at ``offset``, where the next header starts, is a member
         or extended header. On a forward-only stream the block is held for the
         header loop to read next, as :meth:`_place_link_data` holds it."""
-        held = self.io.held_block
-        if held is not None:
-            assert held[0] == offset, (held[0], offset)
-            block = held[1]
-        else:
-            block = self.io.read_block(offset)
-            if not self.io.seekable:
-                self.io.held_block = (offset, block)
+        block = self.io.peek_block(offset)
         return len(block) == BLOCKSIZE and isinstance(
             parse_header_block(block, offset), HeaderBlock
         )
@@ -2536,7 +2526,7 @@ class TarWalker:
             parse_header_block(block, start), HeaderBlock
         ):
             if not self.io.seekable:
-                self.io.held_block = (start, block)
+                self.io.hold_block(start, block)
             return
         end = start + _round_up(entry.size)
         entry.link_data = LinkData.SKIPPED
