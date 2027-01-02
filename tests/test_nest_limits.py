@@ -940,6 +940,28 @@ def test_a_reader_a_password_provider_opens_does_not_join_the_nest(
     assert nest.members == 1
 
 
+@requires("archivey_package_formats")
+def test_a_reader_a_callback_opens_while_an_inner_archive_is_built_stays_outside() -> (
+    None
+):
+    """Only the inner archive's own reader reads inside the outer one: an archive that
+    ``on_source_read`` opens meanwhile keeps its own limits."""
+    deb = _deb_of(1000)
+    other_data = _stored_zip({"x": b"x"})
+    seen: list[tuple[object, int]] = []
+
+    def on_read(_progress: object) -> None:
+        with archivey.open_archive(io.BytesIO(other_data)) as other:
+            seen.append((other._nest_outer, other._nest_level))  # type: ignore[attr-defined]
+
+    with archivey.open_archive(
+        io.BytesIO(deb), on_source_read=on_read, source_read_step=1
+    ) as reader:
+        reader.members()
+    assert len(seen) > 2
+    assert set(seen) == {(None, 0)}
+
+
 def test_extraction_limits_stay_per_call(tmp_path) -> None:
     data = _stored_zip({"a": b"x" * 1000, "b": b"y" * 1000})
     limits = archivey.config.ExtractionLimits(max_extracted_bytes=1500)

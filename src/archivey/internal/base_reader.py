@@ -102,8 +102,8 @@ from archivey.internal.caller_stop import (
     combined,
     raise_collected,
 )
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
-from archivey.internal.pe_resources import ProgramResources
 
 if TYPE_CHECKING:
     from archivey.config import PasswordInput
@@ -121,7 +121,6 @@ if TYPE_CHECKING:
     from archivey.types import OnSourceRead
 
 from archivey.config import (
-    DEFAULT_ARCHIVEY_CONFIG,
     ArchiveyConfig,
     DecoderLimits,
     ExtractionLimits,
@@ -177,7 +176,6 @@ from archivey.internal.diagnostic_contexts import (
     UnconfirmedFormatContext,
 )
 from archivey.internal.diagnostics_collector import (
-    DiagnosticCollector,
     DiagnosticScope,
     EmitLog,
     collector_from_config,
@@ -222,10 +220,7 @@ from archivey.internal.naming import (
 from archivey.internal.nesting import (
     NestAccount,
     NestDraws,
-    enclosing_reader,
-    take_joining_parent,
 )
-from archivey.internal.open_site import OpenSite
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
 from archivey.internal.reader_state import (
     LifecycleState,
@@ -242,7 +237,6 @@ from archivey.internal.salvage import (
     QuietSalvageState,
     SalvageState,
     emit_salvage_unavailable,
-    take_salvage_request,
 )
 from archivey.internal.selection import (
     CollectionSelector,
@@ -288,7 +282,6 @@ from archivey.internal.streams.streamtools import (
     OverReadError,
     ReadableStream,
     is_seekable,
-    source_byte_size,
 )
 from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
 from archivey.internal.streams.streamtools.slice import SharedView
@@ -540,14 +533,8 @@ def pass_has_data(member: ArchiveMember) -> bool:
     return member.type is MemberType.DIRECTORY and bool(member.size)
 
 
-def reject_start_offset(
-    start_offset: int,
-    fmt: ArchiveFormat,
-    archive_name: str | None,
-    end_offset: int | None = None,
-    program_resources: ProgramResources | None = None,
-) -> None:
-    """Refuse a nonzero ``open_read(start_offset=…)``, or any ``end_offset`` or
+def reject_start_offset(request: OpenRequest) -> None:
+    """Refuse a request with a nonzero ``start_offset``, or any ``end_offset`` or
     ``program_resources``, for a format that cannot honour it.
 
     Only the self-extracting formats (RAR / 7z / ZIP / LHA / ARJ) are ever handed a nonzero
@@ -556,39 +543,33 @@ def reject_start_offset(
     by ``detect_format``. Reaching here with an offset means a caller invented one, and
     reading from byte 0 instead would answer with the wrong bytes rather than say so.
     """
-    if start_offset:
+    fmt = request.format
+    if request.start_offset:
         raise UnsupportedFeatureError(
             f"{fmt.display_name} cannot be opened at a nonzero start offset "
-            f"({start_offset}): the format carries no self-extracting stub.",
+            f"({request.start_offset}): the format carries no self-extracting stub.",
             source_format=fmt,
-            archive_name=archive_name,
+            archive_name=request.archive_name,
         )
-    if end_offset is not None:
+    if request.end_offset is not None:
         raise UnsupportedFeatureError(
             f"{fmt.display_name} cannot be opened with an end offset "
-            f"({end_offset}): the format carries no self-extracting stub.",
+            f"({request.end_offset}): the format carries no self-extracting stub.",
             source_format=fmt,
-            archive_name=archive_name,
+            archive_name=request.archive_name,
         )
-    if program_resources is not None:
+    if request.program_resources is not None:
         raise UnsupportedFeatureError(
             f"{fmt.display_name} cannot be opened with a program's resources: the "
             "format carries no self-extracting stub.",
             source_format=fmt,
-            archive_name=archive_name,
+            archive_name=request.archive_name,
         )
 
 
-def open_at_script_payload(
-    source: ArchiveSource,
-    start_offset: int,
-    fmt: ArchiveFormat,
-    archive_name: str | None,
-    end_offset: int | None = None,
-    program_resources: ProgramResources | None = None,
-) -> None:
-    """Move ``source`` to a compressed stream that starts ``start_offset`` bytes in,
-    behind a ``#!`` script, so the reader sees that byte as its first.
+def open_at_script_payload(request: OpenRequest) -> None:
+    """Move the request's source to a compressed stream that starts ``start_offset``
+    bytes in, behind a ``#!`` script, so the reader sees that byte as its first.
 
     Detection hands a compressed TAR or a single-file stream a start offset only when
     it found the stream behind a script launcher (a CPack ``.sh`` installer, a
@@ -600,16 +581,11 @@ def open_at_script_payload(
     and dropped. Either way :attr:`ArchiveSource.payload_origin` keeps the offset, which
     the reader's codec adds to the offsets its messages name.
     """
+    source, start_offset, fmt = request.source, request.start_offset, request.format
     # Detection claims only a compressed stream behind a script. An uncompressed TAR
     # would also name its header offsets from the payload, not the file.
     uncompressed = fmt.stream is StreamFormat.UNCOMPRESSED
-    reject_start_offset(
-        start_offset if uncompressed else 0,
-        fmt,
-        archive_name,
-        end_offset,
-        program_resources,
-    )
+    reject_start_offset(request if uncompressed else replace(request, start_offset=0))
     if not start_offset:
         return
     source.payload_origin = start_offset
@@ -624,7 +600,7 @@ def open_at_script_payload(
                 f"The source ends {left} bytes before the {fmt.display_name} stream "
                 f"it should hold at offset {start_offset}",
                 source_format=fmt,
-                archive_name=archive_name,
+                archive_name=request.archive_name,
             )
         left -= len(chunk)
 
@@ -789,63 +765,15 @@ class ReadBackend(ABC):
         return ()
 
     @abstractmethod
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> BaseArchiveReader:
-        """Open ``source`` as ``format`` (the resolved format the registry selected this
-        backend for — either detected by ``open_archive`` or supplied by the caller).
+    def open_read(self, request: OpenRequest) -> BaseArchiveReader:
+        """Build the reader of ``request.source``, as ``request.format``.
 
-        ``source`` is the :class:`ArchiveSource` the boundary built. The reader this
-        returns owns it and closes it on teardown; a constructor that raises leaves it to
-        ``open_archive``, which closes it. A
-        multi-format backend uses it to pick its concrete codec/variant rather than
-        re-inspecting the source.
-
-        ``collector`` is the prospective reader's diagnostic collector (created before
-        detection). When omitted, the reader creates one from ``config``.
-
-        ``start_offset`` is where the archive proper begins inside ``source`` — nonzero
-        only for a self-extracting archive behind an executable stub, where it carries
-        detection's ``FormatInfo.payload_offset``. A backend that accepts it MUST behave
-        exactly as if it had been handed a view of ``source`` starting at that offset:
-        nothing before it belongs to the archive. (The one visible difference is that a
-        backend may still use the original path for an external tool that finds the
-        payload itself — ``unrar`` on an SFX file.) Backends whose formats never carry a
-        stub reject a nonzero value rather than silently reading from byte 0.
-
-        ``end_offset`` is where the archive's region ends, when a signed executable's
-        certificate table follows it. Detection reads it from the executable's headers
-        (``FormatInfo.payload_end``); under a forced ``format=``, ``open_archive``
-        reads it from the same headers, so both open the same region. With it the
-        promise is a view of ``[start_offset, end_offset)``: nothing at or past it is
-        read, and it is not reported as data after the archive. A backend never looks
-        for an end itself. Backends whose formats never carry a stub (no
-        ``SFX_MAGIC``) are never passed one, and reject it.
-
-        ``program_resources`` is where the resources of a PE program at the start of
-        ``source`` sit, read lazily (:class:`~archivey.internal.pe_resources.\
-ProgramResources`). ``open_archive`` passes one to every backend with ``SFX_MAGIC``
-        on a seekable source of known size, detected or forced alike. A backend may
-        consult it only to decide that a non-zero byte after its archive belongs to
-        the program: the archive is stored as a resource, and the byte follows that
-        resource. It never changes what the archive holds, and it is the one place a
-        backend learns about bytes before ``start_offset``. Backends without
-        ``SFX_MAGIC`` are never passed one, and reject it.
+        :class:`~archivey.internal.open_request.OpenRequest` says what each field
+        promises, and what a backend may do with it. The reader this returns owns the
+        source and closes it on teardown; a constructor that raises leaves it to
+        ``open_archive``, which closes it. A backend refuses what its format can never
+        have (:func:`reject_start_offset`).
         """
-        ...
 
 
 class ProviderAwareRLock:
@@ -1039,23 +967,19 @@ class BaseArchiveReader(ArchiveReader):
     # 0 for the archive the caller opened. Above 0, the outer listing checks the names.
     _nested_depth: int = 0
 
-    def __init__(
-        self,
-        format: ArchiveFormat,
-        streaming: bool,
-        archive_name: str | None,
-        config: ArchiveyConfig | None = None,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-    ) -> None:
+    def __init__(self, request: OpenRequest) -> None:
         # --- What was opened, and how --------------------------------------------
-        self._format = format
-        self._streaming = streaming
-        self._archive_name = archive_name
-        self._config = config if config is not None else DEFAULT_ARCHIVEY_CONFIG
+        format = self._format = request.format
+        archive_name = self._archive_name = request.archive_name
+        self._streaming = request.streaming
+        self._config = request.config
+        # The reader owns it: teardown closes it after ``_close_archive``. Also backs
+        # ``compressed_source_size``.
+        self._source: ArchiveSource = request.source
         self._diagnostics_collector = (
-            collector if collector is not None else collector_from_config(self._config)
+            request.collector
+            if request.collector is not None
+            else collector_from_config(self._config)
         )
         # The emits the listing makes, whenever it runs (``_listing_work``, a walk
         # step): ``verify_all()`` reports them whether or not the listing ran first.
@@ -1072,18 +996,15 @@ class BaseArchiveReader(ArchiveReader):
         # The nest this reader belongs to (``archivey.internal.nesting``). The reader
         # this one reads inside through ``ReaderContext.open_nested``, which shares
         # more of its limits, or ``None``:
-        self._nest_outer: BaseArchiveReader | None = enclosing_reader()
+        self._nest_outer: BaseArchiveReader | None = request.outer
         # The reader the caller named with ``open_archive(parent=)``, or ``None``:
-        self._nest_parent: BaseArchiveReader | None = (
-            take_joining_parent() if self._nest_outer is None else None
-        )
+        self._nest_parent: BaseArchiveReader | None = request.parent
         up = self._nest_outer if self._nest_outer is not None else self._nest_parent
         # How many archives sit above this one in its nest, both kinds counted.
         self._nest_level: int = 0 if up is None else up._nest_level + 1
-        # The ``on_source_read`` callback and step this reader's source reports to, set
-        # by ``open_archive`` once the reader exists. A reader opened with ``parent=``
-        # and no callback of its own reports to them.
-        self._source_reads: tuple[OnSourceRead, int] | None = None
+        # The ``on_source_read`` callback and step this reader's source reports to. A
+        # reader opened with ``parent=`` and no callback of its own reports to them.
+        self._source_reads: tuple[OnSourceRead, int] | None = request.source_reads
         # Only descendants retain the root. A root retaining itself would keep
         # its whole listing alive until cyclic garbage collection.
         self._nest_root: BaseArchiveReader | None = (
@@ -1124,14 +1045,14 @@ class BaseArchiveReader(ArchiveReader):
                 else self._nest_outer._nest.refusal_stamp
             ),
         )
-        self._member_streams = member_streams
-        self._open_site = open_site
-        # Salvage mode (``archivey.internal.salvage``): the opener's request, taken
-        # like the parent above. ``self._salvage_mode.enabled`` says whether this
+        member_streams = self._member_streams = request.member_streams
+        open_site = self._open_site = request.open_site
+        # Salvage mode (``archivey.internal.salvage``): what the opener asked for.
+        # ``self._salvage_mode.enabled`` says whether this
         # reader searches past damage, and ``self._salvage_mode.limits`` holds its
         # caps. A repeat reader (an inner archive built again to reach member data)
         # salvages as the first one did and records nothing: the first one did.
-        salvage_request = take_salvage_request()
+        salvage_request = request.salvage
         # The two openers (``open_archive`` and ``ReaderContext.open_nested``) ask
         # for salvage only under a config whose ``salvage`` holds the limits: a
         # nested reader's config is its parent's.
@@ -1166,16 +1087,11 @@ class BaseArchiveReader(ArchiveReader):
         # pass another reader's identity check; and not a plain counter, whose small
         # sequential values invite confusion with member_id or hardcoding).
         self._archive_id = uuid.uuid4().hex
-        # The archive's source, recorded by every backend's constructor. The reader owns
-        # it: teardown closes it after ``_close_archive``. Also backs
-        # ``compressed_source_size``.
-        self._source: ArchiveSource | None = None
-        # Set by open_archive on the reader it is about to return; read only by the
-        # empty-listing check in _publish_materialized. None for a reader built directly.
-        self._format_provenance: FormatProvenance | None = None
-        # Set by open_archive beside the provenance: the detection result it opened by,
-        # served as ``format_info``. None for a reader built directly or under format=.
-        self._format_info: FormatInfo | None = None
+        # How the format was chosen, for the errors and the empty listing of a format
+        # the bytes never confirmed.
+        self._format_provenance: FormatProvenance | None = request.provenance
+        # The detection result ``open_archive`` opened by, served as ``format_info``.
+        self._format_info: FormatInfo | None = request.format_info
         # PROBE_/EXTENSION_FORMAT_UNCONFIRMED on a failed read is one provenance fact
         # per reader, not per raised exception — retries must not multiply the
         # diagnostic (or burn retention slots).
@@ -1696,9 +1612,7 @@ class BaseArchiveReader(ArchiveReader):
             finally:
                 # After the backend: whatever it built reads through the source, so the
                 # source goes last. It closes only what archivey opened or built.
-                source = self._source
-                if source is not None:
-                    source.close()
+                self._source.close()
         except Exception as exc:  # noqa: BLE001 - combine with pending close() failure
             # Held, not swallowed: every path below raises it. Exception, not
             # BaseException: an interrupt propagates alone, through the finally.
@@ -1891,7 +1805,6 @@ class BaseArchiveReader(ArchiveReader):
         if (
             threads < 2
             or config.process_isolation is ProcessIsolation.NATIVE_DECODERS
-            or source is None
             or not source.seekable()
             or source.seek_is_expensive
             or self._nest_outer is not None
@@ -2385,9 +2298,7 @@ class BaseArchiveReader(ArchiveReader):
         span in one request, up to the maximum fetch (``ArchiveSource.will_read``); it
         never changes what a read returns.
         """
-        source = self._source
-        if source is not None:
-            source.will_read(start, end)
+        self._source.will_read(start, end)
 
     def _track_source_seeks(self, source: BinaryIO) -> BinaryIO:
         """Wrap the source to count seeks when measurement is on; identity otherwise.
@@ -2455,7 +2366,7 @@ class BaseArchiveReader(ArchiveReader):
         if not self._measure:
             return None
         consumed = self._live_consumed()
-        ranges = self._source.remote_sources if self._source is not None else ()
+        ranges = self._source.remote_sources
         return IoStats(
             bytes_decompressed=self.bytes_decompressed,
             compressed_bytes_consumed=consumed() if consumed is not None else None,
@@ -3267,10 +3178,7 @@ class BaseArchiveReader(ArchiveReader):
         go on, and what it then reports describes no archive. The source raises the
         change again on every later read, so a later call raises it too.
         """
-        source = self._source
-        if source is None:
-            return
-        changed = source_change(source.remote_sources, cause)
+        changed = source_change(self._source.remote_sources, cause)
         if changed is not None:
             self._stamp_error_context(changed)
             raise changed from cause
@@ -4790,8 +4698,6 @@ class BaseArchiveReader(ArchiveReader):
         if outer is not None:
             return outer._trusted_source_size()
         src = self._source
-        if src is None:
-            return None
         if src.seekable() or src.seek_is_expensive:
             return src.size_hint
         return None
@@ -4842,7 +4748,7 @@ class BaseArchiveReader(ArchiveReader):
         if counter is not None:
             return lambda: counter.bytes_read
         source = self._source
-        if source is None or self._trusted_source_size() is not None:
+        if self._trusted_source_size() is not None:
             return None
         if source.seekable():
             # A directory source has no stream to count.
@@ -4869,12 +4775,7 @@ class BaseArchiveReader(ArchiveReader):
         """
         # Asked of the reader's source the way ``compressed_source_size`` asks it, so the
         # two stay complements; ``source`` may be a view over it.
-        known = (
-            self._trusted_source_size()
-            if self._source is not None
-            else source_byte_size(source)
-        )
-        if known is None:
+        if self._trusted_source_size() is None:
             counter = CountingReader(source)
             self._compressed_input_counter = counter
             return counter
@@ -5746,7 +5647,7 @@ class BaseArchiveReader(ArchiveReader):
         config = self._config
         return (
             not self._streaming
-            and (self._source is None or not self._source.remote_sources)
+            and not self._source.remote_sources
             and self._nest_level == 0
             and self._decompressed_counter is None
             and self._nest.max_decoded_bytes is None
@@ -6945,12 +6846,11 @@ class BaseArchiveReader(ArchiveReader):
         self._listing_scope = opening
 
     def _validate_at_open(self) -> None:
-        """Check the source decodes, once ``open_archive`` has set format provenance.
+        """Check the source decodes, once the reader is built.
 
         A no-op by default. A backend that validates at open does it here rather than in
-        ``__init__``, so a failure is stamped by :meth:`_stamp_error_context` with the
-        provenance ``open_archive`` sets after construction (``format_unconfirmed`` and
-        its diagnostic). ``open_archive`` closes the reader if this raises.
+        ``__init__``, so what it reads is not the listing's (``open_archive`` counts
+        that apart). ``open_archive`` closes the reader if this raises.
         """
 
     def _stamp_error_context(

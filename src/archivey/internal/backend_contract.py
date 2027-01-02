@@ -164,7 +164,7 @@ STATE: Mapping[str, str] = MappingProxyType(
         "_archive_id": "The reader's identity token, stamped on its members.",
         "_config": "The ArchiveyConfig in force.",
         "_member_streams": "The member-stream mode the caller asked for.",
-        "_source": "The archive's source; the reader's constructor records it.",
+        "_source": "The archive's source, which the reader owns.",
         "_handle_lock": "The lock around a handle member streams share, or None.",
         "_state": "ReaderState: who may call now, and when to close.",
         # --- Diagnostics, salvage and usage -----------------------------------------------
@@ -195,6 +195,4 @@ STATE: Mapping[str, str] = MappingProxyType(
     }
 )
 
-SETTABLE_STATE: frozenset[str] = frozenset(
-    {"_source", "_handle_lock", "_info_snapshot", "_ahead"}
-)
+SETTABLE_STATE: frozenset[str] = frozenset({"_handle_lock", "_info_snapshot", "_ahead"})

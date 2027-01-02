@@ -41,6 +41,7 @@ from archivey.types import (
 )
 from tests.conftest import assert_raised_again, requires, requires_binary, requires_for
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.open_requests import bare_request
 from tests.streams_util import open_archive_or_pipe
 
 
@@ -93,7 +94,9 @@ class _TranslatingReader(BaseArchiveReader):
 
 
 def test_raw_decode_error_surfaces_as_stamped_archiveyerror() -> None:
-    reader = _TranslatingReader(ArchiveFormat.ZIP, False, "archive.zip")
+    reader = _TranslatingReader(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="archive.zip")
+    )
     with raises_corruption_not_truncation() as excinfo:
         reader.read("member.bin")
 
@@ -111,7 +114,9 @@ def test_untranslated_exception_propagates_unchanged() -> None:
         def _translate_exception(self, exc: Exception) -> ArchiveyError | None:
             return None  # recognizes nothing
 
-    reader = _Unmapped(ArchiveFormat.ZIP, False, "archive.zip")
+    reader = _Unmapped(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="archive.zip")
+    )
     with pytest.raises(_RawDecodeError):
         reader.read("member.bin")
 
@@ -286,7 +291,9 @@ def test_reader_boundary_translates_closed_source_before_backend_translator() ->
                 return CorruptionError(f"mislabeled: {exc}")
             return None
 
-    reader = _ClosedOnOpen(ArchiveFormat.ZIP, False, "archive.zip")
+    reader = _ClosedOnOpen(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="archive.zip")
+    )
     with pytest.raises(
         ArchiveyUsageError,
         match=r"^Cannot read member 'member\.bin': the archive source has been closed\.$",

@@ -76,7 +76,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
-from archivey.config import ArchiveyConfig, RarDecompressor, RarOptions, SpoolLimits
+from archivey.config import RarDecompressor, RarOptions, SpoolLimits
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
@@ -206,7 +206,6 @@ from archivey.internal.diagnostic_contexts import (
     DigestContext,
     MemberHeaderDamageContext,
 )
-from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.excluded_libraries import as_reported
 from archivey.internal.external.cli import ProcessOutputStream, signal_exit_error
 from archivey.internal.external.unar import (
@@ -230,7 +229,7 @@ from archivey.internal.naming import (
     normalize_member_name,
     resolve_link_target_name,
 )
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
 from archivey.internal.password import (
     _PasswordCandidates,
@@ -300,7 +299,6 @@ from archivey.types import (
     CreateSystem,
     HashAlgorithm,
     MemberExtra,
-    MemberStreams,
     MemberType,
     RarExtra,
     SpecialFileType,
@@ -1776,23 +1774,7 @@ class RarReader(BaseArchiveReader):
     _MEMBER_LIST_UPFRONT = True
     _LINK_TARGETS_IN_DATA = True
 
-    def __init__(
-        self,
-        source: ArchiveSource,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        *,
-        volume_count: int = 1,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> None:
+    def __init__(self, request: OpenRequest) -> None:
         """Open the source, parse every header, and build the member table.
 
         The steps, in order: set up per-reader state; refuse a non-seekable source;
@@ -1812,18 +1794,11 @@ class RarReader(BaseArchiveReader):
         turns into a refusal). No member data is decoded here; the one decode at open is
         a compressed RAR 1.5-4 comment (:meth:`_resolve_rar3_comment`).
         """
-        super().__init__(
-            ArchiveFormat.RAR,
-            streaming,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
+        super().__init__(request)
+        source = request.source
+        passwords = request.passwords
         # Applied to RAR 1.5-4 names stored as 8-bit bytes; RAR5 names are UTF-8.
-        self._names = NameFallback(encoding)
-        self._source = source
+        self._names = NameFallback(self._config.fallback_encoding)
         # The call's ``FormatPolicy._libraries_off``: ``cryptography`` there reads
         # as not installed for this reader.
         self._excluded = self._config.formats._libraries_off
@@ -1847,7 +1822,7 @@ class RarReader(BaseArchiveReader):
         self._plain_masks: dict[int, str] | None = None
         # Whether reads may be fed rolling volumes (:meth:`_rolling_ok`).
         self._rolling_volumes: bool | None = None
-        self._volume_count = max(source.volume_count, volume_count)
+        self._volume_count = source.volume_count
         self._member_positions: dict[int, int] | None = None
         # The data program, with ``AUTO`` resolved once for the life of this reader.
         # ``RarOptions.unrar_path`` / ``unar_path``: the one binary each program
@@ -1892,9 +1867,9 @@ class RarReader(BaseArchiveReader):
         ) = None
         self._open_archive(
             source,
-            start_offset=start_offset,
-            end_offset=end_offset,
-            program_resources=program_resources,
+            start_offset=request.start_offset,
+            end_offset=request.end_offset,
+            program_resources=request.program_resources,
         )
 
     def _open_archive(

@@ -25,6 +25,7 @@ from archivey.exceptions import ArchiveyUsageError, DiagnosticRaisedError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.measurement import enable_measurement
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.types import (
     ArchiveFormat,
@@ -36,6 +37,7 @@ from tests.corruption_util import (
     is_corruption_not_truncation,
     raises_corruption_not_truncation,
 )
+from tests.open_requests import bare_request
 
 
 def _info(
@@ -101,7 +103,9 @@ class _ForwardOnlyReader(BaseArchiveReader):
 
 
 def test_streaming_disables_random_access_on_capable_backend() -> None:
-    reader = _IndexedReader(ArchiveFormat.ZIP, True, "x.zip")  # streaming=True
+    reader = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=True, archive_name="x.zip")
+    )
     for call in (
         lambda: reader.members(),
         lambda: reader.get("a.txt"),
@@ -118,7 +122,9 @@ def test_no_len_so_list_works_on_streaming_reader() -> None:
     # The reader defines no __len__ (it is not a collection), so len() raises Python's
     # own TypeError — and list(reader), which probes __len__ via the length-hint
     # protocol (suppressing TypeError), performs the plain forward pass.
-    reader = _IndexedReader(ArchiveFormat.ZIP, True, "x.zip")  # streaming=True
+    reader = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=True, archive_name="x.zip")
+    )
     with pytest.raises(TypeError):
         len(reader)
     assert [m.name for m in list(reader)] == ["a.txt"]
@@ -127,10 +133,14 @@ def test_no_len_so_list_works_on_streaming_reader() -> None:
 def test_contains_is_identity_and_mode_free() -> None:
     # Identity membership works even on a streaming reader (no scan involved), and a
     # string operand raises TypeError instead of falling back to iteration.
-    reader = _IndexedReader(ArchiveFormat.ZIP, True, "x.zip")  # streaming=True
+    reader = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=True, archive_name="x.zip")
+    )
     (member,) = list(reader)
     assert member in reader
-    other = _IndexedReader(ArchiveFormat.ZIP, False, "y.zip")
+    other = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="y.zip")
+    )
     assert other.members()[0] not in reader
     with pytest.raises(TypeError):
         "a.txt" in reader  # noqa: B015 - the expression itself must raise
@@ -139,8 +149,8 @@ def test_contains_is_identity_and_mode_free() -> None:
 class _OpenCountingReader(_IndexedReader):
     """Counts ``_open_member`` calls to observe stream laziness."""
 
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+    def __init__(self, request: OpenRequest) -> None:
+        super().__init__(request)
         self.opens = 0
 
     def _iter_members(self) -> Iterator[ArchiveMember]:
@@ -155,12 +165,16 @@ class _OpenCountingReader(_IndexedReader):
 def test_stream_members_opens_lazily() -> None:
     # The yielded streams open the member's data on first read, not at yield time: a
     # consumer that skips a member (or a selector that filters it) pays nothing for it.
-    reader = _OpenCountingReader(ArchiveFormat.ZIP, False, "x.zip")
+    reader = _OpenCountingReader(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="x.zip")
+    )
     for _member, stream in reader.stream_members():
         assert stream is not None
     assert reader.opens == 0  # iterated, never read -> never opened
 
-    reader = _OpenCountingReader(ArchiveFormat.ZIP, False, "x.zip")
+    reader = _OpenCountingReader(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="x.zip")
+    )
     read = {m.name: s.read() for m, s in reader.stream_members(["b.txt"]) if s}
     assert read == {"b.txt": b"x"}
     assert reader.opens == 1  # only the selected member was opened
@@ -170,8 +184,12 @@ def test_open_rejects_member_from_another_reader() -> None:
     # The same identity rule as `member in reader`: a member object yielded by a
     # different reader must not open here — without the check it would resolve against
     # the wrong offsets/paths and could silently return the wrong data.
-    reader = _IndexedReader(ArchiveFormat.ZIP, False, "x.zip")
-    other = _IndexedReader(ArchiveFormat.ZIP, False, "y.zip")
+    reader = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="x.zip")
+    )
+    other = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="y.zip")
+    )
     foreign = other.members()[0]
     with pytest.raises(ArchiveyUsageError, match="does not belong to this reader"):
         reader.open(foreign)
@@ -184,7 +202,9 @@ def test_open_rejects_member_from_another_reader() -> None:
 
 def test_members_report_if_available_returns_report_for_indexed_backend() -> None:
     # Even on a streaming reader: it is a no-scan peek, not random access.
-    reader = _IndexedReader(ArchiveFormat.ZIP, True, "x.zip")  # streaming=True
+    reader = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=True, archive_name="x.zip")
+    )
     report = reader.members_report_if_available()
     assert report is not None
     assert report.error is None
@@ -192,14 +212,18 @@ def test_members_report_if_available_returns_report_for_indexed_backend() -> Non
 
 
 def test_members_report_if_available_is_none_without_index() -> None:
-    reader = _ForwardOnlyReader(ArchiveFormat.TAR, True, "x.tar")  # streaming=True
+    reader = _ForwardOnlyReader(
+        bare_request(ArchiveFormat.TAR, streaming=True, archive_name="x.tar")
+    )
     assert reader.members_report_if_available() is None
 
 
 def test_members_report_if_available_returns_cache_once_materialized() -> None:
     # No upfront index, but a non-streaming iteration materializes the cache, after
     # which the list is available without a fresh scan.
-    reader = _ForwardOnlyReader(ArchiveFormat.TAR, False, "x.tar")  # streaming=False
+    reader = _ForwardOnlyReader(
+        bare_request(ArchiveFormat.TAR, streaming=False, archive_name="x.tar")
+    )
     assert reader.members_report_if_available() is None
     _ = list(reader)
     report = reader.members_report_if_available()
@@ -210,21 +234,27 @@ def test_members_report_if_available_returns_cache_once_materialized() -> None:
 def test_streaming_iteration_registers_member_ids() -> None:
     # A streaming pass must still stamp identity onto the members it yields (the
     # progressive path bypasses _materialize_members).
-    reader = _IndexedReader(ArchiveFormat.ZIP, True, "x.zip")  # streaming=True
+    reader = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=True, archive_name="x.zip")
+    )
     (member,) = list(reader)
     assert member.member_id == 0
     assert member in reader
 
 
 def test_streaming_second_iter_raises() -> None:
-    reader = _IndexedReader(ArchiveFormat.ZIP, True, "x.zip")
+    reader = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=True, archive_name="x.zip")
+    )
     list(reader)
     with pytest.raises(archivey.ArchiveyUsageError):
         list(reader)
 
 
 def test_members_report_if_available_after_streaming_pass() -> None:
-    reader = _ForwardOnlyReader(ArchiveFormat.TAR, True, "x.tar")
+    reader = _ForwardOnlyReader(
+        bare_request(ArchiveFormat.TAR, streaming=True, archive_name="x.tar")
+    )
     list(reader)
     report = reader.members_report_if_available()
     assert report is not None
@@ -233,14 +263,18 @@ def test_members_report_if_available_after_streaming_pass() -> None:
 
 
 def test_members_report_equals_members_in_random_mode() -> None:
-    reader = _IndexedReader(ArchiveFormat.ZIP, False, "x.zip")
+    reader = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="x.zip")
+    )
     assert list(reader.members_report().members) == reader.members()
     assert [m.name for m in reader] == ["a.txt"]
 
 
 def test_streaming_members_refusal_names_the_two_listing_routes() -> None:
     """members() refuses on a streaming reader and points at what works there."""
-    reader = _ForwardOnlyReader(ArchiveFormat.TAR, True, "x.tar")
+    reader = _ForwardOnlyReader(
+        bare_request(ArchiveFormat.TAR, streaming=True, archive_name="x.tar")
+    )
     with pytest.raises(ArchiveyUsageError) as info:
         reader.members()
     message = str(info.value)
@@ -263,7 +297,9 @@ def test_streaming_data_refusal_names_the_data_route(
 ) -> None:
     """get()/open()/read() want member data, so the refusal names the route that
     gives it (stream_members()) and none of the listing-only routes."""
-    reader = _ForwardOnlyReader(ArchiveFormat.TAR, True, "x.tar")
+    reader = _ForwardOnlyReader(
+        bare_request(ArchiveFormat.TAR, streaming=True, archive_name="x.tar")
+    )
     with pytest.raises(ArchiveyUsageError) as info:
         call(reader)
     message = str(info.value)
@@ -273,14 +309,18 @@ def test_streaming_data_refusal_names_the_data_route(
 
 
 def test_members_report_usage_errors_name_members_report() -> None:
-    closed = _IndexedReader(ArchiveFormat.ZIP, False, "x.zip")
+    closed = _IndexedReader(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="x.zip")
+    )
     closed.close()
     with pytest.raises(
         ArchiveyUsageError, match=r"^members_report\(\) is not available"
     ):
         closed.members_report()
 
-    streaming = _ForwardOnlyReader(ArchiveFormat.TAR, True, "x.tar")
+    streaming = _ForwardOnlyReader(
+        bare_request(ArchiveFormat.TAR, streaming=True, archive_name="x.tar")
+    )
     pass_ = streaming.stream_members()
     next(pass_)
     with pytest.raises(ArchiveyUsageError, match="Cannot start 'members_report'"):
@@ -298,8 +338,8 @@ class _FlakyReader(_IndexedReader):
     ``_iter_members`` raises BaseException, later ones succeed.
     """
 
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+    def __init__(self, request: OpenRequest) -> None:
+        super().__init__(request)
         self._raised = False
 
     def _iter_members(self) -> Iterator[ArchiveMember]:
@@ -310,7 +350,9 @@ class _FlakyReader(_IndexedReader):
 
 
 def test_baseexception_during_materialization_does_not_wedge_reader() -> None:
-    reader = _FlakyReader(ArchiveFormat.ZIP, False, "x.zip")
+    reader = _FlakyReader(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="x.zip")
+    )
     # The interrupt propagates unchanged (BaseException, not reclassified).
     with pytest.raises(KeyboardInterrupt):
         reader.members()
@@ -355,7 +397,9 @@ class _FailingRandomAccessReader(_IndexedReader):
 
 
 def test_random_access_terminal_damage_report_and_yield_then_raise() -> None:
-    reader = _FailingRandomAccessReader(ArchiveFormat.ZIP, False, "x.zip")
+    reader = _FailingRandomAccessReader(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="x.zip")
+    )
 
     report = reader.members_report()
     assert [m.name for m in report] == ["a.txt"]
@@ -380,7 +424,9 @@ def test_random_access_terminal_damage_report_and_yield_then_raise() -> None:
 def test_failed_streaming_pass_publishes_incomplete_report() -> None:
     # Terminal archive damage publishes the recovered prefix as an incomplete report,
     # never as a complete member list.
-    reader = _FailingScanReader(ArchiveFormat.TAR, True, "x.tar")
+    reader = _FailingScanReader(
+        bare_request(ArchiveFormat.TAR, streaming=True, archive_name="x.tar")
+    )
     it = iter(reader)
     assert next(it).name == "a.txt"
     with raises_corruption_not_truncation():
@@ -396,7 +442,9 @@ def test_failed_streaming_pass_publishes_incomplete_report() -> None:
 
 
 def test_failed_streaming_pass_replays_incomplete_report() -> None:
-    reader = _FailingScanReader(ArchiveFormat.TAR, True, "x.tar")
+    reader = _FailingScanReader(
+        bare_request(ArchiveFormat.TAR, streaming=True, archive_name="x.tar")
+    )
     with raises_corruption_not_truncation():
         list(reader)
     for _ in range(2):
@@ -436,7 +484,9 @@ class _LinkFinalizeDoubleFaultStream(_ForwardOnlyReader):
 
 
 def test_ra_incomplete_listing_survives_link_finalize_double_fault() -> None:
-    reader = _LinkFinalizeDoubleFaultRA(ArchiveFormat.ZIP, False, "x.zip")
+    reader = _LinkFinalizeDoubleFaultRA(
+        bare_request(ArchiveFormat.ZIP, streaming=False, archive_name="x.zip")
+    )
 
     report = reader.members_report()
     assert [m.name for m in report] == ["link"]
@@ -449,7 +499,9 @@ def test_ra_incomplete_listing_survives_link_finalize_double_fault() -> None:
 
 
 def test_streaming_incomplete_listing_survives_link_finalize_double_fault() -> None:
-    reader = _LinkFinalizeDoubleFaultStream(ArchiveFormat.TAR, True, "x.tar")
+    reader = _LinkFinalizeDoubleFaultStream(
+        bare_request(ArchiveFormat.TAR, streaming=True, archive_name="x.tar")
+    )
 
     it = iter(reader)
     assert next(it).name == "link"
@@ -469,8 +521,8 @@ def test_streaming_incomplete_listing_survives_link_finalize_double_fault() -> N
 class _UnverifiableDigestReader(_IndexedReader):
     """A reader whose member lists a digest no hasher exists for."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(self, request: OpenRequest) -> None:
+        super().__init__(request)
         self.opened: list[io.BytesIO] = []
 
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
@@ -489,10 +541,11 @@ def _digest_reader(*, raising: bool) -> _UnverifiableDigestReader:
         raise_on={DiagnosticCode.DIGEST_UNVERIFIABLE} if raising else ()
     )
     return _UnverifiableDigestReader(
-        ArchiveFormat.ZIP,
-        False,
-        "x.zip",
-        collector=DiagnosticCollector(policy=policy),
+        bare_request(
+            ArchiveFormat.ZIP,
+            archive_name="x.zip",
+            collector=DiagnosticCollector(policy=policy),
+        )
     )
 
 

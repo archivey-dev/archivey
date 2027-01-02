@@ -102,7 +102,7 @@ from archivey.internal.format_table import (
     load as load_entry_path,
     script_signatures,
 )
-from archivey.internal.nesting import joining
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.open_site import OpenSite, capture_open_site
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
@@ -122,7 +122,7 @@ from archivey.internal.remote import (
     raising_source_change,
     refuse_compressed_open_file_stream,
 )
-from archivey.internal.salvage import requesting_salvage
+from archivey.internal.salvage import SalvageRequest
 from archivey.internal.sfx import read_payload_end
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.callers_source import from_source_callback
@@ -793,13 +793,12 @@ def _open(
                 member_streams=member_streams,
                 open_site=open_site,
                 parent=cast("BaseArchiveReader | None", parent),
+                source_reads=source_reads,
             )
     except BaseException:
         # Once a reader exists it closes its source; until then nobody else will.
         slot.current.close()
         raise
-    # For a reader a later ``open_archive(parent=)`` names, to report to.
-    cast("BaseArchiveReader", reader)._source_reads = source_reads
     return reader
 
 
@@ -1584,7 +1583,8 @@ def _open_resolved(
     collector: DiagnosticCollector,
     member_streams: MemberStreams,
     open_site: OpenSite | None,
-    parent: BaseArchiveReader | None = None,
+    parent: BaseArchiveReader | None,
+    source_reads: tuple[OnSourceRead, int] | None,
 ) -> ArchiveReader:
     """Detect the format of a resolved source and hand it to its backend.
 
@@ -1627,14 +1627,14 @@ def _open_resolved(
 
     # A self-extracting source has an executable stub before the archive; detection
     # reports where the payload starts and the backend opens there. Handed over as an
-    # explicit argument rather than by slicing here, so a path source stays a path:
+    # explicit offset rather than by slicing here, so a path source stays a path:
     # RAR needs one to hand `unrar`, and turning it into a stream would spill the whole
     # archive to a temp file for every compressed member
-    # (`RarSpool.ensure_archive_path`). The argument carries the same promise a slice
-    # would — see `ReadBackend.open_read`.
+    # (`RarSpool.ensure_archive_path`). The offset carries the same promise a slice
+    # would — see `OpenRequest.start_offset`.
     payload_offset = detected.payload_offset if detected is not None else 0
     # Where the archive's region ends: a signed executable's certificate table follows
-    # it. Passed beside the start, with the same promise (``ReadBackend.open_read``).
+    # it. Passed beside the start, with the same promise (``OpenRequest``).
     # Detection reads it from the executable's headers when it judged the prefix. Any
     # other open reads it here from the same headers: a forced ``format=``, and a
     # format detection took from the name with the scan off or cut short. So every
@@ -1646,18 +1646,35 @@ def _open_resolved(
         else _forced_payload_end(archive_source, backend_cls)
     )
 
-    # An empty listing is only interesting when the bytes never confirmed the format.
-    # That is known here and the listing is not, so carry it to the reader rather than
-    # adding a parameter to every backend's open_read for a fact none of them reads.
-    # Built before the backend, so an error raised while the reader is built gets the
-    # same unconfirmed-format stamp as every later one.
-    provenance = _format_provenance(
-        archive_source.path,
-        format,
-        detected,
-        is_directory=archive_source.is_directory,
+    salvage = config.salvage is not None
+    request = OpenRequest(
+        source=archive_source,
+        format=resolved_format,
+        streaming=streaming,
+        config=config,
+        archive_name=archive_name,
+        passwords=passwords,
+        collector=collector,
+        member_streams=member_streams,
+        open_site=open_site,
+        start_offset=payload_offset,
+        end_offset=payload_end,
+        program_resources=_program_resources(archive_source, backend_cls),
+        parent=parent,
+        salvage=SalvageRequest(
+            requested=salvage,
+            supported=backend_cls.SUPPORTS_SALVAGE,
+            lost_start=salvage and _start_may_be_lost(detected),
+        ),
+        provenance=_format_provenance(
+            archive_source.path,
+            format,
+            detected,
+            is_directory=archive_source.is_directory,
+        ),
+        format_info=decision.format_info,
+        source_reads=source_reads,
     )
-    backend = backend_cls()
     reader: ArchiveReader | None = None
     # What the reader emits while it is built is the listing's too: a backend that
     # reads its index at open (ZIP's central directory) reports there what a TAR walk
@@ -1669,48 +1686,8 @@ def _open_resolved(
         # remote object for damage it salvages or reports; the open ends with the
         # change instead (``dev-docs/topics/remote-archives.md``).
         with raising_source_change(archive_source.remote_sources):
-            # Only the backend's build sees the parent and the salvage request, so
-            # detection's callbacks cannot join the nest; the first reader built
-            # takes both.
-            salvage = config.salvage is not None
-            with (
-                joining(parent),
-                requesting_salvage(
-                    salvage,
-                    supported=backend_cls.SUPPORTS_SALVAGE,
-                    lost_start=_start_may_be_lost(detected),
-                ),
-                collector.inside(opening),
-            ):
-                reader = backend.open_read(
-                    archive_source,
-                    format=resolved_format,
-                    streaming=streaming,
-                    passwords=passwords,
-                    encoding=config.fallback_encoding,
-                    archive_name=archive_name,
-                    config=config,
-                    collector=collector,
-                    member_streams=member_streams,
-                    open_site=open_site,
-                    start_offset=payload_offset,
-                    end_offset=payload_end,
-                    program_resources=_program_resources(archive_source, backend_cls),
-                )
-            if reader._nest_parent is not parent:
-                raise AssertionError(
-                    f"{backend_cls.__name__}.open_read built a reader that did not "
-                    f"join open_archive(parent=)'s nest"
-                )
-            if reader._salvage_mode.requested is not salvage:
-                raise AssertionError(
-                    f"{backend_cls.__name__}.open_read built a reader that did not "
-                    f"take the config's salvage request"
-                )
-            reader._format_provenance = provenance
-            reader._format_info = decision.format_info
-            # After provenance, so an open-time decode failure carries
-            # format_unconfirmed.
+            with collector.inside(opening):
+                reader = backend_cls().open_read(request)
             # Not inside ``opening``: a backend's check may read member data (a
             # single-file reader decodes a byte of its member), which is no listing.
             reader._validate_at_open()
@@ -1730,12 +1707,15 @@ def _open_resolved(
             # download names the file and the format, and says when only the
             # filename chose that format, as every later error does. An error from
             # the built reader's own check is the reader's to stamp.
+            # A constructor that stamped its own error (TAR's) has emitted for it.
+            marked = typed.format_unconfirmed
             stamp_error_context(
                 typed,
                 archive_format=resolved_format,
                 archive_name=archive_name,
-                provenance=provenance,
+                provenance=request.provenance,
                 collector=collector,
+                claim_diagnostic=lambda: not marked,
             )
         raise
     return reader

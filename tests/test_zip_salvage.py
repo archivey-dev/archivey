@@ -39,7 +39,8 @@ from archivey.internal.diagnostic_contexts import (
     RegionSkippedContext,
     SalvageScanContext,
 )
-from archivey.internal.salvage import QuietSalvageState, requesting_salvage
+from archivey.internal.open_request import OpenRequest
+from archivey.internal.salvage import QuietSalvageState, SalvageRequest
 from archivey.internal.source import ArchiveSource
 from tests.salvage_util import SALVAGE
 
@@ -347,15 +348,18 @@ def test_a_lost_start_after_a_stub() -> None:
     del data[_directory_at(bytes(data)) :]
     struct.pack_into("<H", data, 26, 0xFFFF)  # a name longer than the file
     with (
-        requesting_salvage(True, supported=True),
         ZipReader(
-            ArchiveSource.for_stream(io.BytesIO(b"MZ" + bytes(510) + bytes(data))),
-            False,
-            None,
-            None,
-            "a.exe",
-            SALVAGE,
-            start_offset=512,
+            OpenRequest(
+                source=ArchiveSource.for_stream(
+                    io.BytesIO(b"MZ" + bytes(510) + bytes(data))
+                ),
+                format=ArchiveFormat.ZIP,
+                streaming=False,
+                config=SALVAGE,
+                archive_name="a.exe",
+                start_offset=512,
+                salvage=SalvageRequest(requested=True, supported=True),
+            )
         ) as reader,
     ):
         names = []

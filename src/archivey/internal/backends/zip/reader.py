@@ -85,7 +85,6 @@ from typing import (
 from archivey.config import (
     RAPIDGZIP_AUTO_MIN_COMPRESSED_SIZE,
     AcceleratorMode,
-    ArchiveyConfig,
 )
 from archivey.cost import (
     AccessCost,
@@ -268,7 +267,6 @@ from archivey.internal.diagnostic_contexts import (
     SizeWrapContext,
     raw_name_to_base64,
 )
-from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.format_provenance import confirm_format, format_confirmed
 from archivey.internal.hashing import crc32_digest
@@ -280,7 +278,7 @@ from archivey.internal.naming import (
     may_need_normalizing,
     normalize_member_name,
 )
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
 from archivey.internal.password import (
     _PasswordCandidates,
@@ -296,7 +294,6 @@ from archivey.internal.password_confirm import (
     attempt_with_confirm,
     first_crc_match,
 )
-from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.salvage import (
     QuietSalvageState,
     SalvageState,
@@ -1102,39 +1099,17 @@ class ZipReader(BaseArchiveReader):
     # where in it (``_report_end_record_conflicts``), for the walk to settle.
     _stored_header_at: int | None = None
 
-    def __init__(
-        self,
-        source: ArchiveSource,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> None:
-        super().__init__(
-            ArchiveFormat.ZIP,
-            streaming,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-        )
-        self._source = source
+    def __init__(self, request: OpenRequest) -> None:
+        super().__init__(request)
+        passwords = request.passwords
         self._passwords = passwords or _PasswordCandidates()
         self._watch_provider_of(passwords)
         # Decodes unflagged names that are not UTF-8, before cp437.
-        self._names = NameFallback(encoding)
+        self._names = NameFallback(self._config.fallback_encoding)
         self._stream_config = stream_config_from_archivey(
             self._config,
-            streaming=streaming,
-            seekable=MemberStreams.SEEKABLE in member_streams,
+            streaming=request.streaming,
+            seekable=MemberStreams.SEEKABLE in request.member_streams,
             usage=self._usage,
         )
         # What every member's decoder config shares, built once rather than per member.
@@ -1160,7 +1135,7 @@ class ZipReader(BaseArchiveReader):
         # byte split, so the join is an ordinary ZIP and the count is reported rather
         # than acted on. The source states it, so no wrapper between the boundary and
         # here can hide it.
-        self._volume_count: int = source.volume_count
+        self._volume_count: int = request.source.volume_count
         # The members a walk over the local headers found, when the archive has no end
         # record: listed from there (``_iter_walked``). ``None`` for every other read.
         self._salvage: _WalkedMembers | None = None
@@ -1179,9 +1154,9 @@ class ZipReader(BaseArchiveReader):
         self._local_reported: set[tuple[int, str]] = set()
         # A PE program's resources, when the archive may be stored as one: bytes
         # after that resource belong to the program (``_report_trailing_data``).
-        self._program_resources = program_resources
+        self._program_resources = request.program_resources
         self._refuse_lone_split_segment()
-        self._open_index(source, start_offset, end_offset)
+        self._open_index(request.source, request.start_offset, request.end_offset)
 
     def _refuse_lone_split_segment(self) -> None:
         """Refuse a split-set segment read alone."""

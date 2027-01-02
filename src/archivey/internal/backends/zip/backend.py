@@ -10,16 +10,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from archivey.config import ArchiveyConfig
 from archivey.internal.backends.zip.detect import validate_zip_local_header
 from archivey.internal.base_reader import ReadBackend
-from archivey.internal.diagnostics_collector import DiagnosticCollector
-from archivey.internal.open_site import OpenSite
+from archivey.internal.open_request import OpenRequest
 from archivey.internal.overrides import override
-from archivey.internal.password import _PasswordCandidates
-from archivey.internal.pe_resources import ProgramResources
-from archivey.internal.source import ArchiveSource
-from archivey.types import ArchiveFormat, MagicSignature, MemberStreams
+from archivey.types import ArchiveFormat, MagicSignature
 
 if TYPE_CHECKING:
     from archivey.internal.backends.zip.reader import ZipReader
@@ -69,23 +64,8 @@ class ZipReadBackend(ReadBackend):
     USES_ENCODING = True  # decodes unflagged names that are not valid UTF-8
 
     @override
-    def open_read(
-        self,
-        source: ArchiveSource,
-        format: ArchiveFormat,
-        streaming: bool,
-        passwords: _PasswordCandidates | None,
-        encoding: str | None,
-        archive_name: str | None,
-        config: ArchiveyConfig,
-        collector: DiagnosticCollector | None = None,
-        member_streams: MemberStreams = MemberStreams(0),
-        open_site: OpenSite | None = None,
-        start_offset: int = 0,
-        end_offset: int | None = None,
-        program_resources: ProgramResources | None = None,
-    ) -> ZipReader:
-        if source.seekable():
+    def open_read(self, request: OpenRequest) -> ZipReader:
+        if request.source.seekable():
             from archivey.internal.backends.zip.reader import ZipReader
 
             reader_cls = ZipReader
@@ -94,19 +74,4 @@ class ZipReadBackend(ReadBackend):
             from archivey.internal.backends.zip.pipe_reader import ZipPipeReader
 
             reader_cls = ZipPipeReader
-        # `format` is always ZIP here (single-format backend); accepted for the uniform
-        # ReadBackend signature.
-        return reader_cls(
-            source,
-            streaming,
-            passwords,
-            encoding,
-            archive_name,
-            config,
-            collector=collector,
-            member_streams=member_streams,
-            open_site=open_site,
-            start_offset=start_offset,
-            end_offset=end_offset,
-            program_resources=program_resources,
-        )
+        return reader_cls(request)

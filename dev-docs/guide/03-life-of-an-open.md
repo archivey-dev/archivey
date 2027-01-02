@@ -142,12 +142,19 @@ as `start_offset` and `end_offset` rather than by slicing the source: a path mus
 path, because `unrar` needs one. The promise is the same as a slice: nothing outside
 `[start_offset, end_offset)` belongs to the archive.
 
-`backend.open_read(...)` builds the reader. Formats with an index at the front (RAR) or a
-header that must be decrypted (7z) read some headers here; others read almost nothing. An
-`ArchiveyError` raised while the reader is built is stamped with the format and archive name
-before it propagates, as every later error is. Last, `reader._validate_at_open()` runs a
-cheap check a backend asks for: a single compressed file decodes one byte, so a file
-that is not really gzip fails at open rather than on the first read. Expensive work does not happen at open
+Everything a reader is told travels in one frozen object, the `OpenRequest`
+(`internal/open_request.py`): the source, the format, the config, the passwords, the
+region, the `parent=` reader, whether to salvage, how the format was chosen.
+`open_archive` builds one for the archive, and `ReaderContext.open_nested` one for each
+inner archive. A new fact for readers is one field there.
+
+`backend.open_read(request)` builds the reader. Formats with an index at the front (RAR)
+or a header that must be decrypted (7z) read some headers here; others read almost
+nothing. An `ArchiveyError` raised while the reader is built is stamped with the format
+and archive name before it propagates, as every later error is. Last,
+`reader._validate_at_open()` runs a cheap check a backend asks for: a single compressed
+file decodes one byte, so a file that is not really gzip fails at open rather than on
+the first read. Expensive work does not happen at open
 ([DR-15b](../design-rules.md#dr-15b-fail-at-open-but-do-no-expensive-work-there)).
 
 ## Step 7. `reader.get("cat.jpg")`: the member list (`internal/base_reader.py`)

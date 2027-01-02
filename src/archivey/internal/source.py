@@ -592,6 +592,20 @@ class ArchiveSource(ReadOnlyIOStream):
     # --- construction --------------------------------------------------------------------
 
     @classmethod
+    def for_directory(cls, path: Path, *, name: str) -> ArchiveSource:
+        """A source that names the directory ``path``, kept as given. Nothing checks it
+        here: the walk of a directory that cannot be read raises."""
+        return cls(
+            path=path,
+            reader=None,
+            seekable=False,
+            size=None,
+            length=None,
+            name=name,
+            is_directory=True,
+        )
+
+    @classmethod
     def for_path(cls, path: Path, *, volume_count: int = 1) -> ArchiveSource:
         """A source over a file or directory named by ``path``; nothing is opened yet.
 
@@ -604,15 +618,7 @@ class ArchiveSource(ReadOnlyIOStream):
         :attr:`path` is absolute (:func:`absolute_path`); the name stays as given.
         """
         if path.is_dir():
-            return cls(
-                path=absolute_path(path),
-                reader=None,
-                seekable=False,
-                size=None,
-                length=None,
-                name=str(path),
-                is_directory=True,
-            )
+            return cls.for_directory(absolute_path(path), name=str(path))
         size: int | None
         seekable = True
         try:

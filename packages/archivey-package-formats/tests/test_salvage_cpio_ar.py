@@ -25,12 +25,10 @@ from archivey import (
 )
 from archivey.config import ListingLimits, SalvageLimits
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostic_contexts import (
     RegionSkippedContext,
     SalvageScanContext,
 )
-from archivey.internal.salvage import requesting_salvage
 from tests.ar_samples import AR_FILES, LONG, gnu_ar as _gnu_ar, header as _ar_header
 from tests.conftest import requires
 from tests.cpio_samples import (
@@ -616,21 +614,20 @@ def _drain(reader: object) -> list[tuple[object, object]]:
 
 
 def _open_lost_start(path: Path) -> tuple[list[str], list[tuple[object, ...]], object]:
-    """Open as the lost-start opener (core's, another change) will: the salvage
-    request carries ``lost_start``."""
+    """Open with a salvage request that says the archive's start may be lost."""
     from archivey import core
 
     fmt = "cpio" if path.suffix == ".cpio" else "ar"
-    original = core.requesting_salvage
+    original = core._start_may_be_lost
 
-    def lost(requested: bool, *, supported: bool, lost_start: bool = False):  # type: ignore[no-untyped-def]
-        return original(requested, supported=supported, lost_start=True)
+    def lost(detected: object) -> bool:
+        return True
 
-    core.requesting_salvage = lost  # type: ignore[assignment]
+    core._start_may_be_lost = lost  # type: ignore[assignment]
     try:
         members, diagnostics, error = _read(path, salvage=True, format=fmt)
     finally:
-        core.requesting_salvage = original  # type: ignore[assignment]
+        core._start_may_be_lost = original  # type: ignore[assignment]
     return [str(m[0]) for m in members], diagnostics, error
 
 
@@ -658,15 +655,6 @@ def test_lost_start_with_nothing_found_raises_the_open_error(tmp_path: Path) -> 
     path = _write(tmp_path, b"\x01" * 4000, "a.cpio")
     _names, _diagnostics, error = _open_lost_start(path)
     assert isinstance(error, CorruptionError)
-
-
-def test_the_request_carries_lost_start() -> None:
-    from archivey.internal.salvage import take_salvage_request
-
-    with requesting_salvage(True, supported=True, lost_start=True):
-        request = take_salvage_request()
-    assert request.lost_start
-    assert BaseArchiveReader  # the reader takes it as SalvageState.lost_start
 
 
 def test_cpio_gz_searches_the_decoded_stream(tmp_path: Path) -> None:
@@ -1076,13 +1064,13 @@ def test_cpio_lost_start_listing_again_after_a_limit_reads_the_same(
     # The first intact header is at an offset that is not a multiple of 4.
     path = _write(tmp_path, raw[offsets[1] + 7 :], "a.cpio")
     assert (offsets[2] - offsets[1] - 7) % 4 != 0
-    original = core.requesting_salvage
+    original = core._start_may_be_lost
 
-    def lost(requested: bool, *, supported: bool, lost_start: bool = False):  # type: ignore[no-untyped-def]
-        return original(requested, supported=supported, lost_start=True)
+    def lost(detected: object) -> bool:
+        return True
 
     config = ArchiveyConfig(listing_limits=ListingLimits(max_members=1))
-    core.requesting_salvage = lost  # type: ignore[assignment]
+    core._start_may_be_lost = lost  # type: ignore[assignment]
     try:
         with open_archive(path, format="cpio", config=with_salvage(config)) as reader:
             errors = []
@@ -1091,7 +1079,7 @@ def test_cpio_lost_start_listing_again_after_a_limit_reads_the_same(
                     reader.members()
                 errors.append(str(caught.value))
     finally:
-        core.requesting_salvage = original  # type: ignore[assignment]
+        core._start_may_be_lost = original  # type: ignore[assignment]
     assert errors[0] == errors[1]
     assert "max_members=1" in errors[0]
 
@@ -1290,17 +1278,17 @@ def test_cpio_lost_start_unconfirmed_link_header_still_waits_for_its_data(
     path = _write(tmp_path, raw, "a.cpio")
     from archivey import core
 
-    original = core.requesting_salvage
+    original = core._start_may_be_lost
 
-    def lost(requested: bool, *, supported: bool, lost_start: bool = False):  # type: ignore[no-untyped-def]
-        return original(requested, supported=supported, lost_start=True)
+    def lost(detected: object) -> bool:
+        return True
 
-    core.requesting_salvage = lost  # type: ignore[assignment]
+    core._start_may_be_lost = lost  # type: ignore[assignment]
     try:
         with open_archive(path, config=SALVAGE, format="cpio") as reader:
             members = {m.name: m for m in reader.members_report().members}
     finally:
-        core.requesting_salvage = original  # type: ignore[assignment]
+        core._start_may_be_lost = original  # type: ignore[assignment]
     assert members["a.txt"].link_target == "b.txt"
     assert members["b.txt"].size == 5
 
@@ -1336,13 +1324,13 @@ def _links(path: Path, *, lost_start: bool) -> dict[str, tuple[object, object]]:
     """Each listed name with its link target and the bytes a read gives."""
     from archivey import core
 
-    original = core.requesting_salvage
+    original = core._start_may_be_lost
 
-    def lost(requested: bool, *, supported: bool, lost_start: bool = False):  # type: ignore[no-untyped-def]
-        return original(requested, supported=supported, lost_start=True)
+    def lost(detected: object) -> bool:
+        return True
 
     if lost_start:
-        core.requesting_salvage = lost  # type: ignore[assignment]
+        core._start_may_be_lost = lost  # type: ignore[assignment]
     try:
         with open_archive(path, config=SALVAGE, format="cpio") as reader:
             out = {}
@@ -1351,7 +1339,7 @@ def _links(path: Path, *, lost_start: bool) -> dict[str, tuple[object, object]]:
                 out[m.name] = (m.link_target, data)
             return out
     finally:
-        core.requesting_salvage = original  # type: ignore[assignment]
+        core._start_may_be_lost = original  # type: ignore[assignment]
 
 
 _LINK_TAIL = (
