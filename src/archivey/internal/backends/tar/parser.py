@@ -1583,14 +1583,13 @@ class _Chain:
 @dataclass(frozen=True)
 class GlobalRecords:
     """The PAX global records in force at one point of a walk
-    (:meth:`TarWalker.global_records`). A global header replaces the walker's
-    dictionary rather than changing it (``_apply_global``), so holding these
-    references keeps the records as they were. The walk's per-chain record
-    (``chain_records``) depends on this too: :meth:`TarWalker._next_entry` keeps it
-    while the references are the same."""
+    (:attr:`TarWalker.globals`). A global header puts a new one in force rather than
+    changing this one (``_apply_global``), so a reference held keeps the records as
+    they were."""
 
-    records: dict[bytes, PaxValue]
-    view: Mapping[bytes, PaxValue]
+    # Shared as they are by every member with no records of its own (TarEntry.pax).
+    records: Mapping[bytes, PaxValue]
+    # Whether ``hdrcharset=BINARY`` is in force.
     binary: bool
 
 
@@ -1678,9 +1677,10 @@ class TarWalker:
         # While a far look checks the clean tail after its block: where the hold
         # counts from (salvage_confirms).
         self._hold_from: int | None = None
-        self._global: dict[bytes, PaxValue] = {}
-        self._global_view: Mapping[bytes, PaxValue] = _ReadOnly({})
-        self._global_binary = False
+        # The PAX global records in force where the walk stands. A salvage pass that
+        # goes back puts back the ones in force there; a later global header then
+        # applies only to what comes after it in the archive.
+        self.globals = GlobalRecords(_ReadOnly({}), False)
         # The end of the last member's data area, while it is still to be checked
         # (see _check_data_present).
         self._unchecked_data_end: int | None = None
@@ -1719,7 +1719,7 @@ class TarWalker:
         self.make_room: MakeRoom | None = None
         # The PAX global records in force where the last chain read starts: what a
         # salvage re-walk compares (TarReader._rewalk).
-        self.chain_records = GlobalRecords(self._global, self._global_view, False)
+        self.chain_records = self.globals
         # The stream as a window (_Window, or _FileWindow on a plain file), once a
         # look ahead on a forward-only walk or any salvage search needs one.
         self._win: _Window | None = None
@@ -2163,21 +2163,6 @@ class TarWalker:
         self.resume_at(offset)
         return True
 
-    def global_records(self) -> GlobalRecords:
-        """The PAX global records in force where the walk stands, to put back with
-        :meth:`restore_global_records` when a salvage pass walks there again.
-        :meth:`_next_entry` builds the same value inline: a field added here goes
-        into its identity check and its construction too."""
-        return GlobalRecords(self._global, self._global_view, self._global_binary)
-
-    def restore_global_records(self, records: GlobalRecords) -> None:
-        """Put back the PAX global records :meth:`global_records` gave: the walk
-        goes back to where they were in force, and a later global header applies
-        only to what comes after it in the archive."""
-        self._global = records.records
-        self._global_view = records.view
-        self._global_binary = records.binary
-
     def zeros_to_end(self, pos: int) -> bool:
         """Whether the archive from ``pos`` on holds at least one block and only
         zeros to its end, read no further than :data:`_CLEAN_END_SCAN` bytes: with
@@ -2468,7 +2453,7 @@ class TarWalker:
         are read there by position (``os.pread``) and the stream is not moved.
         """
         run: list[ArchiveMember] = []
-        if self._failed is not None or self.end is not None or self._global:
+        if self._failed is not None or self.end is not None or self.globals.records:
             return run
         offset = self._pos
         size = 0
@@ -2528,18 +2513,7 @@ class TarWalker:
         is trusted, an error included.
         """
         chain = _Chain(self._pos)
-        # global_records() inline, once per member on the walk's hot path, and the
-        # last record kept while it still holds the same references: a global header
-        # replaces the dictionaries, so the same ones mean the same records.
-        last = self.chain_records
-        if not (
-            last.records is self._global
-            and last.view is self._global_view
-            and last.binary is self._global_binary
-        ):
-            self.chain_records = GlobalRecords(
-                self._global, self._global_view, self._global_binary
-            )
+        self.chain_records = self.globals
         try:
             result = self._read_chain(budget, chain)
         except ArchiveyError:
@@ -3019,7 +2993,7 @@ class TarWalker:
         try:
             records = parse_pax_records(
                 data,
-                binary_default=self._global_binary,
+                binary_default=self.globals.binary,
                 first_wins=is_global,
                 charge=charge,
             )
@@ -3031,7 +3005,7 @@ class TarWalker:
         if is_global:
             chain.ambiguities += [
                 (Ambiguity.GLOBAL_REPLACED, key)
-                for key in self._global
+                for key in self.globals.records
                 if key not in records.values and key != b"hdrcharset"
             ]
             self._apply_global(records.values)
@@ -3217,10 +3191,10 @@ class TarWalker:
         not what they are.
         """
         hdrcharset = records.get(b"hdrcharset")
-        if hdrcharset is not None:
-            self._global_binary = hdrcharset.value == b"BINARY"
-        self._global = dict(records)
-        self._global_view = _ReadOnly(self._global)
+        binary = (
+            self.globals.binary if hdrcharset is None else hdrcharset.value == b"BINARY"
+        )
+        self.globals = GlobalRecords(_ReadOnly(records), binary)
 
     def _resolve(
         self,
@@ -3242,20 +3216,21 @@ class TarWalker:
         :class:`_RejectedHeader`.
         """
         own = chain.own
+        in_force = self.globals
         if own:
-            if self._global:
+            if in_force.records:
                 # The member gets a copy of the global records, here and as text in
                 # its extra["tar.pax_headers"]. Registration weighs that text only
                 # once both copies are built, so the copy is charged here first: a
                 # global header copied into each member with a record of its own is
                 # then refused before the copy that crosses the cap is made.
                 charge(
-                    TEXT_ENTRY_BYTES * len(self._global),
+                    TEXT_ENTRY_BYTES * len(in_force.records),
                     "a copy of the PAX global records",
                 )
-            merged: Mapping[bytes, PaxValue] = _ReadOnly({**self._global, **own})
+            merged: Mapping[bytes, PaxValue] = _ReadOnly({**in_force.records, **own})
         else:
-            merged = self._global_view
+            merged = in_force.records
 
         def pax(key: bytes) -> PaxValue | None:
             value = merged.get(key)

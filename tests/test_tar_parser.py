@@ -834,7 +834,7 @@ def test_each_chain_holds_the_global_records_in_force_where_it_starts() -> None:
     assert held[b"a"].records == {} and held[b"b"].records == {}
     assert set(held[b"c"].records) == {b"comment"}
     assert held[b"d"] is held[b"c"]
-    walker.restore_global_records(held[b"a"])
+    walker.globals = held[b"a"]
     entry = walker.next_entry()
     assert isinstance(entry, TarEntry) and entry.name == b"e"
     assert walker.chain_records.records is held[b"a"].records

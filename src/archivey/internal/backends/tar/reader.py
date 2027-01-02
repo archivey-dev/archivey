@@ -737,26 +737,16 @@ def _held_weight(entry: TarEntry) -> int:
 
 
 @dataclass(frozen=True)
-class _WalkState:
-    """What a found chain may change for the rest of the walk, at one point of it:
-    the PAX global records. It is kept from before a found chain until its member is
-    confirmed (``_SalvageWalk.provisional``), and from the start of each gap for the
-    second pass (``_Gap.state``)."""
-
-    records: GlobalRecords
-
-
-@dataclass(frozen=True)
 class _Gap:
     """A range of a found member's data the first salvage pass read past without
-    searching it (``_SalvageWalk.gaps``), and the state a search from its start
-    uses (:meth:`_SalvageWalk.search_state`), which the second pass puts back
+    searching it (``_SalvageWalk.gaps``), and the PAX global records a search from its
+    start uses (:meth:`_SalvageWalk.search_records`), which the second pass puts back
     before it searches there. The re-walk after the gap before it may end with
     other PAX global records (``TarReader._rewalk``)."""
 
     start: int
     stop: int
-    state: _WalkState
+    records: GlobalRecords
 
 
 @dataclass
@@ -770,13 +760,13 @@ class _SalvageWalk:
     listed starts, when a search found it. Only a random-access walk salvages.
 
     A found chain is provisional until its member is confirmed: what it changes for
-    the rest of the walk (``_WalkState``) is kept as it stood before the search
+    the rest of the walk (the PAX global records) is kept as it stood before the search
     found it, put back when the next search starts (:meth:`search_starts`), and
     dropped when the member is confirmed (:meth:`confirm`). Every way a found member
     ends up unconfirmed (its chain makes no member, or the block after its data does not
     confirm it) leads to a next search, so that one point puts the state back on every
     path. A gap the first pass leaves is such a search, deferred: it keeps the state
-    that search starts from (:meth:`search_state`), and the second pass starts from it
+    that search starts from (:meth:`search_records`), and the second pass starts from it
     (:meth:`enter_gap`).
 
     The two-pass rule (design.md, "Notes from the TAR PR"): on a plain file or a
@@ -795,7 +785,7 @@ class _SalvageWalk:
     default_last: ArchiveMember | None = None
     default_count: int = 0
     found_at: int | None = None
-    provisional: _WalkState | None = None
+    provisional: GlobalRecords | None = None
     limit_reached: bool = False
     gaps: list[_Gap] = field(default_factory=list)
     known: set[int] = field(default_factory=set)
@@ -839,30 +829,24 @@ class _SalvageWalk:
         records go back to where they stood before it."""
         before, self.provisional = self.provisional, None
         if before is not None:
-            walker.restore_global_records(before.records)
+            walker.globals = before
         self.jumped = None
 
     def chain_found(self, walker: TarWalker) -> None:
         """A search found a chain: what it changes is provisional from here."""
-        self.provisional = self._state(walker)
+        self.provisional = walker.globals
 
-    def _state(self, walker: TarWalker) -> _WalkState:
-        return _WalkState(walker.global_records())
-
-    def search_state(self, walker: TarWalker) -> _WalkState:
-        """The state a search from here starts from: the one before the pending
-        found chain, whose member is not confirmed, or the walk's own."""
+    def search_records(self, walker: TarWalker) -> GlobalRecords:
+        """The global records a search from here starts from: the ones before the
+        pending found chain, whose member is not confirmed, or the walk's own."""
         if self.provisional is not None:
             return self.provisional
-        return self._state(walker)
+        return walker.globals
 
-    def enter_gap(
-        self, walker: TarWalker, state: _WalkState, records: GlobalRecords | None
-    ) -> None:
-        """Before the second pass searches a gap: the state at its start, with
-        ``records`` in place of its records when the re-walk after the gap before
-        ended with others."""
-        walker.restore_global_records(state.records if records is None else records)
+    def enter_gap(self, walker: TarWalker, records: GlobalRecords) -> None:
+        """Before the second pass searches a gap: ``records`` are in force at its
+        start."""
+        walker.globals = records
         self.provisional = None
 
     def confirm(self) -> None:
@@ -2070,7 +2054,7 @@ class TarReader(BaseArchiveReader):
         global_in_chain = (
             searched
             and provisional is not None
-            and walker.global_records().records is not provisional.records.records
+            and walker.globals.records is not provisional.records
         )
         if confirmed and searched:
             salvage.confirm()
@@ -2098,7 +2082,7 @@ class TarReader(BaseArchiveReader):
                     # A search deferred to the second pass: it starts from what a
                     # search from here would, without this chain if unconfirmed.
                     salvage.gaps.append(
-                        _Gap(after_header, search_from, salvage.search_state(walker))
+                        _Gap(after_header, search_from, salvage.search_records(walker))
                     )
         # Reached at the header the walk expected past a stream's lost bytes, at a
         # decoded offset the stream's structure gives, or by the walk on from that
@@ -2380,7 +2364,7 @@ class TarReader(BaseArchiveReader):
         layer = self._salvage_layer
         reached = 0
         # The records in force at the first pass's end, for the walk after this one.
-        final = walker.global_records()
+        final = walker.globals
         # The records the re-walk after the last gap ended with, at this gap's start.
         rewalked: GlobalRecords | None = None
         gaps = salvage.gaps
@@ -2396,7 +2380,7 @@ class TarReader(BaseArchiveReader):
                 # A global header the first pass read after this gap does not
                 # apply to what the search finds in it. A walk that ran on into the
                 # gap from the one before has the state in force already.
-                salvage.enter_gap(walker, gap.state, at_start)
+                salvage.enter_gap(walker, gap.records if at_start is None else at_start)
             start = max(gap.start, reached)
             salvage.gap = (start, gap_stop)
             confirmed_end: int | None = None
@@ -2455,7 +2439,7 @@ class TarReader(BaseArchiveReader):
                 and (salvage.cutoff is not None and salvage.cutoff <= gap_stop)
             ):
                 break
-            in_force = walker.global_records()
+            in_force = walker.globals
             following = gaps[number + 1].start if number + 1 < len(gaps) else None
             # A member the second pass confirmed whose data ends past the gap: the
             # one-pass walk goes on there.
@@ -2467,8 +2451,8 @@ class TarReader(BaseArchiveReader):
             rewalked = self._rewalk(
                 walker, salvage, held, gap_stop, following, reached_at
             )
-            walker.restore_global_records(in_force)
-        walker.restore_global_records(final)
+            walker.globals = in_force
+        walker.globals = final
         return out
 
     def _rewalk(
@@ -2484,7 +2468,7 @@ class TarReader(BaseArchiveReader):
         to ``stop``, the next gap's start, as the one-pass walk decides them, now
         that the second pass has searched the gap; replace them in ``held``, and
         return the PAX global records in force at the next gap's start, or ``None``
-        when that gap's own (``_Gap.state``) stay right.
+        when that gap's own (``_Gap.records``) stay right.
 
         Two things the first pass could not know change how the one-pass walk
         reads a held entry. A global header inside the gap reached only the second
@@ -2555,7 +2539,7 @@ class TarReader(BaseArchiveReader):
                 old = held[index]
                 offset = old.found.offset
                 reached = confirmed_end == offset
-                records = walker.global_records()
+                records = walker.globals
                 if old.records == records and reached != old.found.searched:
                     # The state the first pass read this entry in: its decisions
                     # stand from here.
@@ -2627,7 +2611,7 @@ class TarReader(BaseArchiveReader):
                 stood = held[index].found.offset if index < len(held) else start
             self._pass_refused(exc, salvage, stood)
             return None
-        return walker.global_records() if changed else None
+        return walker.globals if changed else None
 
     def _reread_reached_chain(self, walker: TarWalker, offset: int) -> bool:
         """Read the chain at ``offset``, where a confirmed member's data ends and the
